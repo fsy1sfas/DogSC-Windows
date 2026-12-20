@@ -1,4 +1,4 @@
-import {clamp,time,layout,seconds,duration,speed,ripple,position} from './model.mjs'
+import {clamp,time,layout,seconds,duration,speed,ripple,position,trim} from './model.mjs'
 import {palettes} from './render.mjs'
 export function library(ctx){
  const {$,p,media,esc,icon,page,edit,guard,addAsset,addEffect,seek,select}=ctx
@@ -10,6 +10,7 @@ export function library(ctx){
  if(page==='素材'){
   const top=row(stack)
   for(const [kind,name] of [['video','视频'],['image','图片'],['music','声音']])button(top,name,()=>addAsset(kind),'plus')
+  button(stack,'导入 HTML 动效',()=>ctx.motion(),'sparkles')
   for(const a of p.assets){
    const m=media.get(a.name);if(!m||a.kind==='camera')continue
    const card=row(stack,'card')
@@ -88,16 +89,16 @@ export function inspector(ctx){
    if(!c.freeze){
     const row=el('label',controls,'row','播放速度')
     const input=el('input',row);input.type='number';input.min=1;input.max=100;input.step=.25;input.value=c.rate
-    input.onchange=guard(()=>edit(()=>speed(p,c.id,+input.value)))
+    input.onchange=guard(()=>ctx.runEdit([{kind:'speed',id:c.id,value:clamp(+input.value,1,100)}],()=>speed(p,c.id,+input.value),c.id))
     const a=p.assets.find(a=>a.name===c.asset)
     for(const [name,key,value] of [['素材入点','in',c.start],['素材出点','out',c.start+c.length]]){
      const row=el('label',controls,'row',name),val=el('input',row)
      val.type='number';val.min=0;val.max=a.duration;val.step=.01;val.value=value.toFixed(3)
-     val.onchange=guard(()=>edit(()=>{
-      if(key==='in'){const end=c.start+c.length;c.start=clamp(+val.value,0,end-.02);c.length=end-c.start}
-      else c.length=clamp(+val.value-c.start,.02,a.duration-c.start)
-      ripple(p,seg.start,seg.end,seconds(c))
-     }))
+     val.onchange=guard(()=>{
+      const target=clamp(+val.value,key==='in'?0:c.start+.02,key==='in'?c.start+c.length-.02:a.duration)
+      if(!ctx.runEdit)return edit(()=>trim(p,c.id,key,target))
+      return ctx.runEdit([{kind:key,id:c.id,value:seg.start+(target-c.start)/c.rate}],()=>trim(p,c.id,key,target),c.id)
+     })
     }
     field(controls,c,'volume','音量','range',0,2,.05)
    }else{
@@ -203,6 +204,12 @@ export function timeline(ctx){
    el.onpointerup=guard(async evt=>{
     el.onpointermove=null;el.onpointerup=null
     if(!moved){seek(clamp((evt.clientX-rail.getBoundingClientRect().x)/k,start,Math.max(start,end-.001)));select(id);return}
+    if(cls==='video'&&ctx.runEdit&&!p.clips.some(c=>c.freeze)&&p.overlays.every(o=>['柔化','聚光','缩放'].includes(o.type))){
+     const op=edge==='move'?{kind:'move',id,value:position(p,clamp(next+(end-start)/2,0,d)).i}
+       :edge==='left'?{kind:'in',id,value:Math.max(start,next)}:{kind:'out',id,value:Math.min(end,last)}
+     try{await ctx.runEdit([op],null,id);seek(Math.min(next,duration(p)))}finally{refresh()}
+     return
+    }
     checkpoint()
     if(cls==='video'){
      const seg=layout(p).find(o=>o.c.id===id),c=seg.c
@@ -211,10 +218,12 @@ export function timeline(ctx){
       p.clips.splice(seg.i,1);p.clips.splice(target,0,c)
      }else{
       next=Math.max(start,next);last=Math.min(end,last)
-      if(c.freeze)c.freeze=last-next
-      else{c.start+=(next-start)*c.rate;c.length=(last-next)*c.rate}
-      if(next>start)ripple(p,start,next,0)
-      else ripple(p,last,end,0)
+      if(c.freeze){
+       c.freeze=last-next
+       if(next>start)ripple(p,start,next,0)
+       else ripple(p,last,end,0)
+      }else if(edge==='left')trim(p,id,'in',c.start+(next-start)*c.rate)
+      else trim(p,id,'out',c.start+(last-start)*c.rate)
      }
     }else{obj.start=next;obj.end=last}
     select(id);seek(Math.min(next,duration(p)));await updatePlan()

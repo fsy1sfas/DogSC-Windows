@@ -1,0 +1,44 @@
+const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process'),os=require('node:os')
+const {cases,root,baseline}=require('./catalog.cjs')
+process.chdir(root)
+const run=(args)=>cp.spawnSync(process.execPath,args,{encoding:'utf8',timeout:180000,env:{...process.env,FORCE_COLOR:'0'}})
+const results={},logs=[]
+let bad=0
+function record(id,pass,detail){
+ if(!cases.some(c=>c.id===id))throw Error('Unknown case '+id)
+ const old=results[id]
+ results[id]={pass:pass&&old?.pass!==false,detail:[old?.detail,detail].filter(Boolean).join(' / ')}
+}
+function inspect(name,r){
+ const log=(r.stdout||'')+'\n'+(r.stderr||'')
+ fs.mkdirSync('qa',{recursive:true})
+ fs.writeFileSync('qa/'+name+'.log',log)
+ if(r.status!==0){bad++;console.error(name,'未通过，详见 qa/'+name+'.log')}
+ return log
+}
+const unit=run(['--test','--test-reporter=tap',...fs.readdirSync('tests').filter(f=>f.endsWith('.test.cjs')).sort().map(f=>'tests/'+f)])
+const log=inspect('unit',unit)
+const map=[
+ ['EDIT-01','EDIT-01 removing '],['EDIT-02','EDIT-02 '],['EDIT-03','EDIT-03 '],['EDIT-04','EDIT-04 '],
+ ['EDIT-06','ripple delete maps'],['EDIT-09','freeze and speed'],['VIS-09','aspect ratios remain'],['SUB-01','SRT handles'],['FILE-09','schema 28 Swift'],['SUB-09','rejects stale subtitles']
+]
+for(const [id,prefix] of map){
+ const line=log.split(/\r?\n/).find(l=>l.match(/^(not )?ok \d+ - /)&&l.replace(/^(not )?ok \d+ - /,'').startsWith(prefix))
+ record(id,!!line?.startsWith('ok '),line?.split(' - ').slice(1).join(' - ')||'未找到测试输出')
+}
+for(const m of log.matchAll(/^(not )?ok \d+ - ((?:FILE|OUT|EDIT|KEY|VIS|REC|SUB)-\d+)\s+(.+)$/gm)){
+ if(!results[m[2]])record(m[2],!m[1],m[3])
+}
+const swiftCheck=log.split(/\r?\n/).find(l=>l.includes('Swift oracle for EDIT-01')&&/^(not )?ok /.test(l))
+record('EDIT-01',!!swiftCheck?.startsWith('ok '),'原版 ProjectTimelineEditing 实测')
+const visual=run(['node_modules/electron/cli.js','.','--qa','--redaction'])
+const img=inspect('redaction',visual)
+record('EDIT-01',img.includes('"caption":[2,4],"mask":[2,4],"marks":[3]'),'Chromium 面板输入，字幕和遮挡 2–4 s，仅剩第 3 s 标记')
+record('EDIT-05',visual.status===0&&img.includes('PASS EDIT-05'),img.match(/EDIT-05 (\{.*\})/)?.[1]||'未获得解码数据')
+for(const [id,r] of Object.entries(results)){console.log(id,r.pass?'PASS':'FAIL');if(!r.pass)bad++}
+const evidence={baseline,platform:os.type()+' '+os.release()+' '+os.arch(),node:process.version,at:new Date().toISOString(),
+ unitCount:Number(log.match(/^# tests (\d+)/m)?.[1]||0),unitPassed:Number(log.match(/^# pass (\d+)/m)?.[1]||0),bad,results}
+fs.mkdirSync('checks/evidence',{recursive:true})
+fs.writeFileSync('checks/evidence/latest.json',JSON.stringify(evidence,null,2)+'\n')
+require('./report.cjs')
+if(bad)process.exitCode=1

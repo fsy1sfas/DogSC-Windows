@@ -133,7 +133,9 @@ struct Converter {
 };
 
 static int run(int argc,wchar_t** argv) {
-    if(argc!=12)return 2;
+    if(argc==2 && !wcscmp(argv[1],L"--devices")){init_apartment(apartment_type::multi_threaded);return availableDevices();}
+    if(argc<12)return 2;
+    HWND toolbar=argc>14?(HWND)(uintptr_t)_wcstoui64(argv[14],nullptr,10):nullptr;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     init_apartment(apartment_type::multi_threaded);
     check_hresult(MFStartup(MF_VERSION));
@@ -156,15 +158,15 @@ static int run(int argc,wchar_t** argv) {
     w=(w?w:size.Width)&~1; h=(h?h:size.Height)&~1;
     if(x<0||y<0||w<64||h<64||w>8192||h>8192||x+w>size.Width||y+h>size.Height)
         throw hresult_error(E_INVALIDARG,L"Capture bounds");
-    Converter gpu; auto device=gpu.create(); 
+    Converter gpu; auto device=gpu.create();
     auto pool=Direct3D11CaptureFramePool::CreateFreeThreaded(device,DirectXPixelFormat::B8G8R8A8UIntNormalized,3,size);
     auto session=pool.CreateCaptureSession(item);
     session.IsCursorCaptureEnabled(false);
     item.Closed([](auto&&,auto&&){stopping=true;});
     Movie movie;
     Stem system,mic;
-    if(arg(9))system.open(false);
-    if(arg(10))mic.open(true);
+    if(arg(9))system.open(false,argc>12?argv[12]:nullptr);
+    if(arg(10))mic.open(true,argc>13?argv[13]:nullptr);
     std::vector<BYTE> pixels;
     std::ofstream events("events.csv"); events<<std::setprecision(9);
     session.StartCapture();
@@ -218,7 +220,8 @@ static int run(int argc,wchar_t** argv) {
             p.x-=anchor.x+x; p.y-=anchor.y+y;
             bool a=(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0,b=(GetAsyncKeyState(VK_RBUTTON)&0x8000)!=0;
             bool visible=p.x>=0&&p.y>=0&&p.x<w&&p.y<h;
-            if(window && GetAncestor(WindowFromPoint({p.x+anchor.x+x,p.y+anchor.y+y}),GA_ROOT)!=window)visible=false;
+            auto under=GetAncestor(WindowFromPoint({p.x+anchor.x+x,p.y+anchor.y+y}),GA_ROOT);
+            if((window && under!=window)||(toolbar&&under==toolbar))visible=false;
             if(visible && (!inside||p.x!=prev.x||p.y!=prev.y||(a&&!left)||(b&&!right)))
                 events<<t<<","<<p.x/double(w)<<","<<p.y/double(h)<<","<<(a&&!left?1:b&&!right?2:0)<<"\n";
             if(!visible&&inside)events<<t<<",0,0,3\n";

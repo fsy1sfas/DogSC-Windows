@@ -1,7 +1,7 @@
 import {Input,CustomSource,ALL_FORMATS,CanvasSink,AudioBufferSink,Output,Mp4OutputFormat,CanvasSource,AudioBufferSource,StreamTarget} from '../node_modules/mediabunny/dist/bundles/mediabunny.min.mjs'
 import {clamp,layout,duration,position,dimensions,planInput} from './model.mjs'
 import {makeRenderer} from './render.mjs'
-const call=host.call
+const call=(...args)=>host.call(...args)
 const wait=(el,event,ms=15000)=>new Promise((resolve,reject)=>{
  const timer=setTimeout(()=>bad('素材载入超时'),ms)
  function dispose(){clearTimeout(timer);el.removeEventListener(event,ok);el.removeEventListener('error',bad)}
@@ -25,7 +25,7 @@ export async function loadMedia(file){
   obj.w=el.videoWidth;obj.h=el.videoHeight
   const track=await input.getPrimaryVideoTrack()
   if(!track||!await track.canDecode())throw Error('当前系统不支持这个视频的解码器')
-  obj.track=track;obj.sink=new CanvasSink(track,{poolSize:3})
+  obj.track=track;obj.sink=new CanvasSink(track,{poolSize:3,alpha:true})
   const c=document.createElement('canvas');c.width=352;c.height=198
   c.getContext('2d').drawImage(el,0,0,c.width,c.height)
   obj.thumb=c.toDataURL('image/jpeg',.8)

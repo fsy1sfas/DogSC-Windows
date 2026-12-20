@@ -27,6 +27,13 @@ struct ResultHeader: Encodable {
                 let encoder = JSONEncoder()
                 encoder.dateEncodingStrategy = .iso8601
                 encoder.outputFormatting = [.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]
+                if option == "--timeline" {
+                    let input = FileHandle.standardInput.readDataToEndOfFile()
+                    let request = try JSONDecoder().decode(TimelineRequest.self, from: input)
+                    let updated = try request.apply()
+                    FileHandle.standardOutput.write(try encoder.encode(updated))
+                    return
+                }
                 var project = RecorderProject()
                 if option == "--validate" {
                     let decoder = JSONDecoder()

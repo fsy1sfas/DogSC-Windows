@@ -1,0 +1,3 @@
+<meta name="dogsc-duration" content="1"><script type="application/json" id="dogsc-params">{"标题":"录屏实验","主色":"#fb865c"}</script>
+<style>body{font:700 52px 'Microsoft YaHei UI';color:white}h2{position:absolute;top:440px;left:70px;border-radius:24px;background:var(--主色);padding:14px 36px;animation:show .55s both}@keyframes show{from{opacity:0;transform:translateX(-60px)}to{opacity:1;transform:none}}</style>
+<h2 data-param="标题"></h2>

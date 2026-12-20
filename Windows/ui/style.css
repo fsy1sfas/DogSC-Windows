@@ -1,5 +1,17 @@
 @font-face{font-family:PuHui;src:url(../../Resources/Fonts/AlibabaPuHuiTi-3-55-Regular.otf);font-weight:400}
 @font-face{font-family:PuHui;src:url(../../Resources/Fonts/AlibabaPuHuiTi-3-75-SemiBold.otf);font-weight:600 900}
+#island{display:flex;align-items:center;gap:4px;padding:0 9px;height:100%;-webkit-app-region:drag}
+#island button{padding:0;width:42px;height:42px;border-radius:12px;color:var(--second)}
+#island button.active{color:var(--ink);background:var(--well)}
+#island svg{width:20px;height:20px}
+#island #wheel{background:var(--well);color:var(--ink);width:111px;font-weight:600}
+#island #wheel svg:last-child{width:13px}
+#island #arm{background:var(--red);border-radius:50%;width:40px;height:40px;margin:0 5px;box-shadow:0 2px 5px #d9473b36}
+#arm b{width:15px;height:15px;background:#fff;border-radius:50%}
+#island .grip{color:var(--faint);display:flex;padding:8px 0}
+#inputSelect{padding:0 2px 8px;justify-content:flex-start;gap:12px}
+#inputSelect select{max-width:32%;font-size:12px;text-overflow:ellipsis}
+#tabs button{padding-inline:8px!important}
 :root{--deep:#f2f2f0;--panel:#fafaf9;--raised:#fff;--ink:#1c1c1b;--second:#62625f;--faint:#83837f;--line:#19191519;--well:#1c1c1b0d;--accent:#c4633f;--red:#d9473b;--lift:0 3px 12px #19191410;color-scheme:light}
 :root.dark{--deep:#1b1b1a;--panel:#232322;--raised:#2d2d2b;--ink:#ecece9;--second:#bbbcb8;--faint:#aaa9a6;--line:#ffffff1d;--well:#ecece90e;--accent:#da7a52;--lift:0 4px 12px #1114;color-scheme:dark}
 *{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--line) transparent}

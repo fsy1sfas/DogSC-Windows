@@ -40,6 +40,32 @@ export function ripple(p,start,end,to){
  }
  p.markers=p.markers.filter(t=>to||t<start||t>=end).map(warp)
 }
+// Inspector endpoints are in source seconds. A cut removes time at one edge.
+// Speed changes stretch the entire interval and must remain a separate operation.
+export function trim(p,id,edge,value){
+ const seg=layout(p).find(seg=>seg.c.id===id)
+ if(!seg||seg.c.freeze||!['in','out'].includes(edge)||!Number.isFinite(value))return false
+ const {c,start,end}=seg,asset=p.assets.find(a=>a.name===c.asset)
+ const oldIn=c.start,oldOut=c.start+c.length,min=Math.min(.02,c.length)
+ const nextIn=edge==='in'?clamp(value,0,oldOut-min):oldIn
+ const nextOut=edge==='out'?clamp(value,oldIn+min,asset.duration):oldOut
+ const change=(edge==='in'?oldIn-nextIn:nextOut-oldOut)/c.rate
+ if(Math.abs(change)<1e-8)return false
+ c.start=nextIn;c.length=nextOut-nextIn
+ if(change<0){
+  if(edge==='in')ripple(p,start,start-change,0)
+  else ripple(p,end+change,end,0)
+ }else{
+  const at=edge==='in'?start:end
+  // Half-open intervals ending exactly at the insertion stay on the left.
+  for(const o of [...p.captions,...p.overlays]){
+   if(o.start>=at)o.start+=change
+   if(o.end>at)o.end+=change
+  }
+  p.markers=p.markers.map(t=>t>=at?t+change:t)
+ }
+ return true
+}
 export function remove(p,id){
  const seg=layout(p).find(x=>x.c.id===id)
  if(seg){

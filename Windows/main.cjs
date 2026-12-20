@@ -1,7 +1,7 @@
 'use strict'
 const {app, BrowserWindow, session, ipcMain, desktopCapturer, globalShortcut, screen, dialog, shell}=require('electron')
 const path=require('node:path'), fs=require('node:fs'), fsp=fs.promises, {randomUUID}=require('node:crypto')
-const {spawn}=require('node:child_process'), {pathToFileURL}=require('node:url'), readline=require('node:readline')
+const {spawn,execFile}=require('node:child_process'), {pathToFileURL}=require('node:url'), readline=require('node:readline')
 const modules=path.join(__dirname,'bin')
 const testing=!app.isPackaged && process.argv.includes('--qa')
 if(testing) app.setPath('userData', path.join(__dirname,'qa'))
@@ -10,10 +10,11 @@ let main,note,crop,capture,folder,output,allowClose=false,dirty=false
 const files=new Map(),choices=new Map()
 const send=(...args)=>{if(main&&!main.isDestroyed())main.webContents.send('event',...args)}
 const videos=()=>testing?path.join(__dirname,'qa'):path.join(app.getPath('videos'),'DogSC')
+const storage=require('./storage.cjs')
+const enqueueSave=storage.saves()
+let changes=0
 function fileInfo(name){
- if(!/^[a-z0-9_-]+\.(mp4|mov|webm|m4a|wav|mp3|ogg|flac|png|jpg|jpeg|webp|gif)$/i.test(name))throw Error('素材名称无效')
- const filename=path.join(folder,name), stat=fs.lstatSync(filename)
- if(!stat.isFile()||stat.isSymbolicLink()) throw Error('无效的素材文件')
+ const {filename,stat}=storage.mediaPath(folder,name)
  const id=randomUUID()
  files.set(id,filename)
  return {name,id,url:pathToFileURL(filename).href,bytes:stat.size}
@@ -24,14 +25,12 @@ async function newProject(){
  await fsp.mkdir(p,{recursive:true})
  return p
 }
-const projectPath=()=>path.join(folder,'Windows.json')
 async function save(state){
  if(!folder||capture)throw Error('当前不能保存')
- const target=projectPath(), tmp=target+'.'+randomUUID()+'.tmp'
- await fsp.writeFile(tmp,JSON.stringify({format:1,state}),{flag:'wx'})
- await fsp.rename(tmp,target)
- dirty=false
- return folder
+ const destination=folder,at=changes
+ await enqueueSave(destination,state)
+ if(folder===destination&&changes===at)dirty=false
+ return destination
 }
 async function openProject(loc){
  if(!loc){
@@ -40,8 +39,11 @@ async function openProject(loc){
   loc=pick.filePaths[0]
  }
  if(path.basename(loc)!=='Windows.json'||!path.dirname(loc).endsWith('.dogscwin'))throw Error('请在 .dogscwin 文件夹中选择 Windows.json')
- const obj=JSON.parse(await fsp.readFile(loc,'utf8'))
- if(obj.format!==1||!obj.state?.assets?.length)throw Error('无法识别工程版本')
+ const obj=await storage.readProject(path.dirname(loc))
+ if(obj.damaged){
+  const choice=await dialog.showMessageBox(main,{type:'warning',message:'最新保存的工程读取失败',detail:'可以打开上一版。保存恢复版时会保留损坏文件的副本。',buttons:['打开上一版','取消'],cancelId:1})
+  if(choice.response)return
+ }
  const old=folder
  folder=path.dirname(loc)
  try {
@@ -62,8 +64,8 @@ function setMode(kind){
  main.setMinimumSize(300,60)
  if(main.isMaximized())main.unmaximize()
  const {workArea:b}=screen.getDisplayMatching(main.getBounds())
- const [w,h]=kind==='editor'?[Math.min(1500,b.width),Math.min(950,b.height)]:kind==='record'?[418,68]:[Math.min(876,b.width),Math.min(626,b.height)]
- main.setBounds({x:Math.round(b.x+(b.width-w)/2),y:Math.round(b.y+(kind==='record'?b.height-h-28:(b.height-h)/2)),width:w,height:h})
+ const [w,h]=kind==='editor'?[Math.min(1500,b.width),Math.min(950,b.height)]:kind==='island'?[454,68]:kind==='record'?[418,68]:[Math.min(876,b.width),Math.min(626,b.height)]
+ main.setBounds({x:Math.round(b.x+(b.width-w)/2),y:Math.round(b.y+(['record','island'].includes(kind)?b.height-h-28:(b.height-h)/2)),width:w,height:h})
  main.setResizable(kind==='editor')
  if(kind==='editor')main.setMinimumSize(Math.min(b.width,960),Math.min(b.height,620))
  if(kind==='record'){main.setAlwaysOnTop(true,'floating');main.setContentProtection(true)}
@@ -71,7 +73,7 @@ function setMode(kind){
 function create(){
  main=protect(new BrowserWindow({title:'DogSC · Windows 非官方移植',show:false,frame:false,backgroundColor:'#fafaf9',autoHideMenuBar:true,
   webPreferences:{preload:ui('bridge.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false,spellcheck:false}}))
- setMode('home')
+ setMode(testing?'home':'island')
  main.loadFile(ui('index.html'),testing?{search:'?qa'}:{})
  main.on('ready-to-show',()=>{if(!testing)main.show()})
  main.on('close',e=>{
@@ -85,9 +87,9 @@ function create(){
    if(choice===2){allowClose=true;main.close()}
   }
  })
- main.on('closed',()=>{note?.destroy();crop?.destroy();app.quit()})
+ main.on('closed',()=>{mcp.close();motion.close();note?.destroy();crop?.destroy();app.quit()})
  main.webContents.on('render-process-gone',()=>{capture?.stdin.end('q');app.exit(1)})
- if(testing)require('./tests/run.cjs')({main,app,send,videos,openProject,startCapture,command,fileInfo,folder:()=>folder,setMode})
+ if(testing)require('./tests/run.cjs')({main,app,send,startFolder:async()=>folder=await newProject(),videos,openProject,startCapture,command,fileInfo,folder:()=>folder,setMode})
 }
 function toggleNote(){
  if(contents(note)){note.close();return}
@@ -136,7 +138,7 @@ async function startCapture(o,qaTarget){
  const p=display?screen.dipToScreenPoint({x:display.bounds.x+10,y:display.bounds.y+10}):{x:0,y:0}
  const rect=o.rect||[0,0,0,0]
  if(rect.length!==4||!rect.every(x=>Number.isInteger(x)&&x>=0&&x<65536))throw Error('选区无效')
- const args=[hwnd,p.x,p.y,...rect,o.fps===60?60:30,+!!o.system,+!!o.mic,+!!o.hevc]
+ const args=[hwnd,p.x,p.y,...rect,o.fps===60?60:30,+!!o.system,+!!o.mic,+!!o.hevc,o.systemDevice||'',o.micDevice||'',main.getNativeWindowHandle().readUInt32LE()]
  const dest=await newProject()
  if(!testing)setMode('record')
  const child=capture=spawn(path.join(modules,'DogCapture.exe'),args,{cwd:dest,windowsHide:true})
@@ -190,17 +192,14 @@ async function beginOutput(ext){
  const name='DogSC-'+Date.now()+'.'+ext
  const picked=testing?{filePath:path.join(videos(),name)}:await dialog.showSaveDialog(main,{title:'导出',defaultPath:path.join(app.getPath('videos'),name),filters:[{name:ext.toUpperCase(),extensions:[ext]}]})
  if(picked.canceled)return false
- if([...files.values()].some(p=>p.toLowerCase()===picked.filePath.toLowerCase()))throw Error('不能覆盖工程中的原始素材')
- const tmp=picked.filePath+'.'+randomUUID()+'.tmp'
- output={tmp,target:picked.filePath,handle:await fsp.open(tmp,'wx')}
+ const protectedPaths=[...files.values()]
+ if(folder)protectedPaths.push(storage.manifest(folder),storage.previous(folder),path.join(folder,'events.csv'))
+ output=await storage.startOutput(picked.filePath,ext,protectedPaths)
  return true
 }
 async function finishOutput(ok){
  if(!output)return
- const {tmp,target,handle}=output;output=null
- await handle.close()
- if(ok){await fsp.rename(tmp,target);return target}
- await fsp.unlink(tmp).catch(()=>{})
+ try{return await storage.finish(output,ok)}finally{output=null}
 }
 async function read(id,a,b){
  if(!files.has(id)||!Number.isSafeInteger(a)||!Number.isSafeInteger(b)||a<0||b<=a||b-a>128*1024*1024)throw Error('无效的素材范围')
@@ -239,7 +238,14 @@ async function macExport(state){
  if(pick.canceled)return
  return exchange.toMac(state,folder,path.join(pick.filePaths[0],'DogSC-'+Date.now()+'.dogscproject'))
 }
+const motion=require('./motion.cjs')
+const mcp=require('./mcp.cjs').bridge(send)
 const calls={
+ timeline:request=>exchange.swift('--timeline',request),
+ mcpOpen:()=>mcp.open(),mcpClose:()=>mcp.close(),mcpAnswer:(key,result)=>mcp.answer(key,result),
+ motionOpen:()=>motion.open(main),motionFrame:motion.frame,motionClose:motion.close,
+ home:()=>setMode('home'),island:()=>setMode('island'),
+ devices:()=>new Promise((resolve,reject)=>execFile(path.join(modules,'DogCapture.exe'),['--devices'],{windowsHide:true},(e,out)=>e?reject(e):resolve(out.split(/\r?\n/).filter(Boolean).map(l=>l.split('\t'))))),
  propose:require('./assistant.cjs').propose,
  macImport,macExport,convertMac:(model,assets,p)=>exchange.intoWindows(model,assets,p),
  speech:bytes=>new Promise((resolve,reject)=>{
@@ -251,7 +257,7 @@ const calls={
  }),
  solo:async()=>{folder=await newProject();setMode('record')},soloEnd:()=>setMode('home'),
  targets,area:key=>area(choices.get(key).display), capture:o=>startCapture(o),command,plan,read,save,open:()=>openProject(),addMedia,
- dirty:()=>{dirty=true},new:()=>{folder=null;files.clear();dirty=false;setMode('home')},
+ dirty:()=>{changes++;dirty=true},new:()=>{mcp.close();folder=null;files.clear();dirty=false;setMode('home')},
  editor:()=>setMode('editor'),note:toggleNote,close:()=>main.close(),mini:()=>main.minimize(),
  maximize:()=>main.isMaximized()?main.unmaximize():main.maximize(),
  folder:()=>folder&&shell.openPath(folder),upstream:()=>shell.openExternal('https://github.com/laogou717/dogsc'),

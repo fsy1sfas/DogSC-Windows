@@ -1,5 +1,29 @@
 #pragma once
 #include <mmdeviceapi.h>
+#include <functiondiscoverykeys_devpkey.h>
+#include <iostream>
+#include <string>
+inline int availableDevices(){
+    using namespace winrt;
+    auto catalog=create_instance<IMMDeviceEnumerator>(__uuidof(MMDeviceEnumerator));
+    for(auto flow:{eCapture,eRender}) {
+        com_ptr<IMMDeviceCollection> devices;
+        check_hresult(catalog->EnumAudioEndpoints(flow,DEVICE_STATE_ACTIVE,devices.put()));
+        UINT n=0; check_hresult(devices->GetCount(&n));
+        for(UINT i=0;i<n;i++) {
+            com_ptr<IMMDevice> device;com_ptr<IPropertyStore> store;
+            if(FAILED(devices->Item(i,device.put()))||FAILED(device->OpenPropertyStore(STGM_READ,store.put()))) continue;
+            PROPVARIANT label={}; LPWSTR id=nullptr;
+            if(SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName,&label))&&label.vt==VT_LPWSTR&&SUCCEEDED(device->GetId(&id))) {
+                auto value=to_string(label.pwszVal);
+                for(char& c:value)if(c=='\n'||c=='\r'||c=='\t')c=' ';
+                std::cout<<(flow==eCapture?"mic":"system")<<"\t"<<to_string(id)<<"\t"<<value<<"\n";
+            }
+            PropVariantClear(&label);CoTaskMemFree(id);
+        }
+    }
+    return 0;
+}
 #include <audioclient.h>
 #include <ksmedia.h>
 #include <fstream>
@@ -29,11 +53,12 @@ class Stem {
         }
     }
 public:
-    void open(bool mic) {
+    void open(bool mic,const wchar_t* selected) {
         using namespace winrt;
         auto en=create_instance<IMMDeviceEnumerator>(__uuidof(MMDeviceEnumerator));
         com_ptr<IMMDevice> dev;
-        check_hresult(en->GetDefaultAudioEndpoint(mic?eCapture:eRender,eConsole,dev.put()));
+        if(selected && *selected)check_hresult(en->GetDevice(selected,dev.put()));
+        else check_hresult(en->GetDefaultAudioEndpoint(mic?eCapture:eRender,eConsole,dev.put()));
         check_hresult(dev->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,client.put_void()));
         WAVEFORMATEX *fmt=nullptr;
         check_hresult(client->GetMixFormat(&fmt));

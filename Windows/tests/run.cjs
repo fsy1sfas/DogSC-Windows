@@ -1,6 +1,6 @@
 const {BrowserWindow}=require('electron'),fs=require('fs'),path=require('path'),assert=require('node:assert/strict')
 const delay=ms=>new Promise(r=>setTimeout(r,ms))
-module.exports=async({main,app,send,videos,openProject,startCapture,command,fileInfo,folder,setMode})=>{
+module.exports=async({main,app,send,startFolder,videos,openProject,startCapture,command,fileInfo,folder,setMode})=>{
  const js=script=>main.webContents.executeJavaScript(script)
  main.webContents.on('console-message',(e,...args)=>{if(e.level==='error'||e.level==='warning') console.log('UI',e.message,e.lineNumber)})
  const watchdog=setTimeout(()=>app.exit(7),120000)
@@ -8,6 +8,11 @@ module.exports=async({main,app,send,videos,openProject,startCapture,command,file
  try{
   await new Promise(r=>main.webContents.once('did-finish-load',r))
   console.log('UI ready',await js('!!window.qa'))
+  await require('./trim-ui.cjs')(js)
+  if(process.argv.includes('--redaction')){
+   await require('./redaction.cjs')({app,js,startFolder,fileInfo});clearTimeout(watchdog);app.exit(0);return
+  }
+  if(process.argv.includes('--trim-only')){clearTimeout(watchdog);app.exit(0);return}
   const target=new BrowserWindow({width:960,height:540,frame:false,show:false,webPreferences:{backgroundThrottling:false}})
   await target.loadFile(path.join(__dirname,'target.html'));target.showInactive();await delay(500)
   await startCapture({fps:30,system:false,mic:false},{hwnd:target.getNativeWindowHandle().readUInt32LE()})
@@ -27,6 +32,12 @@ module.exports=async({main,app,send,videos,openProject,startCapture,command,file
    console.log('speech',await js("document.querySelector('#dialogContent').textContent"))
    await js("document.querySelector('dialog').close()")
   }
+  const cfg=await require('../motion.cjs').prepare(fs.readFileSync(path.join(__dirname,'motion.dmhtml'),'utf8'))
+  await js("qa.state.motion("+JSON.stringify({...cfg,name:'测试动效'})+")")
+  await js("document.querySelector('#bake').click()")
+  for(let i=0;i<180;i++){if(!await js("document.getElementById('modal').open"))break;await delay(120)}
+  console.log('motion',await js('JSON.stringify(qa.state.p.overlays)'))
+  assert(await js("qa.state.p.overlays.some(o=>o.type==='画中画')"))
   for(const codec of (fs.existsSync(path.join(videos(),'test.wav'))?['avc','hevc','audio']:['avc','hevc'])){
    console.log(codec,await js("(async()=>{const q=qa.state.p;q.settings.codec='"+codec+"';q.settings.resolution='720p';q.settings.tiltY="+(codec==='avc'?0:13)+";return await qa.exportFilm(q,qa.media,()=>{},()=>false)})()"))
   }

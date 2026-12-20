@@ -42,6 +42,19 @@ let draft='',provider='codex',waiting=false
 export function assistant(ctx,stack){
  const {p,$,guard,call,stop,toast}=ctx
  stack.innerHTML='<h3>AI 剪辑</h3><select id="provider"><option value="codex">Codex CLI</option><option value="claude">Claude Code</option></select><p class="muted">使用已登录的本机 CLI。发送后，指令、字幕文字、切点和标记将交给所选服务，可能产生费用。请先核对隐私。修改前会让你预览。</p><textarea id="prompt" rows="6" placeholder="例如，把字幕翻译成英文，保留中文原文。"></textarea><button id="propose" class="accent">发送并生成建议</button>'
+ const control=document.createElement('button')
+ control.textContent='MCP 客户端连接';stack.append(control)
+ control.onclick=guard(async()=>{
+  ctx.popup('<h2>共享当前工程</h2><p>允许本机持有本次连接配置的客户端读取当前工程名、时间线、字幕文字、点击位置和设置。修改需在编辑器内审阅。返回录制或退出会断开。</p><div class="row"><button id="disable">断开</button><button id="enableMcp" class="accent">生成连接配置</button></div>')
+  $('disable').onclick=()=>{call('mcpClose');ctx.hide();toast('已断开')}
+  $('enableMcp').onclick=guard(async()=>{
+   const settings=await call('mcpOpen')
+   ctx.popup('<h2>本次连接配置</h2><p>仅粘贴到你信任的本机客户端。请勿公开此内容。</p><textarea readonly id="connection" rows="9"></textarea><div class="row"><button id="disable">断开</button><button id="ok">完成</button></div>')
+   $('connection').value=JSON.stringify(settings,null,2)
+   $('disable').onclick=()=>{call('mcpClose');ctx.hide()}
+   $('ok').onclick=ctx.hide
+  })
+ })
  $('provider').value=provider;$('provider').onchange=e=>provider=e.target.value
  $('prompt').value=draft;$('prompt').oninput=e=>draft=e.target.value
  $('propose').disabled=waiting

@@ -1,3 +1,6 @@
+import {nativeEdit} from './native-edit.mjs'
+import {tool} from './tools.mjs'
+import {motion} from './motion.mjs'
 import {assistant} from './assistant.mjs'
 import {speech} from './speech.mjs'
 import {uid,clamp,time,project,newClip,duration,position,layout,seconds,split,ripple,remove,speed,freeze,parseSrt,srt,dimensions} from './model.mjs'
@@ -11,8 +14,8 @@ const esc=s=>String(s).replace(/[&<>"']/g,v=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 let timer,mode='screen',target,rect,recStarted=0,elapsed=0,paused=false,recTimer,cam,camRec,camData=[],recording=false,stopping=false
 let p=project(),t=0,selected=null,plan=null,playing=false,anchor=0,raf=0,version=0,undo=[],redo=[],page='素材',busy=false
 let saved='',ticket=0
-const state={assistant:box=>assistant(state,box),transcribe:()=>speech(state),trimGaps:()=>speech(state,"gaps"),$,call,media,icons,icon,esc,get p(){return p},get t(){return t},get selected(){return selected},get plan(){return plan},get page(){return page},
- seek,select,edit,refresh,draw:paint,toast,guard,addEffect,addAsset,importSrt,exportSrt,save,popup,hide,removeSelection,checkpoint,dirty,stop,updatePlan}
+const state={motion:(qa)=>motion(state,async f=>{const a=await addFile(f,'video');addEffect('画中画',a);const o=p.overlays.at(-1);o.w=1;o.radius=0;o.fade=false;o.volume=0;refresh()},qa),assistant:box=>assistant(state,box),transcribe:()=>speech(state),trimGaps:()=>speech(state,"gaps"),$,call,media,icons,icon,esc,get p(){return p},get t(){return t},get selected(){return selected},get plan(){return plan},get page(){return page},
+ seek,select,selectQuiet:id=>selected=id,runEdit:(ops,fn,selection)=>nativeEdit(state,ops,fn,selection),edit,refresh,draw:paint,toast,guard,addEffect,addAsset,importSrt,exportSrt,save,popup,hide,removeSelection,checkpoint,dirty,stop,updatePlan}
 function toast(text,ms=3400){clearTimeout(timer);$('toast').textContent=text;$('toast').hidden=false;timer=setTimeout(()=>$('toast').hidden=true,ms)}
 function failure(e){console.error(e);toast((e?.message||String(e)).replace(/^Error invoking remote method .*?: Error: /,''),6500)}
 function guard(fn){return (...a)=>{try{return Promise.resolve(fn(...a)).catch(failure)}catch(e){failure(e)}}}
@@ -20,8 +23,8 @@ function bind(id,fn){$(id).onclick=guard(fn)}
 function popup(html){$('dialogContent').innerHTML=html;if(!$('modal').open)$('modal').showModal();icons()}
 function hide(){$('modal').close()}
 function show(name){
- for(const id of ['home','record','editor'])$(id).hidden=id!==name
- $('top').hidden=name==='record'
+ for(const id of ['home','record','editor','island'])$(id).hidden=id!==name
+ $('top').hidden=name==='record'||name==='island'
  $('headerEdit').hidden=$('max').hidden=name!=='editor'
  $('title').textContent=name==='editor'?p.title:'Windows　/　非官方移植'
  $('toast').hidden=true
@@ -34,7 +37,7 @@ bind('memo',()=>call('note'));bind('recNote',()=>call('note'))
 function stopCam(){cam?.getTracks().forEach(tr=>tr.stop());cam=null}
 async function camera(only){
  stopCam()
- cam=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}},audio:only&&$('mic').checked})
+ cam=await navigator.mediaDevices.getUserMedia({video:{...($('camDevice').value?{deviceId:{exact:$('camDevice').value}}:{}),width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}},audio:only&&$('mic').checked})
  return cam
 }
 async function list(kind=mode){
@@ -43,7 +46,8 @@ async function list(kind=mode){
  for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('active',b.dataset.tab===kind)
  const box=$('targets')
  box.className='solo';box.textContent='正在读取…'
- $('devices').hidden=kind==='recent'
+ $('inputSelect').hidden=$('devices').hidden=kind==='recent'
+ refreshDevices().catch(failure)
  $('start').disabled=true
  $('system').disabled=$('camera').disabled=$('format').disabled=kind==='camera'
  $('start').innerHTML='<b></b>'+(kind==='region'?'选择区域':'开始录制')
@@ -110,7 +114,7 @@ async function begin(){
   $('record').classList.remove('paused');$('clock').textContent='准备中…';$('stop').disabled=false
   $('pause').innerHTML=icon('pause');icons()
   if(mode==='camera'){await call('solo');ready()}
-  else await call('capture',{key:target.key,rect,fps:Number($('rate').value),mic:$('mic').checked,system:$('system').checked,hevc:$('format').value==='HEVC'})
+  else await call('capture',{key:target.key,rect,fps:Number($('rate').value),mic:$('mic').checked,system:$('system').checked,hevc:$('format').value==='HEVC',systemDevice:$('systemDevice').value,micDevice:$('micDevice').value})
  }catch(e){resetRecording();throw e}
  finally{busy=false}
 }
@@ -223,6 +227,7 @@ function history(from,to){
 function select(id){selected=id;refresh()}
 function removeSelection(){
  if(!selected)return
+ if(p.clips.some(c=>c.id===selected))return state.runEdit([{kind:'remove',id:selected}],()=>{remove(p,selected);selected=null})
  edit(()=>{remove(p,selected);selected=null})
 }
 function refresh(){
@@ -291,7 +296,7 @@ async function exportSrt(){
  try{await call('write',0,new TextEncoder().encode(srt(p.captions)));await call('finishOutput',true);toast('字幕已导出')}catch(e){await call('finishOutput',false);throw e}
 }
 function addEffect(type,asset){
- if(type==='追加'){edit(()=>{const c=newClip(asset);p.clips.push(c);selected=c.id});return}
+ if(type==='追加'){const c=newClip(asset);return state.runEdit([{kind:'insert',id:c.id,value:duration(p),segments:[c]}],()=>{p.clips.push(c);selected=c.id},c.id)}
  if(type==='背景'){edit(()=>p.settings.background=asset.name,false);return}
  if(type==='标记'){edit(()=>p.markers.push(t),false);return}
  const start=clamp(t,0,Math.max(0,duration(p)-.1))
@@ -322,7 +327,12 @@ function askExport(){
 $('modal').oncancel=e=>{if(busy&&$('progress'))e.preventDefault()}
 bind('export',askExport);bind('save',()=>save());bind('play',play)
 bind('back',()=>{stop();seek(t-1/p.settings.fps)});bind('next',()=>{stop();seek(t+1/p.settings.fps)})
-bind('split',()=>edit(()=>{selected=split(p,t)?.id||selected}))
+bind('split',()=>{
+ const at=position(p,t)
+ if(t-at.start<.04||at.end-t<.04)return
+ const right=uid()
+ return state.runEdit([{kind:'split',id:right,value:t}],()=>{selected=split(p,t)?.id||selected},right)
+})
 bind('freeze',()=>edit(()=>{selected=freeze(p,t).id}))
 bind('delete',removeSelection);bind('selectTool',()=>select(null))
 bind('undo',()=>history(undo,redo));bind('redo',()=>history(redo,undo));bind('add',openEffects)
@@ -361,6 +371,11 @@ onkeydown=guard(e=>{
  if(action){e.preventDefault();$(action).click()}
 })
 host.events(guard(async (op,data)=>{
+ if(op==='mcp'){
+  const {key,name,args}=data
+  try{await call('mcpAnswer',key,tool(state,name,args))}
+  catch(e){await call('mcpAnswer',key,{error:e.message})}
+ }
  if(op==='ready')ready()
  if(op==='pause')pauseRec()
  if(op==='stop')await stopRec()
@@ -375,4 +390,32 @@ onunhandledrejection=e=>failure(e.reason)
 icons()
 if(location.search==='?qa'){
  window.qa={state,complete,loadProject,exportFilm,media,getPlan,enter,refresh,save,show,guard}
-}else guard(list)()
+}else{show('island');roll(0)}
+function roll(d){
+ const options=[['screen','monitor','屏幕'],['window','panels-top-left','窗口'],['region','scan','区域'],['camera','video','摄像头']]
+ const [val,symbol,label]=options[(Math.max(0,options.findIndex(a=>a[0]===mode))+d+4)%4]
+ mode=val
+ $('wheel').innerHTML=icon(symbol)+label+icon('chevrons-up-down')
+ for(const [id,key,yes,no] of [['isMic','mic','mic','mic-off'],['isCam','camera','video','video-off'],['isSys','system','volume-2','volume-x']]){
+  const on=$(key).checked
+  $(id).innerHTML=icon(on?yes:no);$(id).classList.toggle('active',on)
+  $(id).onclick=()=>{$(key).checked=!on;roll(0)}
+ }
+ icons()
+}
+let lastWheel=0
+$('wheel').onwheel=e=>{if(performance.now()-lastWheel>145){lastWheel=performance.now();roll(e.deltaY>0?1:-1)}}
+bind('wheel',()=>roll(1));bind('quit',()=>call('close'))
+for(const b of ['options','arm'])bind(b,async()=>{await call('home');show('home');await list(mode)})
+bind('compact',async()=>{stopCam();ticket++;show('island');roll(0);await call('island')})
+async function refreshDevices(){
+ const audio=await call('devices')
+ const video=await navigator.mediaDevices.enumerateDevices().catch(()=>[])
+ for(const [id,rows] of [['systemDevice',audio.filter(a=>a[0]==='system')],['micDevice',audio.filter(a=>a[0]==='mic')],['camDevice',video.filter(d=>d.kind==='videoinput'&&d.deviceId).map((d,i)=>['cam',d.deviceId,d.label||('摄像头 '+(i+1))])]]){
+  const select=$(id),old=select.value
+  while(select.options.length>1)select.remove(1)
+  for(const [,v,text] of rows)select.add(new Option(text,v))
+  select.value=rows.some(a=>a[1]===old)?old:''
+ }
+}
+$('camDevice').onchange=guard(async()=>{if(cam&&mode==='camera')$('targets').querySelector('video').srcObject=await camera(true)})

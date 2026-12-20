@@ -8,5 +8,5 @@ if not defined VCToolsInstallDir (
 )
 if not defined VCToolsInstallDir call "%vs%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
 if errorlevel 1 exit /b 1
-cl /nologo /std:c++20 /O2 /MT /EHsc /utf-8 /permissive- /DUNICODE /D_UNICODE /DNOMINMAX /Fo:build\capture.obj native\capture.cpp /Fe:bin\DogCapture.exe /link windowsapp.lib d3d11.lib mfplat.lib mfuuid.lib mfreadwrite.lib ole32.lib user32.lib dwmapi.lib dxgi.lib winmm.lib
+cl /nologo /std:c++20 /O2 /MT /EHsc /utf-8 /permissive- /DUNICODE /D_UNICODE /DNOMINMAX /Fo:build\capture.obj native\capture.cpp /Fe:bin\DogCapture.exe /link windowsapp.lib d3d11.lib mfplat.lib mfuuid.lib mfreadwrite.lib ole32.lib user32.lib dwmapi.lib dxgi.lib winmm.lib propsys.lib
 exit /b %errorlevel%

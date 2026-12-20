@@ -155,8 +155,8 @@ export function makeRenderer(){
   const ax=s.tiltX+(spin?.rx||0)*strength,ay=s.tiltY+(spin?.ry||0)*strength,az=s.tiltZ+(spin?.rz||0)*strength
   g.drawImage(ax||ay||az?(tilt??=new Tilt()).render(layer,ax,ay,az,s.perspective):layer,0,0)
   const cam=media.get(a.camera)?.el
-  if(cam&&cam.readyState>=2&&s.cameraSize>0){
-   const W=Math.min(w,h)*s.cameraSize/100,H=W*({'横向':.63,'纵向':1.4,'原始比例':cam.videoHeight/cam.videoWidth}[s.shape]||1)
+  if(cam&&(cam.readyState==null||cam.readyState>=2)&&s.cameraSize>0){
+   const W=Math.min(w,h)*s.cameraSize/100,H=W*({'横向':.63,'纵向':1.4,'原始比例':srcSize(cam)[1]/srcSize(cam)[0]}[s.shape]||1)
    g.save();const x=(w-W)*s.cameraX/100,y=(h-H)*s.cameraY/100
    round(g,x,y,W,H,s.shape==='圆形'?W/2:16*u);g.clip()
    if(s.beauty)g.filter='brightness('+(1+s.beauty*.002)+') saturate('+(1+s.beauty*.001)+')'

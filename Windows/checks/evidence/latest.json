@@ -1,0 +1,87 @@
+{
+  "baseline": "532241918aa390b93f94ccc7608ec8f4ce234999",
+  "platform": "Windows_NT 10.0.19045 x64",
+  "node": "v24.17.0",
+  "at": "2026-12-20T08:12:28.338Z",
+  "unitCount": 24,
+  "unitPassed": 24,
+  "bad": 0,
+  "results": {
+    "EDIT-01": {
+      "pass": true,
+      "detail": "EDIT-01 removing the head moves all annotation clocks / 原版 ProjectTimelineEditing 实测 / Chromium 面板输入，字幕和遮挡 2–4 s，仅剩第 3 s 标记"
+    },
+    "EDIT-02": {
+      "pass": true,
+      "detail": "EDIT-02 removing the tail retains earlier annotation clocks"
+    },
+    "EDIT-03": {
+      "pass": true,
+      "detail": "EDIT-03 edits on a 2x segment use source seconds and move subsequent clips"
+    },
+    "EDIT-04": {
+      "pass": true,
+      "detail": "EDIT-04 partly removed masks start on the first retained frame"
+    },
+    "EDIT-06": {
+      "pass": true,
+      "detail": "ripple delete maps marker, subtitle and source clocks"
+    },
+    "EDIT-09": {
+      "pass": true,
+      "detail": "freeze and speed preserve source frames"
+    },
+    "VIS-09": {
+      "pass": true,
+      "detail": "aspect ratios remain even"
+    },
+    "SUB-01": {
+      "pass": true,
+      "detail": "SRT handles UTF-8 BOM, CRLF and bilingual text"
+    },
+    "FILE-09": {
+      "pass": true,
+      "detail": "schema 28 Swift validation and round trip of cuts, subtitle, marker, pointer and zoom"
+    },
+    "SUB-09": {
+      "pass": true,
+      "detail": "rejects stale subtitles, invalid intervals and mixed cut proposals"
+    },
+    "FILE-01": {
+      "pass": true,
+      "detail": "slow earlier write must not overwrite latest save"
+    },
+    "FILE-02": {
+      "pass": true,
+      "detail": "interrupted save preserves last valid bytes"
+    },
+    "FILE-03": {
+      "pass": true,
+      "detail": "refuse project, original and hard-link aliases"
+    },
+    "FILE-04": {
+      "pass": true,
+      "detail": "cancelled output leaves the previous destination untouched"
+    },
+    "FILE-05": {
+      "pass": true,
+      "detail": "reject missing or external media, then reopen known-good state"
+    },
+    "FILE-07": {
+      "pass": true,
+      "detail": "damage recovery preserves corrupted bytes and reads previous version"
+    },
+    "FILE-08": {
+      "pass": true,
+      "detail": "do not recover or overwrite a future format"
+    },
+    "OUT-09": {
+      "pass": true,
+      "detail": "simulated ENOSPC on promotion discards staging and permits retry"
+    },
+    "EDIT-05": {
+      "pass": true,
+      "detail": "{\"frames\":240,\"first\":60,\"last\":119,\"count\":60,\"boundaryContrast\":[108.61,0.25,0.28,108.65]}"
+    }
+  }
+}
