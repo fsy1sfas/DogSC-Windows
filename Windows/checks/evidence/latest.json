@@ -2,9 +2,9 @@
   "baseline": "532241918aa390b93f94ccc7608ec8f4ce234999",
   "platform": "Windows_NT 10.0.19045 x64",
   "node": "v24.17.0",
-  "at": "2026-12-20T08:55:01.796Z",
-  "unitCount": 50,
-  "unitPassed": 50,
+  "at": "2026-12-20T09:22:57.157Z",
+  "unitCount": 53,
+  "unitPassed": 53,
   "bad": 0,
   "results": {
     "EDIT-01": {
@@ -143,6 +143,10 @@
       "pass": true,
       "detail": "reject missing or external media, then reopen known-good state"
     },
+    "FILE-11": {
+      "pass": true,
+      "detail": "locate a moved project asset, verify its copy and preserve the edit"
+    },
     "FILE-07": {
       "pass": true,
       "detail": "damage recovery preserves corrupted bytes and reads previous version"
@@ -190,6 +194,18 @@
     "VIS-04": {
       "pass": true,
       "detail": "叠加层中心色块放大三倍，主轨无镜头且对照像素不变"
+    },
+    "REC-20": {
+      "pass": true,
+      "detail": "提词器滚动、调大字号、关闭和重开文稿，合成视频的左右色块不受影响"
+    },
+    "AV-06": {
+      "pass": true,
+      "detail": "虚拟相机红蓝试卡与 660 Hz 合成声，Esc 保留工程，重开导出有画面和声音，真实设备另测"
+    },
+    "REC-17": {
+      "pass": true,
+      "detail": "完成卡 Esc 保留后能重开，回车和 5 秒内撤销删除见独立包测试"
     },
     "KEY-01": {
       "pass": true,
@@ -275,6 +291,46 @@
       "pass": true,
       "detail": "拖动运动轨创建屏幕 3D"
     },
+    "KEY-04": {
+      "pass": true,
+      "detail": "时间线悬停出现缩略预览，播放头保持原位"
+    },
+    "KEY-14": {
+      "pass": true,
+      "detail": "Ctrl C 复制效果，Ctrl V 在指针所指的 66% 位置粘贴"
+    },
+    "KEY-15": {
+      "pass": true,
+      "detail": "仅复制俯仰等属性，片段位置和长度都保留"
+    },
+    "KEY-30": {
+      "pass": true,
+      "detail": "拖宽左栏并双击分栏柄，恢复初始宽度"
+    },
+    "KEY-11": {
+      "pass": true,
+      "detail": "Shift 连选，Ctrl 取消单段选择"
+    },
+    "KEY-31": {
+      "pass": true,
+      "detail": "Esc 中止时间线拖动，片段恢复原位置"
+    },
+    "KEY-06": {
+      "pass": true,
+      "detail": "Ctrl 滚轮缩放后指针下时间偏差小于画布的 0.5%"
+    },
+    "KEY-05": {
+      "pass": true,
+      "detail": "总览条拖至末尾后播放头与可视范围一起移动"
+    },
+    "KEY-21": {
+      "pass": true,
+      "detail": "Ctrl O 选取已保存工程，两个主片段重开并复位播放头"
+    },
+    "KEY-25": {
+      "pass": true,
+      "detail": "导入另一份双片段工程，保留四段、总长 12 秒"
+    },
     "UI-02": {
       "pass": true,
       "detail": "首次打开、跳过并重开引导，摄像头和麦克风默认关闭"
@@ -291,6 +347,26 @@
       "pass": true,
       "detail": "跨工程收藏保存后移走原工程，第二工程可独立重开两份素材"
     },
+    "MCP-02": {
+      "pass": true,
+      "detail": "通过本地会话分别筛选视频与图片，核对名称及数量"
+    },
+    "MCP-25": {
+      "pass": true,
+      "detail": "确认前工程未变，确认后真实 Swift 规划器生成两倍缩放"
+    },
+    "MCP-26": {
+      "pass": true,
+      "detail": "真实编辑器接收区间和三轴角度，画面变化另有合成测试"
+    },
+    "MCP-27": {
+      "pass": true,
+      "detail": "真实会话写入柔化区域，遮挡边界由 EDIT-05 和 EDIT-07 验证"
+    },
+    "MCP-11": {
+      "pass": true,
+      "detail": "校验字幕字号、底距、透明度到 Windows 预览设置的映射"
+    },
     "SUB-10": {
       "pass": true,
       "detail": "本地命名管道真实读取当前工程时长，关闭后拒绝查询"
@@ -302,6 +378,10 @@
     "SUB-03": {
       "pass": true,
       "detail": "Windows 生成的普通话测试句已在听写结果中命中"
+    },
+    "VIS-23": {
+      "pass": true,
+      "detail": "动效模板请求外部地址和新窗口均被禁用，页面无 Node 或宿主桥，关闭后窗口数复原"
     },
     "OUT-06": {
       "pass": true,
@@ -327,6 +407,10 @@
       "pass": true,
       "detail": "强制中断测试窗口录制后重新扫描，恢复独立副本及标记，已完成片段可解码，源文件大小不变"
     },
+    "REC-12": {
+      "pass": true,
+      "detail": "从 NV12 捕获同时编码 ProRes 422 母版和 H.264 副本，长度一致，母版完整解码"
+    },
     "REC-11": {
       "pass": true,
       "detail": "Windows 原生 HEVC 录制，完整解码通过"
@@ -339,33 +423,57 @@
       "pass": true,
       "detail": "原生 H.264 录制，完整解码，尺寸按捕获帧计算"
     },
+    "REC-08": {
+      "pass": true,
+      "detail": "窗口移动、改变比例、最小化再恢复后，解码尾帧取得新的黄色测试画面"
+    },
     "REC-09": {
       "pass": true,
       "detail": "目标窗口关闭后录制及时结束，窗口变更尺寸后能再次录制，两次完整解码"
     },
     "OUT-08": {
       "pass": true,
-      "detail": "30 分钟 320×180 测试片，54000 帧，完整解码，尾段可读。音视频轨长度差 0 ms，进程组工作集采样峰值 784 MiB，导出耗时 107 s"
+      "detail": "30 分钟 320×180 测试片，54000 帧，完整解码，尾段可读。音视频轨长度差 0 ms，进程组工作集采样峰值 798 MiB，导出耗时 104 s"
+    },
+    "PUB-01": {
+      "pass": true,
+      "detail": "核对原作者许可、字体、运行库与第三方声明，程序和源码逐文件摘要一致，未包含录音、工程、凭证、日志或测试目录"
+    },
+    "REC-01": {
+      "pass": true,
+      "detail": "滚轮正反切换和点按选择窗口，麦克风、相机及系统音默认关闭"
+    },
+    "REC-07": {
+      "pass": true,
+      "detail": "倒计时第 1 秒时取消，未创建录屏工程，随后可以重新开录"
     },
     "FILE-12": {
       "pass": true,
-      "detail": "重开后保留 2 段、1 标记，时长 2.933 秒"
+      "detail": "重开后保留 2 段、1 标记，时长 2.933 秒 / 重开后保留 2 段、1 标记，时长 2.933 秒"
+    },
+    "REC-21": {
+      "pass": true,
+      "detail": "Ctrl Alt M 标记实测 1.353 秒，操作前读数 1.35 秒，容差 0.25 秒"
     },
     "REC-02": {
       "pass": true,
-      "detail": "目标橙球移动，未见遮挡窗口的品红色像素"
+      "detail": "目标橙球移动，未见遮挡窗口的品红色像素 / 目标橙球移动，未见遮挡窗口的品红色像素"
     },
     "REC-03": {
       "pass": true,
-      "detail": "暂停读数固定，无蓝色暂停画面，视频时长与停止前读数相差 0.073 秒"
+      "detail": "暂停读数固定，无蓝色暂停画面，视频时长与停止前读数相差 0.063 秒 / 暂停读数固定，无蓝色暂停画面，视频时长与停止前读数相差 0.063 秒"
+    },
+    "REC-22": {
+      "pass": true,
+      "detail": "三路均关闭，录制文件只有主画面，不产生 WAV 或摄像头文件"
     },
     "OUT-01": {
       "pass": true,
-      "detail": "H.264 1920×1080 30 fps，88 帧全部解码"
+      "detail": "H.264 1920×1080 30 fps，88 帧全部解码 / H.264 1920×1080 30 fps，88 帧全部解码"
     },
     "OUT-11": {
       "pass": true,
-      "detail": "新路径运行，完成录制、运镜、剪辑、导出、重开"
+      "detail": "新路径运行，完成录制、运镜、剪辑、导出、重开 / 新路径运行，完成录制、运镜、剪辑、导出、重开"
     }
   }
 }
