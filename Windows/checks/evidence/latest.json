@@ -2,7 +2,7 @@
   "baseline": "532241918aa390b93f94ccc7608ec8f4ce234999",
   "platform": "Windows_NT 10.0.19045 x64",
   "node": "v24.17.0",
-  "at": "2026-12-20T08:12:28.338Z",
+  "at": "2026-12-20T08:16:01.831Z",
   "unitCount": 24,
   "unitPassed": 24,
   "bad": 0,
@@ -82,6 +82,26 @@
     "EDIT-05": {
       "pass": true,
       "detail": "{\"frames\":240,\"first\":60,\"last\":119,\"count\":60,\"boundaryContrast\":[108.61,0.25,0.28,108.65]}"
+    },
+    "FILE-12": {
+      "pass": true,
+      "detail": "重开后保留 2 段、1 标记，时长 2.933 秒"
+    },
+    "REC-02": {
+      "pass": true,
+      "detail": "目标橙球移动，未见遮挡窗口的品红色像素"
+    },
+    "REC-03": {
+      "pass": true,
+      "detail": "暂停读数固定，无蓝色暂停画面，视频时长与停止前读数相差 0.063 秒"
+    },
+    "OUT-01": {
+      "pass": true,
+      "detail": "H.264 1920×1080 30 fps，88 帧全部解码"
+    },
+    "OUT-11": {
+      "pass": true,
+      "detail": "新路径运行，完成录制、运镜、剪辑、导出、重开"
     }
   }
 }

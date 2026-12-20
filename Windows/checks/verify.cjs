@@ -35,6 +35,16 @@ const visual=run(['node_modules/electron/cli.js','.','--qa','--redaction'])
 const img=inspect('redaction',visual)
 record('EDIT-01',img.includes('"caption":[2,4],"mask":[2,4],"marks":[3]'),'Chromium 面板输入，字幕和遮挡 2–4 s，仅剩第 3 s 标记')
 record('EDIT-05',visual.status===0&&img.includes('PASS EDIT-05'),img.match(/EDIT-05 (\{.*\})/)?.[1]||'未获得解码数据')
+if(process.env.PACKAGE_PATH){
+ const smoke=run(['tests/portable.cjs'])
+ const portable=inspect('portable',smoke)
+ const lines=portable.split(/\r?\n/)
+ for(const id of ['FILE-12','REC-02','REC-03','OUT-01','OUT-11']){
+  const prefix='CHECK '+id+' ',line=lines.find(l=>l.startsWith(prefix))
+  if(line)record(id,true,line.slice(prefix.length))
+  else if(id!=='OUT-11'&&smoke.status===0)record(id,false,'缺少独立包断言')
+ }
+}
 for(const [id,r] of Object.entries(results)){console.log(id,r.pass?'PASS':'FAIL');if(!r.pass)bad++}
 const evidence={baseline,platform:os.type()+' '+os.release()+' '+os.arch(),node:process.version,at:new Date().toISOString(),
  unitCount:Number(log.match(/^# tests (\d+)/m)?.[1]||0),unitPassed:Number(log.match(/^# pass (\d+)/m)?.[1]||0),bad,results}

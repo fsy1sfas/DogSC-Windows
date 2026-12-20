@@ -1,10 +1,10 @@
 # DogSC Windows 逐项验收
 
-对照神烦老狗 DogSC v0.3.1 (24) · 5322419　｜　193 项　｜　P0 未通过 30 项
+对照神烦老狗 DogSC v0.3.1 (24) · 5322419　｜　193 项　｜　P0 未通过 25 项
 
-**失败 0 · 待测 68 · 部分 18 · 缺失 76 · 待设备 10 · 待授权 2 · 通过 19**
+**失败 0 · 待测 63 · 部分 18 · 缺失 76 · 待设备 10 · 待授权 2 · 通过 24**
 
-测试时间 2026-12-20 08:12:28 UTC · Windows_NT 10.0.19045 x64 · Node v24.17.0 · 单元测试 24/24
+测试时间 2026-12-20 08:16:01 UTC · Windows_NT 10.0.19045 x64 · Node v24.17.0 · 单元测试 24/24
 
 「通过」仅表示这一行的条件与断言通过。项目拆分的粒度不同，各行可能覆盖同一操作，不把行数折算为移植完成率。未测项不推断为正常。
 
@@ -15,12 +15,12 @@ P0 优先排查录制丢失、隐私、工程损坏、音画和导出错误。P1
 | 模块 | 总项 | 失败 | 待测 | 部分 | 缺失 | 待设备 | 待授权 | 通过 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | 剪辑与遮挡 | 18 | 0 | 7 | 2 | 2 | 0 | 0 | 7 |
-| 工程与文件保护 | 13 | 0 | 2 | 1 | 1 | 1 | 0 | 8 |
-| 录屏 | 24 | 0 | 14 | 1 | 8 | 1 | 0 | 0 |
+| 工程与文件保护 | 13 | 0 | 1 | 1 | 1 | 1 | 0 | 9 |
+| 录屏 | 24 | 0 | 12 | 1 | 8 | 1 | 0 | 2 |
 | 音频与摄像头 | 14 | 0 | 1 | 1 | 5 | 7 | 0 | 0 |
 | 画面、运镜与素材 | 23 | 0 | 10 | 6 | 6 | 0 | 0 | 1 |
 | 字幕、智能剪辑 | 11 | 0 | 3 | 2 | 2 | 0 | 2 | 2 |
-| 导出与兼容性 | 11 | 0 | 9 | 0 | 0 | 1 | 0 | 1 |
+| 导出与兼容性 | 11 | 0 | 7 | 0 | 0 | 1 | 0 | 3 |
 | 设置、界面及发布 | 12 | 0 | 6 | 1 | 5 | 0 | 0 | 0 |
 | 快捷键与手势 | 31 | 0 | 5 | 4 | 22 | 0 | 0 | 0 |
 | MCP 工具 | 36 | 0 | 11 | 0 | 25 | 0 | 0 | 0 |
@@ -63,7 +63,7 @@ P0 优先排查录制丢失、隐私、工程损坏、音画和导出错误。P1
 | [FILE-09](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Sources/DogSCApp/Persistence/ProjectStore.swift) | P1 | 通过 | 同源 Swift 校验器往返切点、字幕、标记、点击、缩放 | 字段与原值一致，版本 999 拒绝且不覆盖原包 | schema 28 Swift validation and round trip of cuts, subtitle, marker, pointer and zoom |
 | [FILE-10](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Sources/DogSCApp/Persistence/ProjectOpening.swift) | P1 | 待设备 | 导入真实 Mac 多媒体工程，导出副本再用 Mac 重开 | 核对片段、画面、声音与素材完整性 | 缺真实 Mac 环境和原版工程 |
 | [FILE-11](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Sources/DogSCApp/Persistence/ProjectOpening.swift) | P1 | 部分 | 移动媒体后重新连接并保存 | 能选择同源文件，轨道与定位保持 | 尚无重连界面 |
-| [FILE-12](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Sources/DogSCApp/Persistence/ProjectStore.swift) | P0 | 待测 | 独立解压包保存两段主轨及一个标记后重开 | 片段数、标记位置、总长与保存时相同 |  |
+| [FILE-12](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Sources/DogSCApp/Persistence/ProjectStore.swift) | P0 | 通过 | 独立解压包保存两段主轨及一个标记后重开 | 片段数、标记位置、总长与保存时相同 | 重开后保留 2 段、1 标记，时长 2.933 秒 |
 | [FILE-13](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Sources/DogSCApp/Persistence/ProjectStore.swift) | P1 | 待测 | 分别用中文和空格路径保存工程并导出 | 路径、打开和编码正常 |  |
 
 ## 录屏
@@ -71,8 +71,8 @@ P0 优先排查录制丢失、隐私、工程损坏、音画和导出错误。P1
 | 编号及原版出处 | 级别 | 状态 | 操作 | 验收条件 | 证据或差异 |
 |---|---|---|---|---|---|
 | [REC-01](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L11) | P1 | 待测 | 启动紧凑录制条，点按和滚轮切换来源 | 来源、图标、设备状态一致 |  |
-| [REC-02](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L11) | P0 | 待测 | 将带图案窗口盖在目标窗口上，再录制目标 | 视频包含目标动态画面，不含遮挡窗口像素 |  |
-| [REC-03](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L11) | P0 | 待测 | 固定测试窗口录制、暂停、继续、停止 | 成片只含录制时间，暂停期间的图案不出现 |  |
+| [REC-02](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L11) | P0 | 通过 | 将带图案窗口盖在目标窗口上，再录制目标 | 视频包含目标动态画面，不含遮挡窗口像素 | 目标橙球移动，未见遮挡窗口的品红色像素 |
+| [REC-03](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L11) | P0 | 通过 | 固定测试窗口录制、暂停、继续、停止 | 成片只含录制时间，暂停期间的图案不出现 | 暂停读数固定，无蓝色暂停画面，视频时长与停止前读数相差 0.063 秒 |
 | [REC-04](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L11) | P0 | 待测 | 在测试屏四角放标尺，整屏录制 | 四角完整、录制条与备忘录不入镜 |  |
 | [REC-05](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L11) | P0 | 待测 | 框选标尺中部偶数区域并导出 | 尺寸准确，不捕获边界外内容 |  |
 | [REC-06](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L11) | P0 | 待设备 | 双屏负坐标、125% 与 150% 混合缩放，选副屏 | 录制、指针与点击都在同一区域 |  |
@@ -162,7 +162,7 @@ P0 优先排查录制丢失、隐私、工程损坏、音画和导出错误。P1
 
 | 编号及原版出处 | 级别 | 状态 | 操作 | 验收条件 | 证据或差异 |
 |---|---|---|---|---|---|
-| [OUT-01](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L58) | P0 | 待测 | 从独立包导出 1080p H.264 30 帧测试窗口 | 解码无错，尺寸、时长、帧数及运动正常 |  |
+| [OUT-01](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L58) | P0 | 通过 | 从独立包导出 1080p H.264 30 帧测试窗口 | 解码无错，尺寸、时长、帧数及运动正常 | H.264 1920×1080 30 fps，88 帧全部解码 |
 | [OUT-02](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L58) | P0 | 待测 | 导出带测试音的 HEVC 文件 | 视频 HEVC，音轨 AAC，完整解码无错 |  |
 | [OUT-03](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L58) | P0 | 待测 | 导出仅音频 M4A | 只有 AAC 且非静音，长度在一帧误差内 |  |
 | [OUT-04](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L58) | P1 | 待测 | 同一动态项目导出三档画质 | 码率、画面和体积可区分，时长相同 |  |
@@ -172,7 +172,7 @@ P0 优先排查录制丢失、隐私、工程损坏、音画和导出错误。P1
 | [OUT-08](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L58) | P1 | 待测 | 长片运行到 30 分钟并定位结束帧 | 记录内存峰值、编码错误及音画漂移 |  |
 | [OUT-09](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L58) | P0 | 通过 | 模拟写满磁盘后重试到可写目录 | 旧文件未受损，已生成部分可清理，重试成功 | simulated ENOSPC on promotion discards staging and permits retry |
 | [OUT-10](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L58) | P1 | 待设备 | Windows 11 与其他 GPU 解压运行 | 启动、录制、重开和导出均能完成 |  |
-| [OUT-11](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L58) | P0 | 待测 | 全新路径解压发布包，不依赖源码目录运行 | 录制条、主程序、Swift 规划器和导出可独立工作 |  |
+| [OUT-11](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L58) | P0 | 通过 | 全新路径解压发布包，不依赖源码目录运行 | 录制条、主程序、Swift 规划器和导出可独立工作 | 新路径运行，完成录制、运镜、剪辑、导出、重开 |
 
 ## 设置、界面及发布
 

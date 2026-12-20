@@ -21,6 +21,8 @@
 
 从 Windows 目录构建本机模块后执行 `node checks/verify.cjs`。需安装 Node、FFmpeg、Swift 运行库及项目依赖。脚本运行 Node 测试、Electron 右栏真实输入和棋盘格遮挡导出测试，输出 [本轮结果](evidence/latest.json)、CHECKLIST.md 与 build/验收清单.html。运行 `node checks/report.cjs` 仅从已有结果重建报告。运行 `node node_modules/electron/cli.js . --qa` 另测 Windows 测试窗口、合成鼠标轨迹、工程、动效与导出，不启用麦克风和相机。语音用例要求本机准备 qa/test.wav，缺少时跳过，不作为语音通过的证据。
 
+若设置了环境变量 PACKAGE_PATH，验证脚本会从指定的解压目录启动 DogSC-Windows.exe，录制自建动画窗口，使用另一扇品红色窗口遮挡目标。暂停期间测试源变蓝，恢复前变回原色。回读工程和导出视频，核对标记、片段、帧率与画面像素。普通运行不会把这组硬件用例标为通过。
+
 [原始条目](cases.txt) 加上从原版快捷键和 AgentToolCatalog 自动读取的项目组成清单。时间戳为上次验证时间。修改代码后应重跑，勿直接勾选生成结果。
 
 ## 缺陷记录
