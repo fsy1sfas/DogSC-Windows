@@ -120,7 +120,13 @@ export async function tool(ctx, name, args = {}) {
     if (typeof args.html !== 'string' || !args.html.trim()) throw Error('请提供完整的离线模板代码')
     return confirm(ctx, '在独立离线窗口中打开模板并预览参数', args, async () => {
       const config = await call('motionPrepare', args.html)
-      const current = ctx.p.overlays.find((o) => o.id === args.id || o.asset === args.path)
+      const current =
+        name === 'html_update' &&
+        ctx.p.overlays.find(
+          (o) =>
+            ((args.id && o.id === args.id) || (args.path && o.asset === args.path)) &&
+            ctx.p.assets.some((a) => a.name === o.asset && a.motion),
+        )
       if (name === 'html_update' && !current) throw Error('未找到要更新的动效')
       await ctx.motion({
         ...config,

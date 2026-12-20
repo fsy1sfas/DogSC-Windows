@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using System.Linq;
 using System.Speech.Recognition;
+using System.Speech.Synthesis;
 using System.Speech.AudioFormat;
 using System.Collections.Generic;
 using System.Web.Script.Serialization;
@@ -12,6 +13,22 @@ class Speech {
     static int Main(string[] args) {
         Console.OutputEncoding = new UTF8Encoding(false);
         try {
+            if (args.Length == 2 && args[0] == "narrate") {
+                string text;
+                using (var reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8)) text=reader.ReadToEnd().Trim();
+                if (text.Length<1 || text.Length>1600) throw new Exception("请提供 1 至 1600 字的旁白。");
+                using(var synth=new SpeechSynthesizer())
+                using(var dest=new FileStream(args[1],FileMode.CreateNew,FileAccess.Write)) {
+                    var voices=synth.GetInstalledVoices().Where(v=>v.Enabled).Select(v=>v.VoiceInfo);
+                    var choiceVoice=voices.FirstOrDefault(v=>v.Culture.Name=="zh-CN") ?? voices.FirstOrDefault();
+                    if(choiceVoice==null)throw new Exception("请先安装本机语音包");
+                    synth.SelectVoice(choiceVoice.Name);
+                    synth.SetOutputToWaveStream(dest);
+                    synth.Speak(text);
+                    synth.SetOutputToNull();
+                }
+                return 0;
+            }
             var engines = SpeechRecognitionEngine.InstalledRecognizers();
             if (args.Length > 0 && args[0] == "list") {
                 foreach (var info in engines) Console.WriteLine(info.Culture.Name);

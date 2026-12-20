@@ -1,4 +1,16 @@
-import { clamp, time, layout, seconds, duration, speed, ripple, position, trim } from './model.mjs'
+import {
+  magneticTime,
+  clamp,
+  time,
+  layout,
+  seconds,
+  duration,
+  speed,
+  ripple,
+  position,
+  trim,
+  moveClips,
+} from './model.mjs'
 import { anchor, detach, relink } from './audio.mjs'
 import { palettes } from './render.mjs'
 export function library(ctx) {
@@ -348,6 +360,7 @@ export function inspector(ctx) {
       if (['柔化', '聚光', '马赛克'].includes(o.type)) field(controls, o, 'h', '高度', 'range', 0.02, 1)
       if (['柔化', '马赛克', '聚光'].includes(o.type)) field(controls, o, 'strength', '强度', 'range', 5, 80, 1)
       if (o.type === '文字') {
+        field(controls, o, 'animate', '标题动效', 'checkbox')
         field(controls, o, 'size', '字号', 'range', 1, 20, 0.1)
         field(controls, o, 'color', '颜色', 'color')
       }
@@ -725,8 +738,7 @@ export function timeline(ctx) {
       let next = start,
         last = end,
         moved = false
-      const snap = (v) =>
-        p.settings.snap && !e.altKey ? (boundaries.find((t) => Math.abs(t - v) * k < 6) ?? v) : v
+      const snap = (v) => magneticTime(v, boundaries, k, p.settings.snap && !e.altKey)
       el.setPointerCapture(e.pointerId)
       el.onpointermove = (evt) => {
         const delta = (evt.clientX - held) / k
@@ -752,6 +764,7 @@ export function timeline(ctx) {
         if (
           cls === 'video' &&
           ctx.runEdit &&
+          !(edge === 'move' && ctx.multi?.size > 1) &&
           !p.exclusions?.length &&
           !p.clips.some((c) => c.freeze) &&
           p.overlays.every((o) => ['柔化', '聚光', '缩放'].includes(o.type))
@@ -776,8 +789,7 @@ export function timeline(ctx) {
             c = seg.c
           if (edge === 'move') {
             const target = position(p, clamp(next + (end - start) / 2, 0, d)).i
-            p.clips.splice(seg.i, 1)
-            p.clips.splice(target, 0, c)
+            moveClips(p, ctx.multi?.size > 1 && ctx.multi.has(id) ? [...ctx.multi] : [id], target)
           } else {
             next = Math.max(start, next)
             last = Math.min(end, last)
@@ -869,6 +881,11 @@ export function timeline(ctx) {
   }
   if (p.assets.some((a) => a.camera)) {
     const sync = lane('同步', 'video')
+    sync.onpointerdown = (e) => {
+      e.stopPropagation()
+      stop()
+      seek(atPointer(e))
+    }
     sync.ondblclick = (e) => {
       const time = atPointer(e),
         cur = position(p, time),
@@ -909,10 +926,10 @@ export function timeline(ctx) {
       item.onclick = () => ctx.convertAuto(zone)
     }
   }
-  for (const type of new Set(['缩放', '屏幕 3D', ...p.overlays.map((o) => o.type)])) {
+  for (const type of new Set(['缩放', '屏幕 3D', ...p.overlays.map((o) => o.role || o.type)])) {
     const rail = lane(type, type === '声音' ? 'music' : 'layers')
     if (['缩放', '屏幕 3D'].includes(type)) emptyLane(rail, type)
-    for (const o of p.overlays.filter((o) => o.type === type))
+    for (const o of p.overlays.filter((o) => (o.role || o.type) === type))
       block(
         rail,
         o.start,

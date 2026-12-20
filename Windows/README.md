@@ -19,7 +19,9 @@ Windows 10 22H2 或 Windows 11，x64，需有支持 D3D11 视频处理的显卡�
 5. 在“字幕”导入 SRT，或用 Windows 本机听写生成初稿。识别质量依赖安装的语音语言和声音清晰度。检测停顿会先列出候选，确认后才删除。
 6. 点击右上角“导出”，选择 MP4 或仅声音的 M4A。Mac 工程副本功能仍在实验阶段，请保留原件。用“打开工程”选择 .dogscwin 文件夹中的 Windows.json。
 
-可为系统声和麦克风选择输出与输入设备。限定单个应用声音需要系统提供[应用进程回环采集](https://learn.microsoft.com/en-us/windows/win32/api/audioclientactivationparams/ne-audioclientactivationparams-audioclient_activation_type)。设备选项录制已投屏的窗口，尚无原生 iPhone / iPad USB 直连。本地编辑无需账号。仅在主动使用 AI 面板并发送时，才会调用你本机已经登录的 CLI 处理指令和文本时间线。该服务可能联网并计费。不发送视频或音频文件。请自行核对 CLI 权限、服务条款和字幕中的敏感信息。
+可为系统声和麦克风选择输出与输入设备。限定单个应用声音需要系统提供[应用进程回环采集](https://learn.microsoft.com/en-us/windows/win32/api/audioclientactivationparams/ne-audioclientactivationparams-audioclient_activation_type)。本分支面向 Windows 电脑。录制来源为显示器、窗口、选区和相机。本地编辑无需账号。仅在主动使用 AI 面板并发送时，才会调用你本机已经登录的 CLI 处理指令和文本时间线。该服务可能联网并计费。不发送视频或音频文件。请自行核对 CLI 权限、服务条款和字幕中的敏感信息。
+
+标题和配音可从 AI 面板直接在本地创建。生成后会得到独立的动画标题、Swift 合成提示音和 Windows 语音片段。发布时请根据所用素材和平台规则标注合成内容。
 
 ## 从源码构建
 

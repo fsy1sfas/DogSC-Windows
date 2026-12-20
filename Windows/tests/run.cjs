@@ -28,6 +28,18 @@ module.exports = async ({
   try {
     await new Promise((r) => main.webContents.once('did-finish-load', r))
     console.log('UI ready', await js('!!window.qa'))
+    if (process.argv.includes('--export-demo')) {
+      await require('./showcase-export.cjs')({ main, js, videos, openProject })
+      clearTimeout(watchdog)
+      app.exit(0)
+      return
+    }
+    if (process.argv.includes('--composite')) {
+      await require('./composite.cjs')({ js, startFolder, fileInfo })
+      clearTimeout(watchdog)
+      app.exit(0)
+      return
+    }
     if (process.argv.includes('--showcase')) {
       await require('./showcase.cjs')({ js, app, main, videos, startCapture, command, folder })
       clearTimeout(watchdog)
@@ -36,6 +48,18 @@ module.exports = async ({
     }
     if (process.argv.includes('--visual')) {
       await require('./visual.cjs')({ js })
+      clearTimeout(watchdog)
+      app.exit(0)
+      return
+    }
+    if (process.argv.includes('--workflow')) {
+      await require('./mcp-workflow.cjs')({ js, main, videos, startFolder, fileInfo })
+      clearTimeout(watchdog)
+      app.exit(0)
+      return
+    }
+    if (process.argv.includes('--audio')) {
+      await require('./audio-mix.cjs')({ js, startFolder, fileInfo })
       clearTimeout(watchdog)
       app.exit(0)
       return
@@ -108,6 +132,7 @@ module.exports = async ({
     )
     assert(await js('!!qa.state.plan'))
     await require('./editor-fixtures.cjs')(js)
+    await require('./narration.cjs')(js)
     await js(
       'qa.state.p.assets[0].events=[[0,.18,.34,0],[.55,.19,.38,1],[1.4,.73,.32,0],[1.7,.77,.36,1]];qa.state.updatePlan()',
     )

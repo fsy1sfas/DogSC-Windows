@@ -17,7 +17,7 @@ export function validateActions(p, actions) {
       return { type: '字幕', index: o.index, text: o.text }
     }
     if (
-      !['缩放', '文字', '剪掉'].includes(o.type) ||
+      !['缩放', '文字', '剪掉', '包装'].includes(o.type) ||
       ![o.start, o.end].every(Number.isFinite) ||
       o.start < 0 ||
       o.end > end + 0.001 ||
@@ -25,6 +25,18 @@ export function validateActions(p, actions) {
     )
       throw Error('编辑范围或类型无效')
     const a = { id: uid(), type: o.type, start: o.start, end: Math.min(o.end, end), x: 0.5, y: 0.5 }
+    if (o.type === '包装') {
+      if (
+        typeof o.text !== 'string' ||
+        o.text.length > 80 ||
+        typeof o.narration !== 'string' ||
+        !o.narration.trim() ||
+        o.narration.length > 1600 ||
+        !['chime', 'ding', 'pop', 'whoosh', 'hit', 'tick'].includes(o.sound)
+      )
+        throw Error('标题、配音或音效参数无效')
+      Object.assign(a, { text: o.text, narration: o.narration, sound: o.sound })
+    }
     if (o.type === '文字') {
       if (typeof o.text !== 'string' || o.text.length > 300) throw Error('文字过长')
       Object.assign(a, { text: o.text, size: 5, color: '#ffffff' })
@@ -53,10 +65,14 @@ export function review(ctx, reply) {
       ctx,
       ops.map((o) => [o.start, o.end]),
     )
+  if (ops.filter((o) => o.type === '包装').length > 8) throw Error('每次最多 8 个包装片段')
+  const revision = ctx.revision
   const lines = ops.map((o) =>
-    o.type === '字幕'
-      ? '第 ' + (o.index + 1) + ' 条字幕 → ' + o.text
-      : o.type + ' ' + o.start + ' – ' + o.end + ' 秒　' + (o.text || o.scale + '×'),
+    o.type === '包装'
+      ? '标题动效 · ' + o.text + ' / 提示音 · ' + o.sound + ' / 本机配音 · ' + o.narration
+      : o.type === '字幕'
+        ? '第 ' + (o.index + 1) + ' 条字幕 → ' + o.text
+        : o.type + ' ' + o.start + ' – ' + o.end + ' 秒　' + (o.text || o.scale + '×'),
   )
   popup(
     '<h2>检查剪辑建议</h2><p>' +
@@ -68,14 +84,45 @@ export function review(ctx, reply) {
       ' 处</button></div>',
   )
   $('reject').onclick = hide
-  $('apply').onclick = () => {
-    hide()
+  $('apply').onclick = ctx.guard(async () => {
+    $('apply').disabled = true
+    const bundles = []
+    try {
+      for (const o of ops.filter((o) => o.type === '包装')) {
+        const narration = await ctx.call('narrate', o.narration)
+        const effect = await ctx.call('synth', [{ type: o.sound, volume: 0.23 }])
+        if (revision !== ctx.revision || !$('modal').open) throw Error('工程已变化，未应用')
+        const speech = await ctx.addFile(narration, 'music'),
+          sfx = await ctx.addFile({ ...effect, label: o.sound }, 'music')
+        const track = (asset, role, gain) => ({
+          type: '声音',
+          role,
+          asset: asset.name,
+          id: uid(),
+          volume: gain,
+          start: o.start,
+          end: Math.min(duration(p), o.start + asset.duration),
+          fade: false,
+          rate: 1,
+          offset: 0,
+        })
+        bundles.push(
+          { ...o, type: '文字', animate: true, color: '#ffffff', size: 5.2, y: 0.72 },
+          track(speech, '配音', 1),
+          track(sfx, '提示音', 0.7),
+        )
+      }
+    } finally {
+      if ($('modal').open) hide()
+    }
+    if (revision !== ctx.revision) throw Error('工程已变化，建议未应用')
     edit(() => {
+      p.overlays.push(...bundles)
       for (const o of ops)
         if (o.type === '字幕') p.captions[o.index].text = o.text
-        else p.overlays.push(o)
+        else if (o.type !== '包装') p.overlays.push(o)
     })
-  }
+  })
 }
 let draft = '',
   provider = 'codex',
@@ -84,6 +131,34 @@ export function assistant(ctx, stack) {
   const { p, $, guard, call, stop, toast } = ctx
   stack.innerHTML =
     '<h3>AI 剪辑</h3><select id="provider"><option value="codex">Codex CLI</option><option value="claude">Claude Code</option><option value="agy">Antigravity CLI</option></select><input id="aiModel" type="text" maxlength="91" placeholder="模型名称，留空使用默认模型"><p class="muted">使用已登录的本机 CLI。发送后，指令、字幕文字、切点和标记将交给所选服务，可能产生费用。请先核对隐私。修改前会让你预览。</p><textarea id="prompt" rows="6" placeholder="例如，把字幕翻译成英文，保留中文原文。"></textarea><button id="propose" class="accent">发送并生成建议</button>'
+  const local = document.createElement('button')
+  local.textContent = '本机制作标题和配音'
+  local.onclick = guard(() => {
+    stop()
+    const left = duration(p) - ctx.t
+    if (left < 0.1) throw Error('请先将播放头移到片段内')
+    ctx.popup(
+      '<h2>标题动效与本机配音</h2><div class="stack"><input type="text" maxlength="80" id="packTitle" placeholder="画面标题"><textarea rows="3" id="packText" maxlength="1600" placeholder="使用 Windows 本机语音朗读"></textarea><label class="row">提示音<select id="packSound">' +
+        ['chime', 'ding', 'pop', 'whoosh', 'hit', 'tick'].map((x) => '<option>' + x + '</option>').join('') +
+        '</select></label><p>生成三个独立片段，可分别移动、调音量和删除。旁白超出片尾的部分不会导出。</p><button class="accent" id="packReview">检查方案</button></div>',
+    )
+    $('packReview').onclick = guard(() =>
+      review(ctx, {
+        summary: '将在播放头处添加三个独立片段。',
+        actions: [
+          {
+            type: '包装',
+            start: ctx.t,
+            end: ctx.t + Math.min(3, left),
+            text: $('packTitle').value,
+            narration: $('packText').value,
+            sound: $('packSound').value,
+          },
+        ],
+      }),
+    )
+  })
+  stack.append(local)
   const control = document.createElement('button')
   control.textContent = 'MCP 客户端连接'
   stack.append(control)

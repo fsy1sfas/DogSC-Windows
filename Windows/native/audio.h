@@ -25,6 +25,7 @@ inline int availableDevices(){
     return 0;
 }
 #include <audioclient.h>
+#include "clocks.h"
 #include <ksmedia.h>
 #include <audioclientactivationparams.h>
 #include <wrl.h>
@@ -141,10 +142,11 @@ public:
             check_hresult(input->GetNextPacketSize(&available));
         }
         if(!packets.empty()) {
-            uint64_t end=uint64_t(time*rate), count=packets.size()/2;
-            if(end>written+count+rate/50) pad(end-count);
+            const auto dest=placeAudio(written,static_cast<uint32_t>(packets.size()/2),rate,time,paused);
+            if(dest.silence)pad(written+dest.silence);
+            if(dest.frames!=packets.size()/2)packets=stretchStereo(packets,dest.frames);
             file.write((char*)packets.data(),packets.size()*2);
-            written+=count;
+            written+=dest.frames;
         }
         if(written>1073000000ULL) throw hresult_error(E_BOUNDS,L"WAV limit");
     }

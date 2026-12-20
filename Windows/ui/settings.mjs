@@ -98,6 +98,7 @@ export function setup(ctx) {
         list('编码格式', 'format', [
           ['H.264', 'H.264'],
           ['HEVC', 'HEVC'],
+          ['ProRes 422', 'ProRes 422'],
         ]) +
         list('画质', 'quality', [
           ['0', '紧凑'],
@@ -129,11 +130,15 @@ export function setup(ctx) {
     )
     $('tour').onclick = () => tour()
     $('checkTools').onclick = guard(async () => {
-      $('toolInfo').textContent = (await call('cliStatus')).join(' · ')
+      const programs = await call('cliStatus')
+      const names = ['codex', 'claude', 'agy']
+      $('toolInfo').textContent = programs
+        .map((label, i) => label + ' / ' + (localStorage['model-' + names[i]] || '默认模型'))
+        .join(' · ')
     })
     $('checkVersion').onclick = () => {
       $('toolInfo').textContent =
-        'DogSC Windows · 非官方移植 0.1.0-beta.1。神烦老狗原作 v0.3.1 (24)。需要升级时请前往本分支的 Releases。'
+        'DogSC Windows · 非官方移植 0.1.0-beta.2。神烦老狗原作 v0.3.1 (24)。需要升级时请前往本分支的 Releases。'
     }
     for (const k of ['projects', 'library', 'exports'])
       for (const op of ['dir', 'reset'])

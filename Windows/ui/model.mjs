@@ -258,10 +258,55 @@ export function insertClip(p, asset, at) {
   p.clips.splice(index, 0, c)
   return c
 }
+export function magneticTime(value, boundaries, pixelsPerSecond, enabled) {
+  if (!enabled) return value
+  let nearest = value,
+    distance = 6
+  for (const t of boundaries) {
+    const diff = Math.abs(t - value) * pixelsPerSecond
+    if (diff < distance) {
+      distance = diff
+      nearest = t
+    }
+  }
+  return nearest
+}
+export function moveClips(p, ids, toIndex) {
+  const selected = new Set(ids),
+    before = layout(p),
+    remaining = p.clips.filter((c) => !selected.has(c.id))
+  remaining.splice(clamp(toIndex, 0, remaining.length), 0, ...p.clips.filter((c) => selected.has(c.id)))
+  const after = layout({ clips: remaining }),
+    starts = new Map(after.map((o) => [o.c.id, o.start]))
+  const translate = (t, seg) => t + starts.get(seg.c.id) - seg.start
+  p.markers = p.markers.map((t) => translate(t, position(p, t))).sort((a, b) => a - b)
+  for (const k of ['overlays', 'captions', 'exclusions']) {
+    if (!p[k]) continue
+    p[k] = p[k].flatMap((o) => {
+      const parts = []
+      for (const seg of before) {
+        const a = Math.max(o.start, seg.start),
+          b = Math.min(o.end, seg.end)
+        if (b - a < 1e-8) continue
+        const shifted = { ...o, start: translate(a, seg), end: translate(b, seg) }
+        if (o.id && parts.length) shifted.id = uid()
+        if (timedMedia(o)) {
+          shifted.offset = mediaTime(o, a)
+          if (a > o.start) shifted.noFadeIn = true
+          if (b < o.end) shifted.noFadeOut = true
+        }
+        parts.push(shifted)
+      }
+      return parts
+    })
+  }
+  p.clips = remaining
+}
 export function projectedEvents(p) {
   const all = []
   for (const { start, c } of layout(p)) {
     const track = p.assets.find((a) => a.name === c.asset)?.events || []
+    const before = all.length
     let seed = null
     for (const ev of track) {
       if (ev[3] === 4) continue
@@ -277,7 +322,7 @@ export function projectedEvents(p) {
       all.push([start + (ev[0] - c.start) / c.rate, ...ev.slice(1)])
     }
     if (seed) all.push([start, seed[1], seed[2], seed[3] === 3 ? 3 : 0])
-    if (!track.length) all.push([start, 0, 0, 3])
+    if (before === all.length || all[before][0] > start + 1e-7) all.splice(before, 0, [start, 0, 0, 3])
   }
   return all
 }

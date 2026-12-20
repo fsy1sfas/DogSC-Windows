@@ -73,7 +73,8 @@ async function open(main) {
   return { ...(await prepare(source)), source, name: path.basename(src) }
 }
 const seek = async (time, params) => {
-  for (const [k, v] of Object.entries(params)) {
+  const { __layout = {}, ...values } = params
+  for (const [k, v] of Object.entries(values)) {
     document.documentElement.style.setProperty('--' + k, String(v))
     for (const el of document.querySelectorAll('[data-param]'))
       if (el.dataset.param === k) el.textContent = String(v)
@@ -82,6 +83,11 @@ const seek = async (time, params) => {
   for (const anim of document.getAnimations()) {
     anim.pause()
     anim.currentTime = time * 1000
+  }
+  for (const [i, node] of [...document.querySelectorAll('[data-param]')].entries()) {
+    const item = __layout[i] || {}
+    node.style.translate = (Number(item.x) || 0) + 'px ' + (Number(item.y) || 0) + 'px'
+    node.style.visibility = item.hidden ? 'hidden' : 'visible'
   }
   await document.fonts.ready
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
@@ -92,4 +98,11 @@ async function frame(t, params) {
   await wc.executeJavaScript('(' + seek.toString() + ')(' + String(t) + ',' + JSON.stringify(params) + ')')
   return (await wc.capturePage()).resize({ width: 1280, height: 720 }).toPNG()
 }
-module.exports = { open, prepare, frame, close }
+async function preview(params) {
+  const png = await frame(0.8, params)
+  const boxes = await view.webContents.executeJavaScript(
+    `[...document.querySelectorAll('[data-param]')].map((el,i)=>{const r=el.getBoundingClientRect();return {i,x:r.left/innerWidth,y:r.top/innerHeight,w:r.width/innerWidth,h:r.height/innerHeight,name:el.dataset.param}})`,
+  )
+  return { png, boxes }
+}
+module.exports = { open, prepare, frame, close, preview }

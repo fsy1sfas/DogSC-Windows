@@ -222,15 +222,20 @@ static int run(int argc,wchar_t** argv) {
     }).detach();
     timeBeginPeriod(1);
     auto last=Clock::now(),begin=last;
-    bool ready=false,wasPaused=false,left=false,right=false,inside=false;
-    POINT prev={-99999,-99999};
+    bool ready=false,wasPaused=false;
+    PointerClock pointer;
     double t=0,nextPoll=0,nextFlush=1;
     while(!stopping) {
         auto now=Clock::now();
         const bool pause=paused.load();
         if(ready&&!pause&&!wasPaused)t+=seconds(now-last);
         last=now; wasPaused=pause;
-        system.pull(t,pause||!ready); mic.pull(t,pause||!ready);
+        try{system.pull(t,pause||!ready);mic.pull(t,pause||!ready);}
+        catch(const winrt::hresult_error&){
+            if(!ready)throw;
+            std::cout<<"audioLost"<<std::endl;
+            break;
+        }
         if(window) {
             RECT r={};
             if(!IsWindow(window))break;
@@ -271,13 +276,11 @@ static int run(int argc,wchar_t** argv) {
             POINT p; GetCursorPos(&p);
             p.x-=anchor.x+x; p.y-=anchor.y+y;
             bool a=(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0,b=(GetAsyncKeyState(VK_RBUTTON)&0x8000)!=0;
-            bool visible=p.x>=0&&p.y>=0&&p.x<gpu.inputW&&p.y<gpu.inputH;
             auto under=GetAncestor(WindowFromPoint({p.x+anchor.x+x,p.y+anchor.y+y}),GA_ROOT);
-            if((window && under!=window)||(toolbar&&under==toolbar))visible=false;
-            if(visible && (!inside||p.x!=prev.x||p.y!=prev.y||(a&&!left)||(b&&!right)))
-                events<<t<<","<<(gpu.viewport.left+(gpu.viewport.right-gpu.viewport.left)*p.x/double(gpu.inputW))/w<<","<<(gpu.viewport.top+(gpu.viewport.bottom-gpu.viewport.top)*p.y/double(gpu.inputH))/h<<","<<(a&&!left?1:b&&!right?2:0)<<"\n";
-            if(!visible&&inside)events<<t<<",0,0,3\n";
-            prev=p; left=a; right=b; inside=visible; nextPoll=t+.006;
+            const bool blocked=(window&&under!=window)||(toolbar&&under==toolbar);
+            const auto &r=gpu.viewport;
+            pointer.sample(events,t,p.x,p.y,gpu.inputW,gpu.inputH,w,h,r.left,r.top,r.right,r.bottom,blocked,a,b);
+            nextPoll=t+.006;
             if(marks.exchange(0)>0)events<<t<<",0,0,4\n";
         }
         if(t>=nextFlush){

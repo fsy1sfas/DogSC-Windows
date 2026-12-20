@@ -1,4 +1,4 @@
-DogSC Windows 0.1.0 Beta 1　·　非官方 Windows 移植
+DogSC Windows 0.1.0 Beta 2　·　非官方 Windows 移植
 
 请完整解压缩，再打开本目录下的 DogSC-Windows.exe。测试版尚未签名。
 原作　神烦老狗　https://github.com/laogou717/dogsc
@@ -12,6 +12,7 @@ DogSC Windows 0.1.0 Beta 1　·　非官方 Windows 移植
 　完成卡上按回车进入编辑，Esc 保存并返回。删除后有 5 秒撤销时间。
 
 编辑
+　AI 页可选“本机制作标题和配音”，使用 Windows 已安装的声音，无需登录。生成内容对外发布时请按平台要求声明。
 　空格播放或暂停，左右键逐帧，Shift + 左右键移动五帧。
 　S 分割，Q 或 W 修剪，D 删除。Ctrl + Z 撤销，Ctrl + Shift + Z 重做。
 　自动运镜取决于录制时的鼠标点击，普通导入视频可加手动缩放。
@@ -25,7 +26,7 @@ DogSC Windows 0.1.0 Beta 1　·　非官方 Windows 移植
 
 已知限制
 　该测试版尚未与 macOS 全量对齐。跨端工程交换为实验功能，请保留原工程。
-　iPhone 和 iPad 通过已有投屏窗口录制。HEVC 依赖本机编解码支持。
+　仅面向 Windows 电脑。HEVC 依赖本机编解码支持。
 　ProRes 母版另需系统 PATH 中的 FFmpeg。录制源为 NV12，声音单独保存。
 　部分外设、GPU、单应用声音与外部 AI 服务未经真机验证。
 　详细清单　https://github.com/fsy1sfas/DogSC-Windows/blob/main/Windows/CHECKLIST.md

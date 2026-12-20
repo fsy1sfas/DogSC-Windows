@@ -1,3 +1,4 @@
+import { createGuides } from './geometry.mjs'
 import { prefs, setup, newDefaults } from './settings.mjs'
 import { language } from './language.mjs'
 import { nativeEdit } from './native-edit.mjs'
@@ -33,7 +34,11 @@ const $ = (id) => document.getElementById(id),
   call = host.call,
   draw = makeRenderer(),
   media = new Map()
-const icons = () => lucide.createIcons({ attrs: { 'aria-hidden': true } })
+const icons = () => {
+  lucide.createIcons({ attrs: { 'aria-hidden': true } })
+  for (const el of document.querySelectorAll('button[title]'))
+    if (!el.textContent.trim()) el.setAttribute('aria-label', el.title)
+}
 const icon = (n) => '<i data-lucide="' + n + '"></i>'
 const esc = (s) =>
   String(s).replace(
@@ -237,6 +242,7 @@ function estimate() {
     ' MB / 分钟'
 }
 for (const id of ['quality', 'format', 'rate', 'saveSpace']) $(id).onchange = estimate
+const guides = createGuides(state)
 const options = setup({
   ...state,
   changed: () => {
@@ -320,14 +326,12 @@ async function list(kind = mode) {
   stopCam()
   estimate()
   const seq = ++ticket
-  const win = kind === 'window' || kind === 'device'
+  const win = kind === 'window'
   $('scopeBar').hidden = ['camera', 'recent'].includes(kind)
   $('appScope').hidden = !win
   $('systemDevice').disabled = win && $('onlyApp').checked
   $('blankDesktop').hidden = win
   $('noTaskbar').hidden = kind !== 'screen'
-  $('deviceHelp').textContent =
-    kind === 'device' ? '先将手机或平板投屏到独立窗口，再选择该窗口。此模式不直接连接 USB。' : ''
   const supported = await call('processSupport')
   $('onlyApp').disabled = !supported
   if (!supported && win) $('appScope').title = '当前 Windows 版本不支持按应用录音，需系统版本 20348 或以上'
@@ -380,7 +384,7 @@ async function list(kind = mode) {
     })
     return
   }
-  const rows = await call('targets', kind === 'device' ? 'window' : kind)
+  const rows = await call('targets', kind)
   if (seq !== ticket) return
   if (!rows.length) {
     box.textContent = '未找到可录制的来源，请刷新或切换模式'
@@ -503,7 +507,7 @@ async function begin() {
         rect,
         hideBar: mode === 'screen' && $('hideBar').checked,
         hideIcons: ['screen', 'region'].includes(mode) && $('hideIcons').checked,
-        onlyApp: ['device', 'window'].includes(mode) && $('onlyApp').checked,
+        onlyApp: mode === 'window' && $('onlyApp').checked,
         quality: +$('quality').value,
         saveSpace: $('saveSpace').checked,
         fps: Number($('rate').value),
@@ -648,6 +652,7 @@ async function complete(result) {
   else await enter()
   if (result.masterFailed) toast('ProRes 编码失败，已保留 H.264 编辑副本，请检查工程中的 prores.log', 8000)
   else if (result.prores) toast('工程中已保存 screen-master.mov 母版，编辑器使用 H.264 副本', 6200)
+  if (result.audioLost) toast('音频设备中断，已停止并保留此前录制内容。未切换到其他设备。', 9000)
   if (result.resized) toast('窗口尺寸发生变化，已保存变化前的片段', 6500)
 }
 async function completionCard(asset) {
@@ -890,7 +895,8 @@ async function updatePlan() {
 function paint() {
   if (!p.clips.length || $('editor').hidden) return
   const d = duration(p)
-  draw($('view'), p, t, media, plan)
+  const map = draw($('view'), p, t, media, plan)
+  guides.show(map, playing ? null : p.overlays.find((o) => o.id === selected && t >= o.start && t < o.end))
   $('position').textContent = time(t) + ' / ' + time(d)
   $('scrub').value = t
   const head = $('head')
@@ -1174,23 +1180,18 @@ $('view').onpointerdown = (e) => {
   if (!o || t < o.start || t >= o.end || o.type === '声音') return
   checkpoint()
   stop()
-  dragging = o
+  dragging = guides.grab(o, e)
   $('view').setPointerCapture(e.pointerId)
 }
 $('view').onpointermove = (e) => {
   if (!dragging) return
-  const b = $('view').getBoundingClientRect()
-  for (const [key, val] of [
-    ['x', (e.clientX - b.x) / b.width],
-    ['y', (e.clientY - b.y) / b.height],
-  ]) {
-    dragging[key] = p.settings.snap && !e.altKey && Math.abs(val - 0.5) < 0.012 ? 0.5 : clamp(val)
-  }
+  guides.drag(dragging, e)
   paint()
 }
 $('view').onlostpointercapture = () => {
   if (dragging) {
     dragging = null
+    guides.clear()
     refresh()
     guard(updatePlan)()
   }
@@ -1228,7 +1229,7 @@ function peek(at, x) {
 const work = document.querySelector('.work')
 function widthFor(side, n) {
   if (n == null) work.style.removeProperty('--' + side)
-  else work.style.setProperty('--' + side, clamp(n, 190, Math.min(450, innerWidth * 0.31)) + 'px')
+  else work.style.setProperty('--' + side, clamp(n, 190, 450) + 'px')
 }
 for (const side of ['left', 'right']) {
   const grip = document.querySelector('.sash.' + side)
@@ -1412,7 +1413,6 @@ function roll(d) {
     ['screen', 'monitor', '屏幕'],
     ['window', 'panels-top-left', '窗口'],
     ['region', 'scan', '区域'],
-    ['device', 'smartphone', '设备'],
     ['camera', 'video', '摄像头'],
   ]
   const [val, symbol, label] =

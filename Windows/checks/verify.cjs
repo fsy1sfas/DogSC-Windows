@@ -70,7 +70,7 @@ for (const [id, prefix] of map) {
     .find((l) => l.match(/^(not )?ok \d+ - /) && l.replace(/^(not )?ok \d+ - /, '').startsWith(prefix))
   record(id, !!line?.startsWith('ok '), line?.split(' - ').slice(1).join(' - ') || '未找到测试输出')
 }
-for (const m of log.matchAll(/^(not )?ok \d+ - ((?:FILE|OUT|EDIT|KEY|VIS|REC|SUB|AV|UI|MCP)-\d+)\s+(.+)$/gm)) {
+for (const m of log.matchAll(/^(not )?ok \d+ - ((?:FILE|OUT|EDIT|KEY|VIS|REC|SUB|AV|UI|MCP|PUB)-\d+)\s+(.+)$/gm)) {
   if (!results[m[2]]) record(m[2], !m[1], m[3])
 }
 const swiftCheck = log
@@ -93,6 +93,31 @@ collect(img, ['EDIT-07'])
 const electron = 'node_modules/electron/cli.js'
 collect(inspect('linked-film', run([electron, '.', '--qa', '--linked'])), ['EDIT-18', 'OUT-07'])
 if (process.argv.includes('--extended')) {
+  collect(inspect('surface', run([electron, 'tests/record-surface.cjs'])), ['REC-05', 'REC-13'])
+  const clock = inspect(
+    'source-clocks',
+    cp.spawnSync(path.join(root, 'build', 'clock-test.exe'), [], { encoding: 'utf8' }),
+  )
+  if (!clock.includes('1800 s')) throw Error('原生时钟回归测试未完成')
+  collect(inspect('mix', run([electron, '.', '--qa', '--audio'])), ['AV-10', 'AV-11', 'AV-12'])
+  collect(inspect('composite', run([electron, '.', '--qa', '--composite'])), [
+    'EDIT-17',
+    'AV-07',
+    'VIS-10',
+    'VIS-17',
+    'VIS-18',
+    'VIS-12',
+  ])
+  collect(inspect('workflow', run([electron, '.', '--qa', '--workflow'])), [
+    'MCP-03',
+    'MCP-14',
+    'MCP-17',
+    'MCP-22',
+    'MCP-31',
+    'MCP-32',
+    'MCP-33',
+    'MCP-36',
+  ])
   collect(inspect('visual', run([electron, '.', '--qa', '--visual'])), [
     'VIS-01',
     'VIS-02',
@@ -101,6 +126,14 @@ if (process.argv.includes('--extended')) {
     'VIS-08',
   ])
   collect(inspect('camera', run(['tests/camera.cjs'])), ['REC-17', 'REC-20', 'AV-06'])
+  collect(inspect('extra-ui', run(['tests/interaction-extra.cjs'])), [
+    'EDIT-12',
+    'EDIT-13',
+    'EDIT-16',
+    'VIS-15',
+    'KEY-29',
+    'UI-07',
+  ])
   collect(inspect('interaction', run(['tests/desktop.cjs'])), ['KEY-01', 'KEY-08', 'KEY-23', 'KEY-27'])
   collect(inspect('prefs', run(['tests/preferences.cjs'])), ['UI-02', 'VIS-20', 'REC-23'])
   collect(inspect('editor', run([electron, '.', '--qa'])), ['SUB-04', 'SUB-10'])

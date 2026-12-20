@@ -144,6 +144,13 @@ export function sync(p, media, t, playing, force = false) {
     items = companions(p, t)
   const bg = media.get(p.settings.background)
   if (bg?.tag === 'video') items.push([p.settings.background, t % bg.duration, 1, 0, '@wallpaper'])
+  let reduction = 1
+  if (p.settings.duck) {
+    for (const [name, at, rate, gain, id] of items) {
+      if (rate && gain && (name === a.mic || p.overlays.some((o) => o.id === id && o.role === '配音')))
+        reduction = Math.min(reduction, duckAt(media.get(name), at))
+    }
+  }
   for (const [source, offset, rate, gain, instance] of items) {
     if (instance && media.has(instance) && media.get(instance).owner !== source) {
       media.get(instance).el.pause()
@@ -168,10 +175,10 @@ export function sync(p, media, t, playing, force = false) {
     const vol =
       gain *
       (p.settings.normal ? gainAt(media.get(source), offset) : 1) *
-      (p.settings.duck && a.mic && p.settings.mic > 0 && source !== a.mic ? duckAt(media.get(a.mic), srcT) : 1)
+      (source === a.mic || p.overlays.some((o) => o.id === instance && o.role === '配音') ? 1 : reduction)
     previewGain(rec, vol)
     el.muted = !gain || !rate || rate > 16
-    el.playbackRate = clamp(rate, 1, 16)
+    el.playbackRate = clamp(rate, 0.25, 16)
     const target = clamp(offset, 0, Math.max(0, rec.duration - 0.003))
     if (force || Math.abs(el.currentTime - target) > (playing && rate <= 16 ? 0.115 : 0.005))
       el.currentTime = target
@@ -206,6 +213,7 @@ export function tracks(p, media) {
         offset: o.offset || 0,
         rate: o.rate ?? 1,
         gain: o.volume,
+        voice: o.role === '配音',
         rec,
         fade: o.fade,
         noFadeIn: o.noFadeIn,

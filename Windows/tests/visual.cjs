@@ -192,7 +192,41 @@ async function run() {
   s.mirror = true
   draw()
   assert(R(350, 180) > 240 && pixel(290, 180)[2] > 240, 'mirror')
+  for (let i = 0; i < 20; i++) {
+    c.fillStyle = i % 2 ? '#bf8453' : '#945437'
+    c.fillRect(i * 8, 40, 8, 36)
+  }
+  draw()
+  const plainCam = hash()
+  s.camStroke = 8
+  draw()
+  const withBorder = hash()
+  s.beauty = 70
+  draw()
+  const bright = hash()
+  s.soften = 65
+  draw()
+  const soft = hash()
+  assert(new Set([plainCam, withBorder, bright, soft]).size === 4, 'camera filters')
+  pass('AV-08', '合成相机对照镜像、边框、提亮、全画面柔肤，四种画面有差别。未测真人面部')
+  s.camStroke = 0
+  s.beauty = 0
+  s.soften = 0
+  p.overlays = []
+  Object.assign(s, { opening: '上浮', introTime: 1, introDelay: 0.6, introOrder: '屏幕优先' })
+  draw(0.42)
+  const screenFirst = hash()
+  s.introOrder = '相机优先'
+  draw(0.42)
+  assert(screenFirst !== hash(), 'intro order')
+  draw(1.8)
+  const held = hash()
+  s.opening = '无'
+  draw(1.8)
+  assert(held === hash(), 'intro settle')
+  pass('VIS-16', '开场 1 秒，错开 0.6 秒，调换顺序后中间帧不同且结束构图相同')
   delete a.camera
+  p.overlays = [shot]
   shot.mask = '矩形'
   draw()
   assert(R(217, 80) < 25, 'square')
@@ -220,6 +254,19 @@ async function run() {
   draw()
   assert(grid !== hash(), 'pattern')
   console.log('VIS-14 Windows 界面外框差异已核，仍待 Mac 实测')
-  setTimeout(() => {}, 1)
+  s.pattern = '无'
+  s.chrome = '无'
+  s.preset = 1
+  s.animated = true
+  draw(0.1)
+  const gradient = hash()
+  draw(2)
+  assert(hash() !== gradient, 'dynamic gradient')
+  s.background = 'pip'
+  draw(0.5)
+  assert(R(3, 3) < 10 && pixel(3, 3)[1] > 150, 'image background')
+  media.set('@wallpaper', { el: cam })
+  draw(0.5)
+  assert(R(3, 3) > 210, 'video frame as background')
   return checks
 }

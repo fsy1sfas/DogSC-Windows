@@ -7,7 +7,7 @@ const { test } = require('node:test'),
 const { execFileSync: exec } = require('node:child_process')
 const { toMac, readMac, intoWindows, swift } = require('../exchange.cjs')
 const ff = (...args) => exec('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', ...args])
-test('Mac v28 synthetic MOV + AAC + pointer JSONL + two sources pass the original Swift decoder', async (t) => {
+test('FILE-10 Mac v28 synthetic MOV + AAC + pointer JSONL + two sources pass the original Swift decoder', async (t) => {
   const m = await import('../ui/model.mjs')
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'DogSC-Swift-reference-'))
   t.after(() => fs.rm(root, { force: true, recursive: true }))

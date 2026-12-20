@@ -412,6 +412,7 @@ async function startCapture(o, qaTarget) {
       send('ready', [+a, +b])
     }
     if (key === 'resize' && ready) result.resized = true
+    if (key === 'audioLost') result.audioLost = true
     if (key === 'masterFailed') result.masterFailed = true
     if (key === 'done') {
       result.frames = +a
@@ -692,6 +693,7 @@ const calls = {
   },
   pickAssets,
   motionPrepare: motion.prepare,
+  motionPreview: motion.preview,
   snapshotConsent: async () =>
     !(
       await dialog.showMessageBox(main, {
@@ -714,6 +716,28 @@ const calls = {
         cancelId: 1,
       })
     ).response,
+  narrate: (text) =>
+    new Promise((resolve, reject) => {
+      if (!folder || typeof text !== 'string' || text.trim().length < 1 || text.length > 1600)
+        return reject(Error('无效的旁白'))
+      const home = folder,
+        name = randomUUID() + '.wav'
+      const task = spawn(path.join(modules, 'DogSpeech.exe'), ['narrate', path.join(home, name)], {
+        windowsHide: true,
+        timeout: 90000,
+      })
+      task.on('error', reject)
+      task.stdin.on('error', () => {})
+      task.stdin.end(text, 'utf8')
+      task.on('close', (code) => {
+        try {
+          if (code || home !== folder) throw Error('本地旁白合成失败，请检查 Windows 语音包')
+          resolve({ ...fileInfo(name), label: '合成旁白' })
+        } catch (e) {
+          reject(e)
+        }
+      })
+    }),
   synth: (events) =>
     new Promise((resolve, reject) => {
       if (!folder || !Array.isArray(events) || events.length > 256) return reject(Error('音效参数无效'))

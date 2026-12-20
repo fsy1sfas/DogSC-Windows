@@ -1,3 +1,4 @@
+import { projection } from './geometry.mjs'
 import { clamp, position, duration } from './model.mjs'
 export const palettes = [
   ['#151923', '#1c3854', '#57ccd1'],
@@ -409,7 +410,19 @@ export function makeRenderer() {
     for (const o of active) {
       const X = o.x * w,
         Y = o.y * h
-      if (o.type === '文字') caption(g, o.text, w, h, X, Y, h * o.size * 0.01, o.color, 0.32)
+      if (o.type === '文字') {
+        g.save()
+        if (o.animate) {
+          const easeIn = ease((t - o.start) / 0.35),
+            opacity = Math.min(easeIn, ease((o.end - t) / 0.28))
+          g.translate(0, (1 - easeIn) * 0.08 * h)
+          g.globalAlpha = opacity
+          g.fillStyle = '#fb744b'
+          g.fillRect(X - 0.09 * w, Y + o.size * 0.01 * h, 0.18 * w * easeIn, 4 * u)
+        }
+        caption(g, o.text, w, h, X, Y, h * o.size * 0.01, o.color, 0.32)
+        g.restore()
+      }
       if (['贴图', '画中画'].includes(o.type)) {
         const img = (media.get(o.id) || media.get(o.asset))?.el
         if (!img || img.readyState < 2) continue
@@ -464,5 +477,24 @@ export function makeRenderer() {
         s.font,
       )
     g.restore()
+    if (out.id === 'view')
+      return projection({
+        w,
+        h,
+        ax,
+        ay,
+        az,
+        lens: s.perspective,
+        sx,
+        sy,
+        sw,
+        sh,
+        cw,
+        ch,
+        cropX: s.cropX / 100,
+        cropY: s.cropY / 100,
+        inScale: 0.88 + 0.12 * opening,
+        vertical: s.opening === '上浮' ? (1 - opening) * h * 0.14 : 0,
+      })
   }
 }
