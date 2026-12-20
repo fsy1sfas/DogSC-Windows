@@ -1,4 +1,4 @@
-param([string]$RuntimePath)
+﻿param([string]$RuntimePath)
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath (Split-Path $PSScriptRoot -Parent)
 if(!(Test-Path bin)){New-Item -ItemType Directory bin | Out-Null}

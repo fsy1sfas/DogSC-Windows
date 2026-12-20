@@ -108,20 +108,27 @@ struct Converter {
         check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(),inspect.put()));
         return inspect.as<IDirect3DDevice>();
     }
-    void open(int w,int h,int fps) {
+    RECT viewport{};
+    int inputW=0,inputH=0;
+    void open(int w,int h,int fps,int sw,int sh) {
+        in=nullptr;out=nullptr;source=nullptr;yuv=nullptr;staging=nullptr;processor=nullptr;caps=nullptr;
+        inputW=sw;inputH=sh;
+        const double ratio=std::min(w/double(sw),h/double(sh));
+        int fw=std::max(2,int(std::round(sw*ratio))&~1),fh=std::max(2,int(std::round(sh*ratio))&~1);
+        viewport={(w-fw)/2,(h-fh)/2,(w+fw)/2,(h+fh)/2};
         video=device.as<ID3D11VideoDevice>(); commands=context.as<ID3D11VideoContext>();
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC d={};
         d.InputFrameFormat=D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-        d.InputWidth=d.OutputWidth=w; d.InputHeight=d.OutputHeight=h;
+        d.InputWidth=sw; d.InputHeight=sh;d.OutputWidth=w;d.OutputHeight=h;
         d.InputFrameRate=d.OutputFrameRate={(UINT)fps,1};
         d.Usage=D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
         check_hresult(video->CreateVideoProcessorEnumerator(&d,caps.put()));
         check_hresult(video->CreateVideoProcessor(caps.get(),0,processor.put()));
         D3D11_TEXTURE2D_DESC tex={};
-        tex.Width=w; tex.Height=h; tex.MipLevels=tex.ArraySize=tex.SampleDesc.Count=1;
+        tex.Width=sw; tex.Height=sh; tex.MipLevels=tex.ArraySize=tex.SampleDesc.Count=1;
         tex.Format=DXGI_FORMAT_B8G8R8A8_UNORM; tex.BindFlags=D3D11_BIND_RENDER_TARGET;
         check_hresult(device->CreateTexture2D(&tex,nullptr,source.put()));
-        tex.Format=DXGI_FORMAT_NV12;
+        tex.Width=w;tex.Height=h;tex.Format=DXGI_FORMAT_NV12;
         check_hresult(device->CreateTexture2D(&tex,nullptr,yuv.put()));
         tex.BindFlags=0; tex.Usage=D3D11_USAGE_STAGING; tex.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         check_hresult(device->CreateTexture2D(&tex,nullptr,staging.put()));
@@ -129,6 +136,9 @@ struct Converter {
         D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov={}; ov.ViewDimension=D3D11_VPOV_DIMENSION_TEXTURE2D;
         check_hresult(video->CreateVideoProcessorInputView(source.get(),caps.get(),&iv,in.put()));
         check_hresult(video->CreateVideoProcessorOutputView(yuv.get(),caps.get(),&ov,out.put()));
+        commands->VideoProcessorSetStreamDestRect(processor.get(),0,TRUE,&viewport);
+        D3D11_VIDEO_COLOR black{};black.RGBA.A=1.f;
+        commands->VideoProcessorSetOutputBackgroundColor(processor.get(),FALSE,&black);
         commands->VideoProcessorSetStreamAutoProcessingMode(processor.get(),0,FALSE);
         commands->VideoProcessorSetStreamFrameFormat(processor.get(),0,D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
     }
@@ -136,8 +146,8 @@ struct Converter {
         auto surf=frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
         com_ptr<ID3D11Texture2D> captured;
         check_hresult(surf->GetInterface(__uuidof(ID3D11Texture2D),captured.put_void()));
-        D3D11_BOX box={(UINT)x,(UINT)y,0,(UINT)(x+w),(UINT)(y+h),1};
-        auto sz=frame.ContentSize(); box.right=std::min(box.right,(UINT)sz.Width); box.bottom=std::min(box.bottom,(UINT)sz.Height); if(sz.Width<w||sz.Height<h){com_ptr<ID3D11RenderTargetView> view; check_hresult(device->CreateRenderTargetView(source.get(),nullptr,view.put())); float black[4]={0,0,0,1}; context->ClearRenderTargetView(view.get(),black);} context->CopySubresourceRegion(source.get(),0,0,0,0,captured.get(),0,&box);
+        D3D11_BOX box={(UINT)x,(UINT)y,0,(UINT)(x+inputW),(UINT)(y+inputH),1};
+        auto sz=frame.ContentSize(); box.right=std::min(box.right,(UINT)sz.Width); box.bottom=std::min(box.bottom,(UINT)sz.Height); if(sz.Width<inputW||sz.Height<inputH){com_ptr<ID3D11RenderTargetView> view; check_hresult(device->CreateRenderTargetView(source.get(),nullptr,view.put())); float black[4]={0,0,0,1}; context->ClearRenderTargetView(view.get(),black);} context->CopySubresourceRegion(source.get(),0,0,0,0,captured.get(),0,&box);
         D3D11_VIDEO_PROCESSOR_STREAM s={}; s.Enable=TRUE; s.pInputSurface=in.get();
         check_hresult(commands->VideoProcessorBlt(processor.get(),out.get(),0,1,&s));
         context->CopyResource(staging.get(),yuv.get());
@@ -153,6 +163,18 @@ static int run(int argc,wchar_t** argv) {
     if(argc<12)return 2;
     HWND toolbar=argc>14?(HWND)(uintptr_t)_wcstoui64(argv[14],nullptr,10):nullptr;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if(argc>18){
+        auto backdrop=(HWND)(uintptr_t)_wcstoui64(argv[18],nullptr,10);
+        HWND desktop=nullptr;
+        EnumWindows([](HWND w,LPARAM param)->BOOL{
+            if(!FindWindowExW(w,nullptr,L"ShellDLL_DefView",nullptr))return TRUE;
+            *reinterpret_cast<HWND*>(param)=w;return FALSE;
+        },reinterpret_cast<LPARAM>(&desktop));
+        const auto above=desktop?GetWindow(desktop,GW_HWNDPREV):HWND_BOTTOM;
+        if(!IsWindow(backdrop)||!SetWindowPos(backdrop,above?above:HWND_BOTTOM,0,0,0,0,SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE))
+            throw hresult_error(E_FAIL,L"Cannot position desktop cover");
+        DwmFlush();
+    }
     init_apartment(apartment_type::multi_threaded);
     check_hresult(MFStartup(MF_VERSION));
     if(!GraphicsCaptureSession::IsSupported())throw hresult_error(E_NOTIMPL,L"Windows Graphics Capture unavailable");
@@ -170,6 +192,7 @@ static int run(int argc,wchar_t** argv) {
         anchor={info.rcMonitor.left,info.rcMonitor.top};
         check_hresult(factory->CreateForMonitor(mon,guid_of<GraphicsCaptureItem>(),put_abi(item)));
     }
+    const bool fixedRegion=w>0||h>0;
     auto size=item.Size();
     w=(w?w:size.Width)&~1; h=(h?h:size.Height)&~1;
     if(x<0||y<0||w<64||h<64||w>8192||h>8192||x+w>size.Width||y+h>size.Height)
@@ -182,7 +205,8 @@ static int run(int argc,wchar_t** argv) {
     Movie movie;
     ProResWriter master;
     Stem system,mic;
-    if(arg(9))system.open(false,argc>12?argv[12]:nullptr);
+    if(arg(9)==2)system.application(window);
+    else if(arg(9))system.open(false,argc>12?argv[12]:nullptr);
     if(arg(10))mic.open(true,argc>13?argv[13]:nullptr);
     std::vector<BYTE> pixels;
     std::ofstream events("events.csv"); events<<std::setprecision(9);
@@ -216,12 +240,22 @@ static int run(int argc,wchar_t** argv) {
         if(frame && !pause) {
             auto s=frame.ContentSize();
             if(s.Width!=size.Width||s.Height!=size.Height) {
-                std::cout<<"resize "<<size.Width<<"x"<<size.Height<<" -> "<<s.Width<<"x"<<s.Height<<"\n"<<std::flush; if(s.Width<=0||s.Height<=0){if(seconds(now-begin)>10)break; continue;} if(!window || ready)break; frame.Close(); size=s; pool.Recreate(device,DirectXPixelFormat::B8G8R8A8UIntNormalized,3,size); continue;
+                if(s.Width<2||s.Height<2||s.Width>8192||s.Height>8192){
+                    if(!ready&&seconds(now-begin)>10)break;
+                    Sleep(4);continue;
+                }
+                if(!window||(fixedRegion&&(x+w>s.Width||y+h>s.Height))){
+                    std::cout<<"resize"<<std::endl;break;
+                }
+                frame.Close();size=s;
+                pool.Recreate(device,DirectXPixelFormat::B8G8R8A8UIntNormalized,3,size);
+                if(ready&&!fixedRegion)gpu.open(w,h,fps,size.Width&~1,size.Height&~1);
+                continue;
             }
             if(!ready) {
-                if(window){ w=size.Width&~1; h=size.Height&~1; }
+                if(window&&!fixedRegion){ w=size.Width&~1; h=size.Height&~1; }
                 if(w<64||h<64||w>8192||h>8192) throw hresult_error(E_BOUNDS,L"Window too small or too large");
-                gpu.open(w,h,fps); movie.open(w,h,fps,arg(11)>0,argc>15?arg(15):1,argc>16&&arg(16)>0);
+                gpu.open(w,h,fps,w,h); movie.open(w,h,fps,arg(11)>0,argc>15?arg(15):1,argc>16&&arg(16)>0);
                 if(argc>17)master.start(argv[17],w,h,fps);
                 pixels.resize(w*h*3/2);
             }
@@ -237,11 +271,11 @@ static int run(int argc,wchar_t** argv) {
             POINT p; GetCursorPos(&p);
             p.x-=anchor.x+x; p.y-=anchor.y+y;
             bool a=(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0,b=(GetAsyncKeyState(VK_RBUTTON)&0x8000)!=0;
-            bool visible=p.x>=0&&p.y>=0&&p.x<w&&p.y<h;
+            bool visible=p.x>=0&&p.y>=0&&p.x<gpu.inputW&&p.y<gpu.inputH;
             auto under=GetAncestor(WindowFromPoint({p.x+anchor.x+x,p.y+anchor.y+y}),GA_ROOT);
             if((window && under!=window)||(toolbar&&under==toolbar))visible=false;
             if(visible && (!inside||p.x!=prev.x||p.y!=prev.y||(a&&!left)||(b&&!right)))
-                events<<t<<","<<p.x/double(w)<<","<<p.y/double(h)<<","<<(a&&!left?1:b&&!right?2:0)<<"\n";
+                events<<t<<","<<(gpu.viewport.left+(gpu.viewport.right-gpu.viewport.left)*p.x/double(gpu.inputW))/w<<","<<(gpu.viewport.top+(gpu.viewport.bottom-gpu.viewport.top)*p.y/double(gpu.inputH))/h<<","<<(a&&!left?1:b&&!right?2:0)<<"\n";
             if(!visible&&inside)events<<t<<",0,0,3\n";
             prev=p; left=a; right=b; inside=visible; nextPoll=t+.006;
             if(marks.exchange(0)>0)events<<t<<",0,0,4\n";

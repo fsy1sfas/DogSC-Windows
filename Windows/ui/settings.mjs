@@ -1,61 +1,184 @@
-const defaults={rate:'30',format:'H.264',countdown:false,camera:false,system:false,mic:false,preview:'预览',resolution:'1080p',snap:true,normal:false,notify:false,card:true,reduce:false,camDevice:'',systemDevice:'',micDevice:'',language:'zh',quality:'1',saveSpace:false}
-export function prefs(){try{return {...defaults,...JSON.parse(localStorage.defaults||'{}')}}catch{return {...defaults}}}
-export function newDefaults(p){
- const s=prefs()
- Object.assign(p.settings,{resolution:s.resolution,snap:s.snap,normal:s.normal})
- return p
+const defaults = {
+  rate: '30',
+  format: 'H.264',
+  countdown: false,
+  camera: false,
+  system: false,
+  mic: false,
+  preview: '预览',
+  resolution: '1080p',
+  snap: true,
+  normal: false,
+  notify: false,
+  card: true,
+  reduce: false,
+  camDevice: '',
+  systemDevice: '',
+  micDevice: '',
+  language: 'zh',
+  quality: '1',
+  saveSpace: false,
 }
-export function setup(ctx){
- const {$,call,toast,guard,popup,hide,esc,icon}=ctx
- function apply(){
-  const s=prefs()
-  for(const key of ['mic','camera','system','countdown','saveSpace'])$(key).checked=!!s[key]
-  for(const key of ['format','rate','quality'])$(key).value=s[key]
-  document.documentElement.classList.toggle('reduce',s.reduce)
- }
- apply()
- async function settings(){
-  const s=prefs(),locations=await call('paths')
-  const list=(label,k,items)=>'<label class="row"><span>'+label+'</span><select id="set-'+k+'">'+items.map(([v,n])=>'<option value="'+esc(v)+'" '+(s[k]===v?'selected':'')+'>'+esc(n)+'</option>').join('')+'</select></label>'
-  const check=(label,k)=>'<label class="row"><span>'+label+'</span><input type="checkbox" id="set-'+k+'" '+(s[k]?'checked':'')+'></label>'
-  const pathRow=(label,k)=>'<div class="row path"><span>'+label+'</span><button id="dir-'+k+'" title="'+esc(locations[k])+'">'+esc(locations[k])+'</button><button id="reset-'+k+'">默认</button></div>'
-  popup('<div class="row"><h2>设置</h2><button id="tour">使用引导</button></div><div class="settingsForm">'+
-   '<h3>通用</h3>'+list('界面语言','language',[['zh','简体中文'],['en','English']])+check('减少动态效果','reduce')+
-   pathRow('工程目录','projects')+pathRow('收藏目录','library')+pathRow('导出目录','exports')+
-   '<label class="row">自动命名前缀<input id="prefix" type="text" value="'+esc(locations.prefix)+'" maxlength="40"></label>'+
-   '<h3>新录制</h3>'+list('帧率','rate',[['30','30 FPS'],['60','60 FPS']])+list('编码格式','format',[['H.264','H.264'],['HEVC','HEVC']])+
-   list('画质','quality',[['0','紧凑'],['1','标准'],['2','高画质']])+check('HEVC 单窗口节省空间','saveSpace')+check('开录前倒计时 3 秒','countdown')+check('录完后显示完成卡','card')+
-   check('默认录制系统声音','system')+check('默认录制麦克风','mic')+check('默认录制摄像头','camera')+
-   '<button id="deviceSave">记住当前选择的设备</button><h3>编辑与导出</h3>'+check('磁吸对齐','snap')+check('音频响度均衡','normal')+check('完成后提示音','notify')+
-   list('预览画质','preview',[['960','流畅'],['预览','平衡'],['1080p','清晰']])+list('默认分辨率','resolution',['原始素材','720p','1080p','1440p','4K'].map(k=>[k,k]))+
-   '<h3>权限与助手</h3><p>Windows 会在使用设备时检查权限。请在系统设置中管理麦克风和摄像头。仅主动发送 AI 建议时才调用相应服务。</p><div class="row"><button id="checkTools">查看本机 CLI</button><button id="checkVersion">上游与版本</button></div><p id="toolInfo"></p></div>'+
-   '<div class="row"><span class="muted">目录选择立即保存</span><button id="exitSettings">取消</button><button class="accent" id="saveSettings">保存设置</button></div>')
-  $('tour').onclick=()=>tour()
-  $('checkTools').onclick=guard(async()=>{$('toolInfo').textContent=(await call('cliStatus')).join(' · ')})
-  $('checkVersion').onclick=()=>{$('toolInfo').textContent='DogSC Windows · 非官方移植 0.1.0-dev.2。神烦老狗原作 v0.3.1 (24)。本版不自动联网更新。'}
-  for(const k of ['projects','library','exports'])for(const op of ['dir','reset'])$(op+'-'+k).onclick=guard(async()=>{
-   const r=await call('changePath',k,op==='reset');$('dir-'+k).textContent=$('dir-'+k).title=r[k]
-  })
-  $('deviceSave').onclick=()=>{for(const k of ['micDevice','systemDevice','camDevice'])s[k]=$(k).value;$('deviceSave').textContent='已选择，保存设置后生效'}
-  $('exitSettings').onclick=hide
-  $('saveSettings').onclick=guard(async()=>{
-   for(const k of Object.keys(s)){const el=$('set-'+k);if(el)s[k]=el.type==='checkbox'?el.checked:el.value}
-   await call('prefix',$('prefix').value)
-   const changed=s.language!==prefs().language
-   localStorage.defaults=JSON.stringify(s);apply();hide()
-   if(changed){
-    const editing=!$('editor').hidden
-    if(editing){await ctx.save(false);sessionStorage.reopen='1'}
-    await call('refreshLocale',editing);return
-   }
-   ctx.changed();toast('已保存新工程的默认设置')
-  })
- }
- function tour(){
-  popup('<h2>第一次使用</h2><div class="stack"><div class="card"><h3>1　选择要录的内容</h3><p>在录制条上滚动切换屏幕、窗口、区域或摄像头。点击红色按钮后确认来源。</p></div><div class="card"><h3>2　选择哪些声音入镜</h3><p>麦克风和相机可跳过。系统声音包含其他应用，录制前检查通知和隐私。</p></div><div class="card"><h3>3　剪辑和导出</h3><p>按 Ctrl + Alt + S 停止，按 S 分割，Ctrl + S 保存，Ctrl + E 导出。项目保留在本机。</p></div><button id="endTour" class="accent">知道了</button></div>')
-  $('endTour').onclick=()=>{localStorage.toured='yes';hide()}
- }
- $('optionsEditor').onclick=guard(settings)
- $('guide').onclick=tour
- return {tour,settings}
+export function prefs() {
+  try {
+    return { ...defaults, ...JSON.parse(localStorage.defaults || '{}') }
+  } catch {
+    return { ...defaults }
+  }
+}
+export function newDefaults(p) {
+  const s = prefs()
+  Object.assign(p.settings, { resolution: s.resolution, snap: s.snap, normal: s.normal })
+  return p
+}
+export function setup(ctx) {
+  const { $, call, toast, guard, popup, hide, esc, icon } = ctx
+  function apply() {
+    const s = prefs()
+    for (const key of ['mic', 'camera', 'system', 'countdown', 'saveSpace']) $(key).checked = !!s[key]
+    for (const key of ['format', 'rate', 'quality']) $(key).value = s[key]
+    document.documentElement.classList.toggle('reduce', s.reduce)
+  }
+  apply()
+  async function settings() {
+    const s = prefs(),
+      locations = await call('paths')
+    const list = (label, k, items) =>
+      '<label class="row"><span>' +
+      label +
+      '</span><select id="set-' +
+      k +
+      '">' +
+      items
+        .map(
+          ([v, n]) =>
+            '<option value="' + esc(v) + '" ' + (s[k] === v ? 'selected' : '') + '>' + esc(n) + '</option>',
+        )
+        .join('') +
+      '</select></label>'
+    const check = (label, k) =>
+      '<label class="row"><span>' +
+      label +
+      '</span><input type="checkbox" id="set-' +
+      k +
+      '" ' +
+      (s[k] ? 'checked' : '') +
+      '></label>'
+    const pathRow = (label, k) =>
+      '<div class="row path"><span>' +
+      label +
+      '</span><button id="dir-' +
+      k +
+      '" title="' +
+      esc(locations[k]) +
+      '">' +
+      esc(locations[k]) +
+      '</button><button id="reset-' +
+      k +
+      '">默认</button></div>'
+    popup(
+      '<div class="row"><h2>设置</h2><button id="tour">使用引导</button></div><div class="settingsForm">' +
+        '<h3>通用</h3>' +
+        list('界面语言', 'language', [
+          ['zh', '简体中文'],
+          ['en', 'English'],
+        ]) +
+        check('减少动态效果', 'reduce') +
+        pathRow('工程目录', 'projects') +
+        pathRow('收藏目录', 'library') +
+        pathRow('导出目录', 'exports') +
+        '<label class="row">自动命名前缀<input id="prefix" type="text" value="' +
+        esc(locations.prefix) +
+        '" maxlength="40"></label>' +
+        '<h3>新录制</h3>' +
+        list('帧率', 'rate', [
+          ['30', '30 FPS'],
+          ['60', '60 FPS'],
+        ]) +
+        list('编码格式', 'format', [
+          ['H.264', 'H.264'],
+          ['HEVC', 'HEVC'],
+        ]) +
+        list('画质', 'quality', [
+          ['0', '紧凑'],
+          ['1', '标准'],
+          ['2', '高画质'],
+        ]) +
+        check('HEVC 单窗口节省空间', 'saveSpace') +
+        check('开录前倒计时 3 秒', 'countdown') +
+        check('录完后显示完成卡', 'card') +
+        check('默认录制系统声音', 'system') +
+        check('默认录制麦克风', 'mic') +
+        check('默认录制摄像头', 'camera') +
+        '<button id="deviceSave">记住当前选择的设备</button><h3>编辑与导出</h3>' +
+        check('磁吸对齐', 'snap') +
+        check('音频响度均衡', 'normal') +
+        check('完成后提示音', 'notify') +
+        list('预览画质', 'preview', [
+          ['960', '流畅'],
+          ['预览', '平衡'],
+          ['1080p', '清晰'],
+        ]) +
+        list(
+          '默认分辨率',
+          'resolution',
+          ['原始素材', '720p', '1080p', '1440p', '4K'].map((k) => [k, k]),
+        ) +
+        '<h3>权限与助手</h3><p>Windows 会在使用设备时检查权限。请在系统设置中管理麦克风和摄像头。仅主动发送 AI 建议时才调用相应服务。</p><div class="row"><button id="checkTools">查看本机 CLI</button><button id="checkVersion">上游与版本</button></div><p id="toolInfo"></p></div>' +
+        '<div class="row"><span class="muted">目录选择立即保存</span><button id="exitSettings">取消</button><button class="accent" id="saveSettings">保存设置</button></div>',
+    )
+    $('tour').onclick = () => tour()
+    $('checkTools').onclick = guard(async () => {
+      $('toolInfo').textContent = (await call('cliStatus')).join(' · ')
+    })
+    $('checkVersion').onclick = () => {
+      $('toolInfo').textContent =
+        'DogSC Windows · 非官方移植 0.1.0-beta.1。神烦老狗原作 v0.3.1 (24)。需要升级时请前往本分支的 Releases。'
+    }
+    for (const k of ['projects', 'library', 'exports'])
+      for (const op of ['dir', 'reset'])
+        $(op + '-' + k).onclick = guard(async () => {
+          const r = await call('changePath', k, op === 'reset')
+          $('dir-' + k).textContent = $('dir-' + k).title = r[k]
+        })
+    $('deviceSave').onclick = () => {
+      for (const k of ['micDevice', 'systemDevice', 'camDevice']) s[k] = $(k).value
+      $('deviceSave').textContent = '已选择，保存设置后生效'
+    }
+    $('exitSettings').onclick = hide
+    $('saveSettings').onclick = guard(async () => {
+      for (const k of Object.keys(s)) {
+        const el = $('set-' + k)
+        if (el) s[k] = el.type === 'checkbox' ? el.checked : el.value
+      }
+      await call('prefix', $('prefix').value)
+      const changed = s.language !== prefs().language
+      localStorage.defaults = JSON.stringify(s)
+      apply()
+      hide()
+      if (changed) {
+        const editing = !$('editor').hidden
+        if (editing) {
+          await ctx.save(false)
+          sessionStorage.reopen = '1'
+        }
+        await call('refreshLocale', editing)
+        return
+      }
+      ctx.changed()
+      toast('已保存新工程的默认设置')
+    })
+  }
+  function tour() {
+    popup(
+      '<h2>第一次使用</h2><div class="stack"><div class="card"><h3>1　选择要录的内容</h3><p>在录制条上滚动切换屏幕、窗口、区域或摄像头。点击红色按钮后确认来源。</p></div><div class="card"><h3>2　选择哪些声音入镜</h3><p>麦克风和相机可跳过。系统声音包含其他应用，录制前检查通知和隐私。</p></div><div class="card"><h3>3　剪辑和导出</h3><p>按 Ctrl + Alt + S 停止，按 S 分割，Ctrl + S 保存，Ctrl + E 导出。项目保留在本机。</p></div><button id="endTour" class="accent">知道了</button></div>',
+    )
+    $('endTour').onclick = () => {
+      localStorage.toured = 'yes'
+      hide()
+    }
+  }
+  $('optionsEditor').onclick = guard(settings)
+  $('guide').onclick = tour
+  return { tour, settings }
 }

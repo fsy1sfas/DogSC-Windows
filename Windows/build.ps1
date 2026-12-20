@@ -1,4 +1,4 @@
-param([string]$RuntimePath,[switch]$UseBuilt)
+﻿param([string]$RuntimePath,[switch]$UseBuilt)
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath $PSScriptRoot
 if (!(Test-Path node_modules\electron\install.js)) { npm ci --no-audit --no-fund; if($LASTEXITCODE){throw "npm ci failed"} }
@@ -27,6 +27,8 @@ Get-ChildItem -LiteralPath node_modules\electron\dist | Copy-Item -Destination $
 Rename-Item -LiteralPath (Join-Path $stage 'electron.exe') -NewName 'DogSC-Windows.exe'
 New-Item -ItemType Directory -Path $dest,"$dest\bin","$root\Resources","$dest\node_modules\lucide\dist\umd","$dest\node_modules\mediabunny\dist\bundles" | Out-Null
 Copy-Item -LiteralPath '..\LICENSE' -Destination "$root\LICENSE"
+Copy-Item -LiteralPath '..\LICENSE' -Destination "$stage\DogSC-LICENSE.txt"
+Copy-Item -LiteralPath 'PORTING.md' -Destination "$stage\PORTING.md"
 Copy-Item -LiteralPath '..\Resources\Fonts' -Destination "$root\Resources" -Recurse
 Copy-Item -LiteralPath 'ui','notices','mcp-tools.json' -Destination $dest -Recurse
 Get-ChildItem -Path '*.cjs' | Copy-Item -Destination $dest
@@ -35,9 +37,12 @@ Copy-Item node_modules\lucide\dist\umd\lucide.min.js "$dest\node_modules\lucide\
 Copy-Item node_modules\mediabunny\dist\bundles\mediabunny.min.mjs "$dest\node_modules\mediabunny\dist\bundles"
 Copy-Item node_modules\mediabunny\src "$dest\node_modules\mediabunny" -Recurse
 foreach($pkg in 'lucide','mediabunny'){Copy-Item "node_modules\$pkg\LICENSE" "$dest\node_modules\$pkg"}
+Copy-Item -LiteralPath '快速上手.txt' -Destination "$stage\快速上手.txt"
 Copy-Item -LiteralPath 'README.md' -Destination "$stage\Windows-README.md"
 $pkg=Get-Content package.json -Raw|ConvertFrom-Json
 $pkg.main='Windows/main.cjs'
 [IO.File]::WriteAllText("$root\package.json",($pkg|ConvertTo-Json -Depth 4),[Text.UTF8Encoding]::new($false))
+node native/package.mjs "$stage"
+if($LASTEXITCODE){throw 'Windows resource packaging failed'}
 [IO.File]::WriteAllText("$PSScriptRoot\build\last.txt",$stage)
 Write-Output $stage

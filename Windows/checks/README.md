@@ -35,3 +35,14 @@
 | FILE-03 | 模拟导出选择 Windows.json，旧入口允许继续。测试中在写入前取消 | 校验扩展名、真实路径与文件标识，在最终替换前复核 | 工程文件、原素材和硬链接均拒绝写入 |
 | FILE-07 | 连续保存后没有上一版可恢复 | 保留最近有效清单。读取到损坏清单先提示，再次保存另留损坏文件 | 模拟损坏主清单后能读出上一版，保存后保留原损坏字节。未来版本只拒绝，不降级 |
 | VIS-21 | 动效透明处在导出后变成黑色 | CanvasSink 保留透明通道 | 本机抽帧已看见底图，完整时序自动断言仍待补 |
+
+## 发布测试
+
+运行 `npm run verify:full` 进行完整的本地合成测试。对发布包另将 PACKAGE_PATH 指向全新解压目录后再执行。测试走独立的浏览器配置和测试工程目录，摄像头用 CanvasStream 与振荡器模拟。虚拟设备能验证播放器和混音行为，不能验证每一款实体设备的驱动。测试不调用付费模型。
+
+- `tests/interruption.cjs` 录制专用的动画窗口，强制结束本次创建的录制进程，验证可恢复片段与标记。再验证两种帧率、三种编码、变更尺寸及关闭目标。ProRes 测试需要 FFmpeg。
+- `tests/desktop.cjs`、`tests/preferences.cjs`、`tests/camera.cjs` 和 `tests/portable.cjs` 用隔离的本机桌面程序检查交互与重启。
+- `tests/film.cjs` 检查取消导出、视频轨和音轨、三档画质、4K60 与 30 分钟合成测试。长片记录的是轨道时长差，不替代外设时钟漂移实验。
+- `tests/automation.test.cjs` 对照原版 Swift 协议与 Windows 参数，覆盖工具的输入输出和编辑提案。另用一个本地会话核对部分实际工具调用。这些测试不代表所有 AI 客户端已连接。
+- `tests/mac-media.test.cjs` 由两个合成 MOV/AAC 文件生成 Mac 结构的工程，在 Windows 用同源 Swift 解码、校验、转入和再导出。真实 Mac 验收仍应独立记录。
+- `tests/showcase.html` 是本仓库自制的演示对象。通过 `node node_modules/electron/cli.js . --qa --showcase` 录制。点击及光标轨迹来自脚本，不代表真人操作。

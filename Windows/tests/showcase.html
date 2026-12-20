@@ -1,0 +1,23 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self';style-src 'unsafe-inline' 'self'">
+<style>
+*{box-sizing:border-box}body{font:16px "Microsoft YaHei UI";margin:0;overflow:hidden;background:#193a50;color:#fff9ec}canvas{position:absolute;width:100vw;height:100vh}
+.nav{position:absolute;display:flex;align-items:center;gap:12px;top:34px;left:48px;font-size:19px;font-weight:bold;letter-spacing:4px}
+.nav svg{width:42px;height:42px}.copy{position:absolute;left:68px;top:162px;text-shadow:0 2px 25px #23345626}
+h1{font:600 92px/1 Georgia;letter-spacing:-3px;margin:12px 0 20px}p{margin:0;font:600 15px/1.6 'Segoe UI';letter-spacing:4px}h2{letter-spacing:9px;font-size:26px;margin:14px 0 25px}
+.buttons{position:absolute;right:56px;top:44px;display:flex;align-items:center;gap:4px;background:#12293b48;padding:5px;border-radius:35px;backdrop-filter:blur(22px)}
+button{background:transparent;border:0;border-radius:26px;font:600 16px "Microsoft YaHei UI";color:#fff9ec;padding:12px 21px;transition:background .3s,color .3s}
+button.on{background:#fff9ec;color:#2a4150}
+.bottom{position:absolute;left:62px;right:60px;bottom:42px;display:flex;align-items:center;justify-content:space-between}
+#wind{background:#193444ac;backdrop-filter:blur(10px);display:flex;gap:16px;align-items:center;font-size:16px;border:1px solid #ffffff3d}
+#wind i{height:20px;width:22px;display:flex;gap:3px;align-items:center}
+#wind i b{width:3px;height:100%;border-radius:9px;background:#ffc585;animation:level .65s alternate infinite ease-in-out}
+#wind b:nth-child(2){animation-delay:-.5s}#wind b:nth-child(3){animation-delay:-.25s}#wind b:nth-child(4){animation-delay:-.55s}
+@keyframes level{to{height:20%}}
+.bottom span{font:600 14px 'Segoe UI';letter-spacing:3px}
+</style>
+<canvas id="sea" width="1440" height="810"></canvas>
+<div class="nav"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3.3"><circle cx="24" cy="24" r="20"/><path d="M4 28Q12 19 24 28T44 28M8 35Q17 27 25 34T40 34M17 20a7 7 0 0 1 14 0"/></svg>海风日历</div>
+<div class="copy"><p>ISLANDS　 /　 07</p><h1>North Cape</h1><h2>北岬灯塔</h2></div>
+<div class="buttons"><button>晴昼</button><button class="on">落日</button><button>星夜</button></div>
+<div class="bottom"><button id="wind"><i><b></b><b></b><b></b><b></b></i><em style="font-style:normal">微风</em></button><span>42° 16′ N　　/　　142° 08′ E</span></div>
+<script src="./showcase.js"></script></html>

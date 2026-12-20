@@ -1,0 +1,31 @@
+DogSC Windows 0.1.0 Beta 1　·　非官方 Windows 移植
+
+请完整解压缩，再打开本目录下的 DogSC-Windows.exe。测试版尚未签名。
+原作　神烦老狗　https://github.com/laogou717/dogsc
+本分支　fsy1sfas　https://github.com/fsy1sfas/DogSC-Windows
+
+第一段录屏
+　点击录制条左侧或滚动选择来源。红色按钮打开选取界面。
+　建议先选窗口、30 FPS、H.264。麦克风和摄像头可保持关闭。
+　系统声音可能包含其他程序，整屏会录入通知，录制前请检查。
+　Ctrl + Alt + M 添加标记，Ctrl + Alt + P 暂停和继续，Ctrl + Alt + S 停止。
+　完成卡上按回车进入编辑，Esc 保存并返回。删除后有 5 秒撤销时间。
+
+编辑
+　空格播放或暂停，左右键逐帧，Shift + 左右键移动五帧。
+　S 分割，Q 或 W 修剪，D 删除。Ctrl + Z 撤销，Ctrl + Shift + Z 重做。
+　自动运镜取决于录制时的鼠标点击，普通导入视频可加手动缩放。
+　Ctrl + S 保存，Ctrl + E 导出，Alt + X 只导出选中片段。Ctrl + / 查看快捷键。
+
+文件和隐私
+　默认工程目录是系统“视频”下的 DogSC，打开工程时选择 .dogscwin 内的 Windows.json。
+　工程保留原始素材、指针与字幕。分享成片前请检查遮挡效果，勿把原始工程误发给他人。
+　H.264 会分段写入。异常退出后可以尝试恢复已完成的片段，不保证保住最后几秒。
+　仅主动发送 AI 请求时才会调用登录过的 CLI，外部模型可能收费。MCP 配置限可信客户端。
+
+已知限制
+　该测试版尚未与 macOS 全量对齐。跨端工程交换为实验功能，请保留原工程。
+　iPhone 和 iPad 通过已有投屏窗口录制。HEVC 依赖本机编解码支持。
+　ProRes 母版另需系统 PATH 中的 FFmpeg。录制源为 NV12，声音单独保存。
+　部分外设、GPU、单应用声音与外部 AI 服务未经真机验证。
+　详细清单　https://github.com/fsy1sfas/DogSC-Windows/blob/main/Windows/CHECKLIST.md

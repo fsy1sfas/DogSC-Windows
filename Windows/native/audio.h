@@ -26,6 +26,43 @@ inline int availableDevices(){
 }
 #include <audioclient.h>
 #include <ksmedia.h>
+#include <audioclientactivationparams.h>
+#include <wrl.h>
+// Application loopback is deliberately fail-closed. Never fall back to
+// whole-device loopback when a user asked for only the selected app.
+class ProcessAudio final: public Microsoft::WRL::RuntimeClass<
+ Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+ IActivateAudioInterfaceCompletionHandler,Microsoft::WRL::FtmBase> {
+public:
+    winrt::handle complete{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
+    HRESULT result=E_PENDING;
+    winrt::com_ptr<IAudioClient> audio;
+    STDMETHODIMP ActivateCompleted(IActivateAudioInterfaceAsyncOperation* op) override {
+        HRESULT activation=E_FAIL;
+        winrt::com_ptr<IUnknown> object;
+        result=op->GetActivateResult(&activation,object.put());
+        if(SUCCEEDED(result))result=activation;
+        if(SUCCEEDED(result)&&object)result=object->QueryInterface(__uuidof(IAudioClient),audio.put_void());
+        SetEvent(complete.get());
+        return S_OK;
+    }
+    static winrt::com_ptr<IAudioClient> forWindow(HWND window){
+        DWORD pid=0;
+        if(!window||!GetWindowThreadProcessId(window,&pid)||!pid)throw winrt::hresult_error(E_INVALIDARG,L"Audio target closed");
+        auto cb=Microsoft::WRL::Make<ProcessAudio>();
+        AUDIOCLIENT_ACTIVATION_PARAMS args={};
+        args.ActivationType=AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+        args.ProcessLoopbackParams.TargetProcessId=pid;
+        args.ProcessLoopbackParams.ProcessLoopbackMode=PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
+        PROPVARIANT p={};p.vt=VT_BLOB;p.blob.cbSize=sizeof(args);p.blob.pBlobData=(BYTE*)&args;
+        winrt::com_ptr<IActivateAudioInterfaceAsyncOperation> request;
+        winrt::check_hresult(ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,__uuidof(IAudioClient),&p,cb.Get(),request.put()));
+        if(WaitForSingleObject(cb->complete.get(),10000)!=WAIT_OBJECT_0)throw winrt::hresult_error(E_ABORT,L"Application audio timed out");
+        winrt::check_hresult(cb->result);
+        if(!cb->audio)throw winrt::hresult_error(E_FAIL,L"Application audio unavailable");
+        return cb->audio;
+    }
+};
 #include <fstream>
 #include <cmath>
 #include <algorithm>
@@ -53,6 +90,17 @@ class Stem {
         }
     }
 public:
+    void application(HWND window){
+        using namespace winrt;
+        client=ProcessAudio::forWindow(window);
+        rate=48000;channels=2;depth=16;
+        WAVEFORMATEX fmt={WAVE_FORMAT_PCM,2,48000,192000,4,16,0};
+        check_hresult(client->Initialize(AUDCLNT_SHAREMODE_SHARED,AUDCLNT_STREAMFLAGS_LOOPBACK|AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,2000000,0,&fmt,nullptr));
+        check_hresult(client->GetService(__uuidof(IAudioCaptureClient),input.put_void()));
+        file.exceptions(std::ios::badbit|std::ios::failbit);
+        file.open("system.wav",std::ios::binary);header();
+        check_hresult(client->Start());
+    }
     void open(bool mic,const wchar_t* selected) {
         using namespace winrt;
         auto en=create_instance<IMMDeviceEnumerator>(__uuidof(MMDeviceEnumerator));
