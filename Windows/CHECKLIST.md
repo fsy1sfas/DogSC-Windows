@@ -1,8 +1,8 @@
 # DogSC Windows 桌面版逐项验收
 
-对照神烦老狗 DogSC v0.3.1 (24) · 5322419　｜　192 项　｜　P0 未通过 8 项
+对照神烦老狗 DogSC v0.3.1 (24) · 5322419　｜　192 项　｜　P0 未通过 7 项
 
-**失败 0 · 待测 4 · 部分 7 · 缺失 0 · 待设备 7 · 待授权 2 · 通过 172**
+**失败 0 · 待测 2 · 部分 7 · 缺失 0 · 待设备 7 · 待授权 2 · 通过 174**
 
 测试时间 2026-12-20 10:14:22 UTC · Windows_NT 10.0.19045 x64 · Node v24.17.0 · 单元测试 65/65
 
@@ -16,12 +16,12 @@ P0 优先排查录制丢失、隐私、工程损坏、音画和导出错误。P1
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | 剪辑与遮挡 | 18 | 0 | 0 | 0 | 0 | 0 | 0 | 18 |
 | 工程与文件保护 | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 13 |
-| 录屏 | 23 | 0 | 3 | 1 | 0 | 1 | 0 | 18 |
+| 录屏 | 23 | 0 | 2 | 1 | 0 | 1 | 0 | 19 |
 | 音频与摄像头 | 14 | 0 | 0 | 1 | 0 | 5 | 0 | 8 |
 | 画面、运镜与素材 | 23 | 0 | 0 | 2 | 0 | 0 | 0 | 21 |
 | 字幕、智能剪辑 | 11 | 0 | 0 | 1 | 0 | 0 | 2 | 8 |
 | 导出与兼容性 | 11 | 0 | 0 | 0 | 0 | 1 | 0 | 10 |
-| 设置、界面及发布 | 12 | 0 | 1 | 2 | 0 | 0 | 0 | 9 |
+| 设置、界面及发布 | 12 | 0 | 0 | 2 | 0 | 0 | 0 | 10 |
 | 快捷键与手势 | 31 | 0 | 0 | 0 | 0 | 0 | 0 | 31 |
 | MCP 工具 | 36 | 0 | 0 | 0 | 0 | 0 | 0 | 36 |
 
@@ -92,7 +92,7 @@ P0 优先排查录制丢失、隐私、工程损坏、音画和导出错误。P1
 | [REC-21](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 录制中 Ctrl Alt M 打标记并重开工程 | 标记位于当时录制时间，不包含暂停时长 | Ctrl Alt M 标记实测 1.333 秒，操作前读数 1.26 秒，容差 0.25 秒 |
 | [REC-22](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L11) | P0 | 通过 | 关闭系统音、麦克风、相机录制 | 无对应音轨、文件及设备占用 | 三路均关闭，录制文件只有主画面，不产生 WAV 或摄像头文件 |
 | [REC-23](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 选择自定义保存位置及命名规则后重启 | 新录制按设置存放，重名不覆盖 | 重启后两工程保留命名前缀与目录，名称不冲突 |
-| [REC-24](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L11) | P1 | 待测 | 同时编辑旧工程和录新窗口 | 录制不被阻塞，两个工程内容独立 |  |
+| [REC-24](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 同时编辑旧工程和录新窗口 | 录制不被阻塞，两个工程内容独立 | 使用两个独立进程同时录窗口和编辑旧项目，录制时钟持续前进，两个工程分别保留一段与两段主轨 |
 
 ## 音频与摄像头
 
@@ -188,7 +188,7 @@ P0 优先排查录制丢失、隐私、工程损坏、音画和导出错误。P1
 | [UI-09](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/docs/design-system.md) | P1 | 通过 | 连续快速切换页签并快速反向拖动 | 状态不丢失，记录预览实际显示与未确认帧 | 连续切页 40 次、七次反向定位后播放时间前进，主轨仍为三段 |
 | [PUB-01](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/docs/design-system.md) | P0 | 通过 | 检查打包物、源码和上游声明 | 保留许可与作者，排除日志、个人录屏、密钥及账号信息 | 核对原作者许可、字体、运行库与第三方声明，程序和源码逐文件摘要一致，未包含录音、工程、凭证、日志或测试目录 |
 | [PUB-02](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/docs/design-system.md) | P0 | 通过 | 同一组合成素材运行原版 Swift 模块和 Windows 编辑路径 | 记录核心对照、Windows 功能差异、画面及时序证据 | synthetic source parity: direct Swift timeline and independent editor clocks, annotated differences |
-| [PUB-03](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/docs/design-system.md) | P0 | 待测 | 对照交付清单与视频脚本、标题和链接 | 按明确授权介绍 Windows 测试版，核实版本、署名、耗时与链接，不主张全量完成 |  |
+| [PUB-03](https://github.com/laogou717/dogsc/blob/532241918aa390b93f94ccc7608ec8f4ce234999/docs/design-system.md) | P0 | 通过 | 对照交付清单与视频脚本、标题和链接 | 按明确授权介绍 Windows 测试版，核实版本、署名、耗时与链接，不主张全量完成 | 已按 Windows 测试版核对版本与用时、作者、开源地址、AI 声明及公开访问，演示版本为 Beta 1。 |
 
 ## 快捷键与手势
 

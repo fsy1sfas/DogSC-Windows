@@ -1,0 +1,15 @@
+{
+  "version": "0.1.0-beta.2",
+  "release": "https://github.com/fsy1sfas/DogSC-Windows/releases/tag/windows-0.1.0-beta.2",
+  "artifact": "DogSC-Windows-0.1.0-beta.2-x64.zip",
+  "sha256": "f9d41fa69d6b8ec7511f2754fafa23d33da2ce6ba6c888647b3fd2e4a9c2e604",
+  "public_download_bytes": 208755015,
+  "example_video": "https://www.bilibili.com/video/BV13JUWztEiQ/",
+  "example_version": "0.1.0-beta.1",
+  "example_published": "2026-12-20T18:17:53+08:00",
+  "source_release_time": "2026-12-20T17:23:26+08:00",
+  "upstream": "https://github.com/laogou717/dogsc",
+  "original_video": "https://www.bilibili.com/video/BV1t2HQ6EEaD/",
+  "elapsed_to_first_release_seconds": 7978,
+  "content_label": "含AI生成内容"
+}

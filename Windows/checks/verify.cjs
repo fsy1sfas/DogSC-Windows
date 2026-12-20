@@ -156,6 +156,7 @@ if (process.argv.includes('--long'))
   collect(inspect('long-test', run([electron, '.', '--qa', '--film', '--long'])), ['OUT-08'])
 if (process.env.PACKAGE_PATH) {
   collect(inspect('package', run(['checks/packaged.cjs'])), ['PUB-01'])
+  collect(inspect('concurrent',run(['tests/concurrent.cjs'])),['REC-24'])
   const smoke = run(['tests/portable.cjs'])
   const portable = inspect('portable', smoke)
   collect(portable)

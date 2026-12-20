@@ -2,11 +2,15 @@
 
 **神烦老狗 [DogSC](https://github.com/laogou717/dogsc) 的非官方 Windows 移植，测试版。** Windows 分支由 [fsy1sfas](https://github.com/fsy1sfas) 使用 AI 辅助开发。与 macOS 原版存在功能差异，本分支自行维护和发布。
 
-[下载 Windows 测试包](https://github.com/fsy1sfas/DogSC-Windows/releases) · [逐项验收](Windows/CHECKLIST.md) · [使用与构建](Windows/README.md) · [已知限制](Windows/PORTING.md) · [Mac 原版文档](README.macOS.md)
+**[下载 Windows x64 · Beta 2](https://github.com/fsy1sfas/DogSC-Windows/releases/download/windows-0.1.0-beta.2/DogSC-Windows-0.1.0-beta.2-x64.zip)** · [B 站实测视频（Beta 1）](https://www.bilibili.com/video/BV13JUWztEiQ/) · [全部版本和校验文件](https://github.com/fsy1sfas/DogSC-Windows/releases) · [逐项验收](Windows/CHECKLIST.md) · [使用与构建](Windows/README.md) · [已知限制](Windows/PORTING.md) · [Mac 原版文档](README.macOS.md)
 
 ![Windows 版编辑器实录，北岬灯塔演示工程](docs/images/windows-editor.png)
 
 画面是自制的[海风日历](Windows/tests/showcase.html)，由测试脚本切换昼夜并提供点击轨迹。录制、自动运镜、字幕、时间线预览与导出均由 Windows 版运行。
+
+## Beta 2
+
+在第一版的基础上增加本机旁白、标题动效、素材对齐线和遮挡框四角调整，修复了侧栏宽度恢复、跨素材光标和音频偏移等问题。仅面向 Windows 桌面。
 
 ## 先试一段 10 秒录屏
 

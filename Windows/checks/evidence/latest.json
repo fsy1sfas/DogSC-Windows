@@ -694,6 +694,15 @@
     "PUB-02": {
       "pass": true,
       "detail": "synthetic source parity: direct Swift timeline and independent editor clocks, annotated differences"
+    },
+    "REC-24": {
+      "pass": true,
+      "detail": "使用两个独立进程同时录窗口和编辑旧项目，录制时钟持续前进，两个工程分别保留一段与两段主轨"
+    },
+    "PUB-03": {
+      "pass": true,
+      "detail": "已按 Windows 测试版核对版本与用时、作者、开源地址、AI 声明及公开访问，演示版本为 Beta 1。"
     }
-  }
+  },
+  "supplementedAt": "2026-12-20T10:18:29+00:00"
 }
