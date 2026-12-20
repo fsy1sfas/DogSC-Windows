@@ -1,0 +1,38 @@
+const {BrowserWindow}=require('electron'),fs=require('fs'),path=require('path'),assert=require('node:assert/strict')
+const delay=ms=>new Promise(r=>setTimeout(r,ms))
+module.exports=async({main,app,send,videos,openProject,startCapture,command,fileInfo,folder,setMode})=>{
+ const js=script=>main.webContents.executeJavaScript(script)
+ main.webContents.on('console-message',(e,...args)=>{if(e.level==='error'||e.level==='warning') console.log('UI',e.message,e.lineNumber)})
+ const watchdog=setTimeout(()=>app.exit(7),120000)
+ const screenshot=async(name)=>{await delay(550);fs.writeFileSync(path.join(videos(),name+'.png'),(await main.webContents.capturePage()).toPNG())}
+ try{
+  await new Promise(r=>main.webContents.once('did-finish-load',r))
+  console.log('UI ready',await js('!!window.qa'))
+  const target=new BrowserWindow({width:960,height:540,frame:false,show:false,webPreferences:{backgroundThrottling:false}})
+  await target.loadFile(path.join(__dirname,'target.html'));target.showInactive();await delay(500)
+  await startCapture({fps:30,system:false,mic:false},{hwnd:target.getNativeWindowHandle().readUInt32LE()})
+  for(let j=0;j<120;j++){if(await js("document.getElementById('clock').textContent!=='00:00.00'"))break;await delay(100)}
+  await delay(600); command('p');await delay(450);command('r');command('m');await delay(2150);command('q')
+  for(let i=0;i<120;i++){if(await js('!!window.qa.state.plan'))break;await delay(100)}
+  target.destroy()
+  console.log('project',folder(),await js('JSON.stringify([qa.state.p.clips,qa.state.p.markers,qa.state.plan?.count])'))
+  assert(await js('!!qa.state.plan'))
+  await js('qa.state.p.assets[0].events=[[0,.18,.34,0],[.55,.19,.38,1],[1.4,.73,.32,0],[1.7,.77,.36,1]];qa.state.updatePlan()')
+  await js("qa.state.seek(.42);qa.state.addEffect('字幕');qa.state.p.captions[0].text='Windows · 运镜与字幕测试';qa.state.p.captions[0].end=2.2;qa.state.select(null);qa.state.seek(1.1);document.querySelector('#motion').open=true;qa.save(false)")
+  main.showInactive();await delay(500);console.log(await js('JSON.stringify([qa.state.t,document.getElementById("position").textContent,qa.media.get("screen.mp4").el.readyState])'));await screenshot('editor')
+  if(fs.existsSync(path.join(videos(),'test.wav'))){
+   fs.copyFileSync(path.join(videos(),'test.wav'),path.join(folder(),'mic.wav'))
+   const file=fileInfo('mic.wav')
+   await js("(async()=>{const {loadMedia}=await import('./media.mjs');const f="+JSON.stringify(file)+";const rec=await loadMedia(f);qa.media.set(f.name,rec);qa.state.p.assets.push({name:f.name,kind:'mic',duration:rec.duration});qa.state.p.assets[0].mic='mic.wav';await qa.save(false);await qa.state.transcribe()})()")
+   console.log('speech',await js("document.querySelector('#dialogContent').textContent"))
+   await js("document.querySelector('dialog').close()")
+  }
+  for(const codec of (fs.existsSync(path.join(videos(),'test.wav'))?['avc','hevc','audio']:['avc','hevc'])){
+   console.log(codec,await js("(async()=>{const q=qa.state.p;q.settings.codec='"+codec+"';q.settings.resolution='720p';q.settings.tiltY="+(codec==='avc'?0:13)+";return await qa.exportFilm(q,qa.media,()=>{},()=>false)})()"))
+  }
+  const data=await openProject(path.join(folder(),'Windows.json'))
+  assert.equal(data.state.captions[0].text,'Windows · 运镜与字幕测试')
+  console.log('PASS')
+  clearTimeout(watchdog);app.exit(0)
+ }catch(e){console.error(e);await screenshot('error');app.exit(1)}
+}

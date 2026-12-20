@@ -1,4 +1,6 @@
+#if !os(Windows)
 import CryptoKit
+#endif
 import Foundation
 
 /// Maps the audio file clock back onto its original video's source clock,

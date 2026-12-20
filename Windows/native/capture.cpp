@@ -1,0 +1,244 @@
+// Windows counterpart to DogSCApp/Capture. No keyboard logging. Target selection
+// is performed by the UI; this child stops if the control pipe goes away.
+#include <windows.h>
+#include <dwmapi.h>
+#include <d3d11.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Graphics.Capture.h>
+#include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
+#include <windows.graphics.capture.interop.h>
+#include <windows.graphics.directx.direct3d11.interop.h>
+#include <iostream>
+#include <chrono>
+#include <atomic>
+#include <thread>
+#include <iomanip>
+#include "audio.h"
+using namespace winrt;
+using namespace winrt::Windows::Graphics::Capture;
+using namespace winrt::Windows::Graphics::DirectX;
+using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
+using Clock=std::chrono::steady_clock;
+using namespace std::chrono_literals;
+static std::atomic<bool> stopping=false, paused=false;
+static std::atomic<int> marks=0;
+static double seconds(Clock::duration d) {return std::chrono::duration<double>(d).count();}
+
+struct Movie {
+    com_ptr<IMFSinkWriter> sink;
+    DWORD stream=0;
+    int width, height, fps;
+    uint64_t count=0;
+    void open(int w,int h,int f,bool hevc) {
+        width=w; height=h; fps=f;
+        com_ptr<IMFAttributes> opt;
+        check_hresult(MFCreateAttributes(opt.put(),2));
+        check_hresult(opt->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,TRUE));
+        check_hresult(MFCreateSinkWriterFromURL(L"screen.mp4",nullptr,opt.get(),sink.put()));
+        auto media=[&](GUID subtype){
+            com_ptr<IMFMediaType> m;
+            check_hresult(MFCreateMediaType(m.put()));
+            check_hresult(m->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Video));
+            check_hresult(m->SetGUID(MF_MT_SUBTYPE,subtype));
+            check_hresult(m->SetUINT32(MF_MT_INTERLACE_MODE,MFVideoInterlace_Progressive));
+            check_hresult(MFSetAttributeSize(m.get(),MF_MT_FRAME_SIZE,w,h));
+            check_hresult(MFSetAttributeRatio(m.get(),MF_MT_FRAME_RATE,f,1));
+            check_hresult(MFSetAttributeRatio(m.get(),MF_MT_PIXEL_ASPECT_RATIO,1,1));
+            return m;
+        };
+        auto out=media(hevc?MFVideoFormat_HEVC:MFVideoFormat_H264);
+        check_hresult(out->SetUINT32(MF_MT_AVG_BITRATE,UINT32(std::clamp(w*double(h)*f*(hevc?.16:.25),3000000.,85000000.))));
+        check_hresult(sink->AddStream(out.get(),&stream));
+        auto in=media(MFVideoFormat_NV12);
+        check_hresult(in->SetUINT32(MF_MT_DEFAULT_STRIDE,w));
+        check_hresult(sink->SetInputMediaType(stream,in.get(),nullptr));
+        check_hresult(sink->BeginWriting());
+    }
+    void write(const std::vector<BYTE>& pixels) {
+        com_ptr<IMFMediaBuffer> buf;
+        check_hresult(MFCreateMemoryBuffer((DWORD)pixels.size(),buf.put()));
+        BYTE* dst; check_hresult(buf->Lock(&dst,nullptr,nullptr));
+        memcpy(dst,pixels.data(),pixels.size());
+        check_hresult(buf->Unlock()); check_hresult(buf->SetCurrentLength((DWORD)pixels.size()));
+        com_ptr<IMFSample> s; check_hresult(MFCreateSample(s.put()));
+        check_hresult(s->AddBuffer(buf.get()));
+        auto pts=count*10000000/fps;
+        check_hresult(s->SetSampleTime(pts));
+        check_hresult(s->SetSampleDuration((count+1)*10000000/fps-pts));
+        check_hresult(sink->WriteSample(stream,s.get())); ++count;
+    }
+};
+
+// Use the GPU video processor to crop and convert BGRA to NV12 before readback.
+struct Converter {
+    com_ptr<ID3D11Device> device;
+    com_ptr<ID3D11DeviceContext> context;
+    com_ptr<ID3D11VideoDevice> video;
+    com_ptr<ID3D11VideoContext> commands;
+    com_ptr<ID3D11VideoProcessorEnumerator> caps;
+    com_ptr<ID3D11VideoProcessor> processor;
+    com_ptr<ID3D11Texture2D> source, yuv, staging;
+    com_ptr<ID3D11VideoProcessorInputView> in;
+    com_ptr<ID3D11VideoProcessorOutputView> out;
+    IDirect3DDevice create() {
+        check_hresult(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT|D3D11_CREATE_DEVICE_VIDEO_SUPPORT,nullptr,0,
+            D3D11_SDK_VERSION,device.put(),nullptr,context.put()));
+        auto dxgi=device.as<IDXGIDevice>();
+        com_ptr<::IInspectable> inspect;
+        check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(),inspect.put()));
+        return inspect.as<IDirect3DDevice>();
+    }
+    void open(int w,int h,int fps) {
+        video=device.as<ID3D11VideoDevice>(); commands=context.as<ID3D11VideoContext>();
+        D3D11_VIDEO_PROCESSOR_CONTENT_DESC d={};
+        d.InputFrameFormat=D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+        d.InputWidth=d.OutputWidth=w; d.InputHeight=d.OutputHeight=h;
+        d.InputFrameRate=d.OutputFrameRate={(UINT)fps,1};
+        d.Usage=D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+        check_hresult(video->CreateVideoProcessorEnumerator(&d,caps.put()));
+        check_hresult(video->CreateVideoProcessor(caps.get(),0,processor.put()));
+        D3D11_TEXTURE2D_DESC tex={};
+        tex.Width=w; tex.Height=h; tex.MipLevels=tex.ArraySize=tex.SampleDesc.Count=1;
+        tex.Format=DXGI_FORMAT_B8G8R8A8_UNORM; tex.BindFlags=D3D11_BIND_RENDER_TARGET;
+        check_hresult(device->CreateTexture2D(&tex,nullptr,source.put()));
+        tex.Format=DXGI_FORMAT_NV12;
+        check_hresult(device->CreateTexture2D(&tex,nullptr,yuv.put()));
+        tex.BindFlags=0; tex.Usage=D3D11_USAGE_STAGING; tex.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        check_hresult(device->CreateTexture2D(&tex,nullptr,staging.put()));
+        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC iv={}; iv.ViewDimension=D3D11_VPIV_DIMENSION_TEXTURE2D;
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ov={}; ov.ViewDimension=D3D11_VPOV_DIMENSION_TEXTURE2D;
+        check_hresult(video->CreateVideoProcessorInputView(source.get(),caps.get(),&iv,in.put()));
+        check_hresult(video->CreateVideoProcessorOutputView(yuv.get(),caps.get(),&ov,out.put()));
+        commands->VideoProcessorSetStreamAutoProcessingMode(processor.get(),0,FALSE);
+        commands->VideoProcessorSetStreamFrameFormat(processor.get(),0,D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+    }
+    void convert(Direct3D11CaptureFrame const& frame,int x,int y,int w,int h,std::vector<BYTE>& pixels) {
+        auto surf=frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
+        com_ptr<ID3D11Texture2D> captured;
+        check_hresult(surf->GetInterface(__uuidof(ID3D11Texture2D),captured.put_void()));
+        D3D11_BOX box={(UINT)x,(UINT)y,0,(UINT)(x+w),(UINT)(y+h),1};
+        auto sz=frame.ContentSize(); box.right=std::min(box.right,(UINT)sz.Width); box.bottom=std::min(box.bottom,(UINT)sz.Height); if(sz.Width<w||sz.Height<h){com_ptr<ID3D11RenderTargetView> view; check_hresult(device->CreateRenderTargetView(source.get(),nullptr,view.put())); float black[4]={0,0,0,1}; context->ClearRenderTargetView(view.get(),black);} context->CopySubresourceRegion(source.get(),0,0,0,0,captured.get(),0,&box);
+        D3D11_VIDEO_PROCESSOR_STREAM s={}; s.Enable=TRUE; s.pInputSurface=in.get();
+        check_hresult(commands->VideoProcessorBlt(processor.get(),out.get(),0,1,&s));
+        context->CopyResource(staging.get(),yuv.get());
+        D3D11_MAPPED_SUBRESOURCE mapped={};
+        check_hresult(context->Map(staging.get(),0,D3D11_MAP_READ,0,&mapped));
+        for(int i=0;i<h*3/2;i++) memcpy(pixels.data()+i*w,(BYTE*)mapped.pData+i*mapped.RowPitch,w);
+        context->Unmap(staging.get(),0);
+    }
+};
+
+static int run(int argc,wchar_t** argv) {
+    if(argc!=12)return 2;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    init_apartment(apartment_type::multi_threaded);
+    check_hresult(MFStartup(MF_VERSION));
+    if(!GraphicsCaptureSession::IsSupported())throw hresult_error(E_NOTIMPL,L"Windows Graphics Capture unavailable");
+    auto arg=[&](int i){return _wtoi(argv[i]);};
+    HWND window=(HWND)(uintptr_t)_wcstoui64(argv[1],nullptr,10);
+    POINT anchor={arg(2),arg(3)};
+    int x=arg(4),y=arg(5),w=arg(6),h=arg(7),fps=(arg(8)==60?60:30);
+    auto factory=get_activation_factory<GraphicsCaptureItem,IGraphicsCaptureItemInterop>();
+    GraphicsCaptureItem item{nullptr};
+    if(window) check_hresult(factory->CreateForWindow(window,guid_of<GraphicsCaptureItem>(),put_abi(item)));
+    else {
+        auto mon=MonitorFromPoint(anchor,MONITOR_DEFAULTTONULL);
+        if(!mon)throw hresult_error(E_INVALIDARG,L"Display unavailable");
+        MONITORINFO info={sizeof info}; GetMonitorInfoW(mon,&info);
+        anchor={info.rcMonitor.left,info.rcMonitor.top};
+        check_hresult(factory->CreateForMonitor(mon,guid_of<GraphicsCaptureItem>(),put_abi(item)));
+    }
+    auto size=item.Size();
+    w=(w?w:size.Width)&~1; h=(h?h:size.Height)&~1;
+    if(x<0||y<0||w<64||h<64||w>8192||h>8192||x+w>size.Width||y+h>size.Height)
+        throw hresult_error(E_INVALIDARG,L"Capture bounds");
+    Converter gpu; auto device=gpu.create(); 
+    auto pool=Direct3D11CaptureFramePool::CreateFreeThreaded(device,DirectXPixelFormat::B8G8R8A8UIntNormalized,3,size);
+    auto session=pool.CreateCaptureSession(item);
+    session.IsCursorCaptureEnabled(false);
+    item.Closed([](auto&&,auto&&){stopping=true;});
+    Movie movie;
+    Stem system,mic;
+    if(arg(9))system.open(false);
+    if(arg(10))mic.open(true);
+    std::vector<BYTE> pixels;
+    std::ofstream events("events.csv"); events<<std::setprecision(9);
+    session.StartCapture();
+    std::thread([](){
+        for(int c;(c=getchar())!=EOF;){
+            if(c=='q')break;
+            if(c=='p')paused=true;
+            if(c=='r')paused=false;
+            if(c=='m')++marks;
+        }
+        stopping=true;
+    }).detach();
+    timeBeginPeriod(1);
+    auto last=Clock::now(),begin=last;
+    bool ready=false,wasPaused=false,left=false,right=false,inside=false;
+    POINT prev={-99999,-99999};
+    double t=0,nextPoll=0;
+    while(!stopping) {
+        auto now=Clock::now();
+        const bool pause=paused.load();
+        if(ready&&!pause&&!wasPaused)t+=seconds(now-last);
+        last=now; wasPaused=pause;
+        system.pull(t,pause||!ready); mic.pull(t,pause||!ready);
+        if(window) {
+            RECT r={};
+            if(!IsWindow(window))break;
+            if(SUCCEEDED(DwmGetWindowAttribute(window,DWMWA_EXTENDED_FRAME_BOUNDS,&r,sizeof r)))anchor={r.left,r.top};
+        }
+        auto frame=pool.TryGetNextFrame();
+        if(frame && !pause) {
+            auto s=frame.ContentSize();
+            if(s.Width!=size.Width||s.Height!=size.Height) {
+                std::cout<<"resize "<<size.Width<<"x"<<size.Height<<" -> "<<s.Width<<"x"<<s.Height<<"\n"<<std::flush; if(s.Width<=0||s.Height<=0){if(seconds(now-begin)>10)break; continue;} if(!window || ready)break; frame.Close(); size=s; pool.Recreate(device,DirectXPixelFormat::B8G8R8A8UIntNormalized,3,size); continue;
+            }
+            if(!ready) {
+                if(window){ w=size.Width&~1; h=size.Height&~1; }
+                if(w<64||h<64||w>8192||h>8192) throw hresult_error(E_BOUNDS,L"Window too small or too large");
+                gpu.open(w,h,fps); movie.open(w,h,fps,arg(11)>0);
+                pixels.resize(w*h*3/2);
+            }
+            gpu.convert(frame,x,y,w,h,pixels);
+            if(!ready) {
+                ready=true; last=Clock::now();
+                std::cout<<"ready "<<w<<" "<<h<<"\n"<<std::flush;
+            }
+        }
+        if(!ready&&seconds(now-begin)>10)throw hresult_error(E_FAIL,L"Capture timed out");
+        if(!ready||pause){Sleep(4);continue;}
+        if(t>=nextPoll) {
+            POINT p; GetCursorPos(&p);
+            p.x-=anchor.x+x; p.y-=anchor.y+y;
+            bool a=(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0,b=(GetAsyncKeyState(VK_RBUTTON)&0x8000)!=0;
+            bool visible=p.x>=0&&p.y>=0&&p.x<w&&p.y<h;
+            if(window && GetAncestor(WindowFromPoint({p.x+anchor.x+x,p.y+anchor.y+y}),GA_ROOT)!=window)visible=false;
+            if(visible && (!inside||p.x!=prev.x||p.y!=prev.y||(a&&!left)||(b&&!right)))
+                events<<t<<","<<p.x/double(w)<<","<<p.y/double(h)<<","<<(a&&!left?1:b&&!right?2:0)<<"\n";
+            if(!visible&&inside)events<<t<<",0,0,3\n";
+            prev=p; left=a; right=b; inside=visible; nextPoll=t+.006;
+            if(marks.exchange(0)>0)events<<t<<",0,0,4\n";
+        }
+        if(t*fps-movie.count>fps*5)throw hresult_error(E_FAIL,L"Encoder overloaded");
+        if(t*fps>=movie.count)movie.write(pixels); else Sleep(2);
+    }
+    session.Close(); pool.Close();
+    timeEndPeriod(1);
+    if(!movie.count)throw hresult_error(E_ABORT,L"No frames");
+    system.finish(t); mic.finish(t); events.close();
+    check_hresult(movie.sink->Finalize());
+    std::cout<<"done "<<movie.count<<" "<<fps<<"\n"<<std::flush;
+    return 0;
+}
+int wmain(int argc,wchar_t** argv) {
+    try{return run(argc,argv);}
+    catch(hresult_error const& e){std::cerr<<std::hex<<uint32_t(e.code().value)<<" "<<to_string(e.message())<<"\n";}
+    catch(std::exception const& e){std::cerr<<e.what()<<"\n";}
+    return 1;
+}
