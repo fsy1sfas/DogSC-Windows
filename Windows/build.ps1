@@ -7,6 +7,7 @@ if (!$UseBuilt) {
  & .\native\compile.cmd
  if ($LASTEXITCODE) {throw 'Capture build failed'}
  & .\native\speech.ps1
+ & .\native\tools.ps1
  if (!$RuntimePath) {
   $paths=(swiftc -print-target-info|Out-String|ConvertFrom-Json).paths.runtimeLibraryPaths
   $RuntimePath=$paths|Where-Object {Test-Path (Join-Path $_ 'swiftCore.dll') -PathType Leaf} |Select-Object -First 1
@@ -14,7 +15,7 @@ if (!$UseBuilt) {
  if(!$RuntimePath){throw 'Pass -RuntimePath with the directory containing the x64 Swift runtime DLL files.'}
  & .\native\planner.ps1 -RuntimePath $RuntimePath
 }
-foreach ($name in 'DogCapture.exe','DogSpeech.exe','DogPlanner.exe','swiftCore.dll','Foundation.dll'){ if(!(Test-Path "bin\$name")){throw "Missing $name"}}
+foreach ($name in 'DogCapture.exe','DogUtilities.exe','DogSpeech.exe','DogPlanner.exe','swiftCore.dll','Foundation.dll'){ if(!(Test-Path "bin\$name")){throw "Missing $name"}}
 npm test
 if($LASTEXITCODE){throw 'Regression tests failed'}
 $version=(Get-Content package.json -Raw |ConvertFrom-Json).version
@@ -27,7 +28,7 @@ Rename-Item -LiteralPath (Join-Path $stage 'electron.exe') -NewName 'DogSC-Windo
 New-Item -ItemType Directory -Path $dest,"$dest\bin","$root\Resources","$dest\node_modules\lucide\dist\umd","$dest\node_modules\mediabunny\dist\bundles" | Out-Null
 Copy-Item -LiteralPath '..\LICENSE' -Destination "$root\LICENSE"
 Copy-Item -LiteralPath '..\Resources\Fonts' -Destination "$root\Resources" -Recurse
-Copy-Item -LiteralPath 'ui','notices' -Destination $dest -Recurse
+Copy-Item -LiteralPath 'ui','notices','mcp-tools.json' -Destination $dest -Recurse
 Get-ChildItem -Path '*.cjs' | Copy-Item -Destination $dest
 Get-ChildItem -Path 'bin\*.exe','bin\*.dll' | Copy-Item -Destination "$dest\bin"
 Copy-Item node_modules\lucide\dist\umd\lucide.min.js "$dest\node_modules\lucide\dist\umd"

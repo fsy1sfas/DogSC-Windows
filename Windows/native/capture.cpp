@@ -17,6 +17,7 @@
 #include <thread>
 #include <iomanip>
 #include "audio.h"
+#include "prores.h"
 using namespace winrt;
 using namespace winrt::Windows::Graphics::Capture;
 using namespace winrt::Windows::Graphics::DirectX;
@@ -29,15 +30,17 @@ static double seconds(Clock::duration d) {return std::chrono::duration<double>(d
 
 struct Movie {
     com_ptr<IMFSinkWriter> sink;
+    com_ptr<IMFMediaSink> fragments;
+    com_ptr<IMFByteStream> file;
     DWORD stream=0;
     int width, height, fps;
     uint64_t count=0;
-    void open(int w,int h,int f,bool hevc) {
+    void open(int w,int h,int f,bool hevc,int quality,bool compact) {
         width=w; height=h; fps=f;
         com_ptr<IMFAttributes> opt;
         check_hresult(MFCreateAttributes(opt.put(),2));
         check_hresult(opt->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,TRUE));
-        check_hresult(MFCreateSinkWriterFromURL(L"screen.mp4",nullptr,opt.get(),sink.put()));
+
         auto media=[&](GUID subtype){
             com_ptr<IMFMediaType> m;
             check_hresult(MFCreateMediaType(m.put()));
@@ -50,8 +53,21 @@ struct Movie {
             return m;
         };
         auto out=media(hevc?MFVideoFormat_HEVC:MFVideoFormat_H264);
-        check_hresult(out->SetUINT32(MF_MT_AVG_BITRATE,UINT32(std::clamp(w*double(h)*f*(hevc?.16:.25),3000000.,85000000.))));
-        check_hresult(sink->AddStream(out.get(),&stream));
+        check_hresult(out->SetUINT32(MF_MT_AVG_BITRATE,UINT32(std::clamp(w*double(h)*f*(hevc?.16:.25)*(quality==0?.65:quality==2?1.5:1.)*(compact?.65:1.),1800000.,110000000.))));
+        // fMP4 leaves completed fragments decodable after an interrupted session.
+        if(hevc) {
+            check_hresult(MFCreateSinkWriterFromURL(L"screen.mp4",nullptr,opt.get(),sink.put()));
+            check_hresult(sink->AddStream(out.get(),&stream));
+        } else {
+        check_hresult(MFCreateFile(MF_ACCESSMODE_WRITE, MF_OPENMODE_FAIL_IF_EXIST,
+            MF_FILEFLAGS_NONE, L"screen.mp4", file.put()));
+        check_hresult(MFCreateFMPEG4MediaSink(file.get(),out.get(),nullptr,fragments.put()));
+        if(auto props=fragments.try_as<IMFAttributes>()){
+            props->SetUINT64(MF_MPEG4SINK_MIN_FRAGMENT_DURATION,10000000);
+            props->SetUINT32(MF_MPEG4SINK_MAX_CODED_SEQUENCES_PER_FRAGMENT,1);
+        }
+        check_hresult(MFCreateSinkWriterFromMediaSink(fragments.get(),opt.get(),sink.put()));
+        }
         auto in=media(MFVideoFormat_NV12);
         check_hresult(in->SetUINT32(MF_MT_DEFAULT_STRIDE,w));
         check_hresult(sink->SetInputMediaType(stream,in.get(),nullptr));
@@ -164,6 +180,7 @@ static int run(int argc,wchar_t** argv) {
     session.IsCursorCaptureEnabled(false);
     item.Closed([](auto&&,auto&&){stopping=true;});
     Movie movie;
+    ProResWriter master;
     Stem system,mic;
     if(arg(9))system.open(false,argc>12?argv[12]:nullptr);
     if(arg(10))mic.open(true,argc>13?argv[13]:nullptr);
@@ -183,7 +200,7 @@ static int run(int argc,wchar_t** argv) {
     auto last=Clock::now(),begin=last;
     bool ready=false,wasPaused=false,left=false,right=false,inside=false;
     POINT prev={-99999,-99999};
-    double t=0,nextPoll=0;
+    double t=0,nextPoll=0,nextFlush=1;
     while(!stopping) {
         auto now=Clock::now();
         const bool pause=paused.load();
@@ -204,7 +221,8 @@ static int run(int argc,wchar_t** argv) {
             if(!ready) {
                 if(window){ w=size.Width&~1; h=size.Height&~1; }
                 if(w<64||h<64||w>8192||h>8192) throw hresult_error(E_BOUNDS,L"Window too small or too large");
-                gpu.open(w,h,fps); movie.open(w,h,fps,arg(11)>0);
+                gpu.open(w,h,fps); movie.open(w,h,fps,arg(11)>0,argc>15?arg(15):1,argc>16&&arg(16)>0);
+                if(argc>17)master.start(argv[17],w,h,fps);
                 pixels.resize(w*h*3/2);
             }
             gpu.convert(frame,x,y,w,h,pixels);
@@ -228,14 +246,20 @@ static int run(int argc,wchar_t** argv) {
             prev=p; left=a; right=b; inside=visible; nextPoll=t+.006;
             if(marks.exchange(0)>0)events<<t<<",0,0,4\n";
         }
+        if(t>=nextFlush){
+            events.flush();mic.checkpoint();system.checkpoint();
+            nextFlush=t+1;
+        }
         if(t*fps-movie.count>fps*5)throw hresult_error(E_FAIL,L"Encoder overloaded");
-        if(t*fps>=movie.count)movie.write(pixels); else Sleep(2);
+        if(t*fps>=movie.count){master.frame(pixels);movie.write(pixels);} else Sleep(2);
     }
     session.Close(); pool.Close();
     timeEndPeriod(1);
     if(!movie.count)throw hresult_error(E_ABORT,L"No frames");
     system.finish(t); mic.finish(t); events.close();
     check_hresult(movie.sink->Finalize());
+    if(movie.fragments){movie.fragments->Shutdown();movie.file->Close();}
+    if(!master.close())std::cout<<"masterFailed\n";
     std::cout<<"done "<<movie.count<<" "<<fps<<"\n"<<std::flush;
     return 0;
 }

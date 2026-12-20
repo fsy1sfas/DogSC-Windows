@@ -17,14 +17,25 @@ function decode(raw){
  if(s.clips.some(c=>!names.has(c.asset)||!(c.rate>0)||!(c.start>=0)||!(c.freeze>0||c.length>0)))throw Error('主轨引用失效')
  return s
 }
-async function readProject(dir){
+async function readProject(dir,locate){
  let state,damaged=false
  try{state=decode(await io.readFile(manifest(dir),'utf8'))}
  catch(e){
   if(e.code&&e.code!=='ENOENT')throw e
   try{state=decode(await io.readFile(previous(dir),'utf8'));damaged=true}catch{throw e}
  }
- for(const a of state.assets)mediaPath(dir,a.name)
+ for(const a of state.assets){
+  try{mediaPath(dir,a.name)}
+  catch(e){
+   if(!locate||e.code!=='ENOENT')throw e
+   const source=await locate(a)
+   if(!source)throw Error('缺失素材未重新连接，工程未打开')
+   const inf=await io.lstat(source)
+   if(!inf.isFile()||inf.isSymbolicLink()||path.extname(source).toLowerCase()!==path.extname(a.name).toLowerCase()||(a.bytes&&a.bytes!==inf.size))throw Error('选择的文件类型或大小不同，请选择原素材')
+   await io.copyFile(source,path.join(dir,a.name),fs.constants.COPYFILE_EXCL)
+   mediaPath(dir,a.name)
+  }
+ }
  return {state,damaged}
 }
 async function replace(dst,data,promote=io.rename){

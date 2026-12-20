@@ -33,7 +33,10 @@ class Speech {
                     var r=e.Result;
                     if(r.Audio!=null && r.Text.Length>0)
                         words.Add(new { text=r.Text, start=r.Audio.AudioPosition.TotalSeconds,
-                            end=r.Audio.AudioPosition.TotalSeconds+r.Audio.Duration.TotalSeconds, confidence=r.Confidence });
+                            end=r.Audio.AudioPosition.TotalSeconds+r.Audio.Duration.TotalSeconds, confidence=r.Confidence,
+                            words=r.Words.Select(w=>{var part=r.GetAudioForWordRange(w,w);
+                                return new {text=w.Text,start=r.Audio.AudioPosition.TotalSeconds+part.AudioPosition.TotalSeconds,
+                                end=r.Audio.AudioPosition.TotalSeconds+part.AudioPosition.TotalSeconds+part.Duration.TotalSeconds};}).ToArray() });
                 };
                 Exception err=null;
                 using (var done=new System.Threading.ManualResetEvent(false)) {

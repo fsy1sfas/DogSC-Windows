@@ -1,4 +1,6 @@
+#if !os(Windows)
 import AVFoundation
+#endif
 import Foundation
 
 /// EDT-068: sound effects DogSC makes itself, so the AI can score a motion
@@ -234,6 +236,9 @@ enum SoundSynth {
     // MARK: File
 
     private static func write(left: [Float], right: [Float], to url: URL) throws {
+        #if os(Windows)
+        try WindowsWave.write(left, right, to: url)
+        #else
         try? FileManager.default.removeItem(at: url)
         let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
         let file = try AVAudioFile(forWriting: url, settings: [
@@ -254,5 +259,6 @@ enum SoundSynth {
             try file.write(from: buffer)
             offset += n
         }
+        #endif
     }
 }

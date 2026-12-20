@@ -1,9 +1,9 @@
-import {layout,position,uid} from './model.mjs'
+import {layout,position,uid,redaction,speed} from './model.mjs'
 
 // Convert a supported Windows timeline to the corresponding RecorderCore data
 // contract. Never drop tracks that have no lossless counterpart in this adapter.
 export function asRequest(p,op){
- if(p.clips.some(c=>c.freeze)||p.overlays.some(o=>!['柔化','聚光','缩放'].includes(o.type)))return null
+ if(p.exclusions?.length||p.clips.some(c=>c.freeze)||p.overlays.some(o=>!['柔化','聚光','缩放'].includes(o.type)))return null
  const sources=new Map(),durations={}
  for(const a of p.assets.filter(a=>a.kind==='video')){
   const id=sources.size?uid():'00000000-0000-0000-0000-000000000001'
@@ -41,7 +41,14 @@ export function fromReply(p,result,ops){
   return {...prev,start,end:o.timing?start+o.timing.duration:o.endTime}
  }
  const mapped=new Map([...result.mosaicClips,...result.zoomClips].map(o=>[norm(o.id),timed(o)]))
- const overlays=p.overlays.flatMap(o=>mapped.get(norm(o.id))||[])
+ let overlays=p.overlays.flatMap(o=>mapped.get(norm(o.id))||[])
+ if(ops.length===1&&ops[0].kind==='speed'&&p.overlays.some(redaction)){
+  // DogSC preserves authored effect durations. A privacy mask must instead
+  // follow both ends of the protected source interval when playback speeds up.
+  const temp={clips:p.clips.map(c=>({...c})),overlays:p.overlays.filter(redaction),markers:[],captions:[]}
+  speed(temp,ops[0].id,ops[0].value)
+  overlays=overlays.filter(o=>!redaction(o)).concat(temp.overlays)
+ }
  const captions=result.subtitleCues.map(timed)
  // Recording markers are not part of ProjectTimeline. Preserve the source
  // clock and occurrence so a repeated source does not duplicate a marker.

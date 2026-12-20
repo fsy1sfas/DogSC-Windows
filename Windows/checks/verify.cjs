@@ -1,8 +1,16 @@
 const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process'),os=require('node:os')
 const {cases,root,baseline}=require('./catalog.cjs')
 process.chdir(root)
-const run=(args)=>cp.spawnSync(process.execPath,args,{encoding:'utf8',timeout:180000,env:{...process.env,FORCE_COLOR:'0'}})
-const results={},logs=[]
+const run=(args)=>cp.spawnSync(process.execPath,args,{encoding:'utf8',timeout:args.includes('--long')?7200000:240000,env:{...process.env,FORCE_COLOR:'0'}})
+const results={}
+function collect(log,expect=[]){
+ const seen=new Set()
+ for(const line of log.split(/\r?\n/)){
+  const m=line.match(/^CHECK ([A-Z]+-\d+) (.+)$/)
+  if(m){record(m[1],true,m[2]);seen.add(m[1])}
+ }
+ for(const id of expect)if(!seen.has(id)){console.error('Missing assertion '+id);bad++}
+}
 let bad=0
 function record(id,pass,detail){
  if(!cases.some(c=>c.id===id))throw Error('Unknown case '+id)
@@ -26,7 +34,7 @@ for(const [id,prefix] of map){
  const line=log.split(/\r?\n/).find(l=>l.match(/^(not )?ok \d+ - /)&&l.replace(/^(not )?ok \d+ - /,'').startsWith(prefix))
  record(id,!!line?.startsWith('ok '),line?.split(' - ').slice(1).join(' - ')||'未找到测试输出')
 }
-for(const m of log.matchAll(/^(not )?ok \d+ - ((?:FILE|OUT|EDIT|KEY|VIS|REC|SUB)-\d+)\s+(.+)$/gm)){
+for(const m of log.matchAll(/^(not )?ok \d+ - ((?:FILE|OUT|EDIT|KEY|VIS|REC|SUB|AV|UI|MCP)-\d+)\s+(.+)$/gm)){
  if(!results[m[2]])record(m[2],!m[1],m[3])
 }
 const swiftCheck=log.split(/\r?\n/).find(l=>l.includes('Swift oracle for EDIT-01')&&/^(not )?ok /.test(l))
@@ -35,6 +43,18 @@ const visual=run(['node_modules/electron/cli.js','.','--qa','--redaction'])
 const img=inspect('redaction',visual)
 record('EDIT-01',img.includes('"caption":[2,4],"mask":[2,4],"marks":[3]'),'Chromium 面板输入，字幕和遮挡 2–4 s，仅剩第 3 s 标记')
 record('EDIT-05',visual.status===0&&img.includes('PASS EDIT-05'),img.match(/EDIT-05 (\{.*\})/)?.[1]||'未获得解码数据')
+collect(img,['EDIT-07'])
+const electron='node_modules/electron/cli.js'
+collect(inspect('linked-film',run([electron,'.','--qa','--linked'])),['EDIT-18','OUT-07'])
+if(process.argv.includes('--extended')){
+ collect(inspect('visual',run([electron,'.','--qa','--visual'])),['VIS-01','VIS-02','VIS-04','VIS-07','VIS-08'])
+ collect(inspect('interaction',run(['tests/desktop.cjs'])),['KEY-01','KEY-08','KEY-23','KEY-27'])
+ collect(inspect('prefs',run(['tests/preferences.cjs'])),['UI-02','VIS-20','REC-23'])
+ collect(inspect('editor',run([electron,'.','--qa'])),['SUB-04','SUB-10'])
+ collect(inspect('film',run([electron,'.','--qa','--film'])),['OUT-02','OUT-03','OUT-04','OUT-05','OUT-06'])
+ collect(inspect('interruption',run([electron,'tests/interruption.cjs','--recovery'])),['FILE-06','REC-09','REC-10','REC-11','REC-14'])
+}
+if(process.argv.includes('--long'))collect(inspect('long-test',run([electron,'.','--qa','--film','--long'])),['OUT-08'])
 if(process.env.PACKAGE_PATH){
  const smoke=run(['tests/portable.cjs'])
  const portable=inspect('portable',smoke)

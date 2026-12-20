@@ -34,7 +34,7 @@ read('../'+refs.KEY).split(/\r?\n/).forEach((line,i)=>{
  const m=line.match(/Entry\(keys: "([^"]+)", action: "([^"]+)"/)
  if(!m)return
  const n=++count
- const status=[1,2,19,20,22].includes(n)?'待测':[5,6,10,14].includes(n)?'部分':'缺失'
+ const status=[4,30].includes(n)?'缺失':[5,6,10,14,31].includes(n)?'部分':'待测'
  put('KEY-'+String(n).padStart(2,'0'),1,'KEY:'+(i+1),status,'聚焦编辑器，操作 '+m[1].replaceAll('⌘','Ctrl+').replaceAll('⌥','Alt+').replaceAll('⇧','Shift+'),m[2],'同时在文本输入框内复测，不能误触时间线')
 })
 assert.equal(count,31,'Review the updated Mac shortcuts')

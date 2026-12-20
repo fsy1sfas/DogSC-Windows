@@ -100,6 +100,10 @@ public:
         }
         if(written>1073000000ULL) throw hresult_error(E_BOUNDS,L"WAV limit");
     }
+    void checkpoint(){
+        if(!client)return;
+        header();file.seekp(0,std::ios::end);file.flush();
+    }
     void finish(double t) {
         if(!client)return;
         client->Stop(); pad(uint64_t(t*rate)); header(); file.close();

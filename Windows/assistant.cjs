@@ -33,4 +33,4 @@ async function propose(provider,request){
   })
  }finally{await fs.promises.rmdir(cwd).catch(()=>{})}
 }
-module.exports={propose}
+module.exports={propose,executable}

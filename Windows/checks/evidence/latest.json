@@ -2,9 +2,9 @@
   "baseline": "532241918aa390b93f94ccc7608ec8f4ce234999",
   "platform": "Windows_NT 10.0.19045 x64",
   "node": "v24.17.0",
-  "at": "2026-12-20T08:16:01.831Z",
-  "unitCount": 24,
-  "unitPassed": 24,
+  "at": "2026-12-20T08:55:01.796Z",
+  "unitCount": 50,
+  "unitPassed": 50,
   "bad": 0,
   "results": {
     "EDIT-01": {
@@ -47,6 +47,82 @@
       "pass": true,
       "detail": "rejects stale subtitles, invalid intervals and mixed cut proposals"
     },
+    "MCP-01": {
+      "pass": true,
+      "detail": "read title, duration, playhead, and counts"
+    },
+    "MCP-06": {
+      "pass": true,
+      "detail": "attach project audio with authored volume and start"
+    },
+    "MCP-07": {
+      "pass": true,
+      "detail": "attach a masked video above camera at a normalized position"
+    },
+    "MCP-08": {
+      "pass": true,
+      "detail": "read bilingual cue text, ID and timing"
+    },
+    "MCP-09": {
+      "pass": true,
+      "detail": "apply text only, retain timing, reject stale updates"
+    },
+    "MCP-10": {
+      "pass": true,
+      "detail": "replacement is atomic and invalid intervals are rejected"
+    },
+    "MCP-16": {
+      "pass": true,
+      "detail": "real Swift sound engine writes deterministic 48kHz stereo PCM"
+    },
+    "MCP-18": {
+      "pass": true,
+      "detail": "inspect all timeline IDs, markers and output positions"
+    },
+    "MCP-19": {
+      "pass": true,
+      "detail": "inspect two objects and filter unknown IDs"
+    },
+    "MCP-20": {
+      "pass": true,
+      "detail": "multi-object proposal is isolated and invalid fields fail"
+    },
+    "MCP-21": {
+      "pass": true,
+      "detail": "insert a project sticker, bounds and opacity preserved"
+    },
+    "MCP-23": {
+      "pass": true,
+      "detail": "remove specific object only and reject an unknown ID"
+    },
+    "MCP-24": {
+      "pass": true,
+      "detail": "pointer interval uses the output timeline and event filters"
+    },
+    "MCP-28": {
+      "pass": true,
+      "detail": "read project capture and render settings"
+    },
+    "MCP-29": {
+      "pass": true,
+      "detail": "reject invalid ranges and do not partially apply"
+    },
+    "MCP-30": {
+      "pass": true,
+      "detail": "provide real Windows keyboard actions"
+    },
+    "MCP-34": {
+      "pass": true,
+      "detail": "group timed words and reject stale analyses"
+    },
+    "MCP-35": {
+      "pass": true,
+      "detail": "align to speech without replacing corrected text"
+    },
+    "AV-13": {
+      "pass": true,
+      "detail": "detach a timed voice, move it, relink and restore its old state"
+    },
     "FILE-01": {
       "pass": true,
       "detail": "slow earlier write must not overwrite latest save"
@@ -83,6 +159,194 @@
       "pass": true,
       "detail": "{\"frames\":240,\"first\":60,\"last\":119,\"count\":60,\"boundaryContrast\":[108.61,0.25,0.28,108.65]}"
     },
+    "EDIT-07": {
+      "pass": true,
+      "detail": "裁去头 2 秒，2 倍速，遮挡起点定格 1 秒，中央裁切，150 帧中仅 30–89 帧遮挡"
+    },
+    "EDIT-18": {
+      "pass": true,
+      "detail": "前后两段音频 440 / 1318 Hz，60 帧画中画只含红、蓝，已删绿色和 880 Hz 未重播"
+    },
+    "OUT-07": {
+      "pass": true,
+      "detail": "底部字幕像素在预览和导出均仅出现于第 12–26 帧，逐帧对照 60 帧"
+    },
+    "VIS-01": {
+      "pass": true,
+      "detail": "原版 Swift 计算相邻点击合组、远端新镜头，核对平移方向、倍率和末帧"
+    },
+    "VIS-02": {
+      "pass": true,
+      "detail": "两组自动镜头中的第一组改为 2.25 倍后删除，第二组起点不变"
+    },
+    "VIS-07": {
+      "pass": true,
+      "detail": "静止后隐藏，箭头、隐藏和圆点三种画面像素有差异"
+    },
+    "VIS-08": {
+      "pass": true,
+      "detail": "同一次点击取样，四种点击效果及关闭生成五个不同的画面"
+    },
+    "VIS-04": {
+      "pass": true,
+      "detail": "叠加层中心色块放大三倍，主轨无镜头且对照像素不变"
+    },
+    "KEY-01": {
+      "pass": true,
+      "detail": "空格播放后再次按键暂停，读数保持"
+    },
+    "KEY-02": {
+      "pass": true,
+      "detail": "双向单帧定位，30 fps"
+    },
+    "KEY-03": {
+      "pass": true,
+      "detail": "Shift + 方向键双向五帧"
+    },
+    "EDIT-10": {
+      "pass": true,
+      "detail": "开头、最后、已有切点不产生零时长段或额外历史"
+    },
+    "KEY-19": {
+      "pass": true,
+      "detail": "撤销分割，2 段回到 1 段"
+    },
+    "KEY-20": {
+      "pass": true,
+      "detail": "重做分割，1 段恢复 2 段"
+    },
+    "KEY-13": {
+      "pass": true,
+      "detail": "点击切缝合并相邻同源片段"
+    },
+    "KEY-07": {
+      "pass": true,
+      "detail": "S 分割主轨或选中效果，文本框输入 sqwd 未触发剪辑"
+    },
+    "KEY-08": {
+      "pass": true,
+      "detail": "Q 裁前段，撤销还原"
+    },
+    "KEY-09": {
+      "pass": true,
+      "detail": "W 裁后段，撤销还原"
+    },
+    "KEY-12": {
+      "pass": true,
+      "detail": "Alt 点击主轨中点分割"
+    },
+    "EDIT-15": {
+      "pass": true,
+      "detail": "切点切换不改总时长"
+    },
+    "KEY-23": {
+      "pass": true,
+      "detail": "Alt X 只导出所选约 3 秒片段"
+    },
+    "KEY-10": {
+      "pass": true,
+      "detail": "D 和 Delete 删除后均可撤销"
+    },
+    "KEY-22": {
+      "pass": true,
+      "detail": "Ctrl E 打开导出面板"
+    },
+    "KEY-24": {
+      "pass": true,
+      "detail": "Ctrl Alt L 切换素材面板"
+    },
+    "KEY-26": {
+      "pass": true,
+      "detail": "Ctrl / 速查窗口，Esc 关闭"
+    },
+    "KEY-27": {
+      "pass": true,
+      "detail": "Ctrl K 切换到 AI 输入框，没有调用外部服务"
+    },
+    "KEY-28": {
+      "pass": true,
+      "detail": "Ctrl [ 返回全片检查器"
+    },
+    "KEY-16": {
+      "pass": true,
+      "detail": "拖动缩放轨创建片段"
+    },
+    "KEY-17": {
+      "pass": true,
+      "detail": "拖动运动轨创建屏幕 3D"
+    },
+    "UI-02": {
+      "pass": true,
+      "detail": "首次打开、跳过并重开引导，摄像头和麦克风默认关闭"
+    },
+    "FILE-13": {
+      "pass": true,
+      "detail": "中文和空格路径保存工程及导出，文件非空"
+    },
+    "REC-23": {
+      "pass": true,
+      "detail": "重启后两工程保留命名前缀与目录，名称不冲突"
+    },
+    "VIS-20": {
+      "pass": true,
+      "detail": "跨工程收藏保存后移走原工程，第二工程可独立重开两份素材"
+    },
+    "SUB-10": {
+      "pass": true,
+      "detail": "本地命名管道真实读取当前工程时长，关闭后拒绝查询"
+    },
+    "SUB-04": {
+      "pass": true,
+      "detail": "输入两个测试停顿区间，取消不变，只删第二处，撤销还原全部轨道"
+    },
+    "SUB-03": {
+      "pass": true,
+      "detail": "Windows 生成的普通话测试句已在听写结果中命中"
+    },
+    "OUT-06": {
+      "pass": true,
+      "detail": "中途取消后临时文件清空，重试导出 120 帧可完整解码"
+    },
+    "OUT-02": {
+      "pass": true,
+      "detail": "HEVC + AAC，120 帧，完整解码"
+    },
+    "OUT-03": {
+      "pass": true,
+      "detail": "仅 AAC，4.010667 秒，合成测试音 RMS 0.100"
+    },
+    "OUT-04": {
+      "pass": true,
+      "detail": "三档 H.264 实测码率 6282 / 8438 / 9978 kbps，均 120 帧"
+    },
+    "OUT-05": {
+      "pass": true,
+      "detail": "测试图放大合成到 3840×2160，60 FPS，解码 240 帧及 AAC"
+    },
+    "FILE-06": {
+      "pass": true,
+      "detail": "强制中断测试窗口录制后重新扫描，恢复独立副本及标记，已完成片段可解码，源文件大小不变"
+    },
+    "REC-11": {
+      "pass": true,
+      "detail": "Windows 原生 HEVC 录制，完整解码通过"
+    },
+    "REC-14": {
+      "pass": true,
+      "detail": "30、60 帧录制均含动态内容，解码总帧数与轨道时长匹配"
+    },
+    "REC-10": {
+      "pass": true,
+      "detail": "原生 H.264 录制，完整解码，尺寸按捕获帧计算"
+    },
+    "REC-09": {
+      "pass": true,
+      "detail": "目标窗口关闭后录制及时结束，窗口变更尺寸后能再次录制，两次完整解码"
+    },
+    "OUT-08": {
+      "pass": true,
+      "detail": "30 分钟 320×180 测试片，54000 帧，完整解码，尾段可读。音视频轨长度差 0 ms，进程组工作集采样峰值 784 MiB，导出耗时 107 s"
+    },
     "FILE-12": {
       "pass": true,
       "detail": "重开后保留 2 段、1 标记，时长 2.933 秒"
@@ -93,7 +357,7 @@
     },
     "REC-03": {
       "pass": true,
-      "detail": "暂停读数固定，无蓝色暂停画面，视频时长与停止前读数相差 0.063 秒"
+      "detail": "暂停读数固定，无蓝色暂停画面，视频时长与停止前读数相差 0.073 秒"
     },
     "OUT-01": {
       "pass": true,

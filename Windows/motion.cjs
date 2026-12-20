@@ -30,7 +30,8 @@ async function open(main){
  if(info.response)return
  const src=pick.filePaths[0]
  if((await fs.stat(src)).size>4194304)throw Error('模板超过 4 MB')
- return {...await prepare(await fs.readFile(src,'utf8')),name:path.basename(src)}
+ const source=await fs.readFile(src,'utf8')
+ return {...await prepare(source),source,name:path.basename(src)}
 }
 const seek=async(time,params)=>{
  for(const [k,v] of Object.entries(params)){

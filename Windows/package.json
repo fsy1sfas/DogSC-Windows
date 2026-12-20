@@ -1,7 +1,7 @@
 {
   "name": "dogsc-windows",
   "productName": "DogSC Windows",
-  "version": "0.1.0-dev.1",
+  "version": "0.1.0-dev.2",
   "private": true,
   "description": "Unofficial Windows port of DogSC",
   "license": "MIT",
@@ -10,7 +10,8 @@
     "start": "electron .",
     "test": "node --test tests/*.test.cjs",
     "build": "powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1",
-    "verify": "node checks/verify.cjs"
+    "verify": "node checks/verify.cjs",
+    "verify:full": "node checks/verify.cjs --extended --long"
   },
   "dependencies": {
     "lucide": "1.94.0",

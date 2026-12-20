@@ -3,11 +3,21 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms))
 module.exports=async({main,app,send,startFolder,videos,openProject,startCapture,command,fileInfo,folder,setMode})=>{
  const js=script=>main.webContents.executeJavaScript(script)
  main.webContents.on('console-message',(e,...args)=>{if(e.level==='error'||e.level==='warning') console.log('UI',e.message,e.lineNumber)})
- const watchdog=setTimeout(()=>app.exit(7),120000)
+ const watchdog=setTimeout(()=>app.exit(7),process.argv.includes('--long')?7200000:240000)
  const screenshot=async(name)=>{await delay(550);fs.writeFileSync(path.join(videos(),name+'.png'),(await main.webContents.capturePage()).toPNG())}
  try{
   await new Promise(r=>main.webContents.once('did-finish-load',r))
   console.log('UI ready',await js('!!window.qa'))
+  if(process.argv.includes('--visual')){
+   await require('./visual.cjs')({js});clearTimeout(watchdog);app.exit(0);return
+  }
+  if(process.argv.includes('--linked')){
+   await require('./linked-film.cjs')({js,startFolder,fileInfo});clearTimeout(watchdog);app.exit(0);return
+  }
+  if(process.argv.includes('--film')){
+   await require('./film.cjs')({app,js,startFolder,fileInfo,videos,long:process.argv.includes('--long')})
+   clearTimeout(watchdog);app.exit(0);return
+  }
   await require('./trim-ui.cjs')(js)
   if(process.argv.includes('--redaction')){
    await require('./redaction.cjs')({app,js,startFolder,fileInfo});clearTimeout(watchdog);app.exit(0);return
@@ -22,6 +32,7 @@ module.exports=async({main,app,send,startFolder,videos,openProject,startCapture,
   target.destroy()
   console.log('project',folder(),await js('JSON.stringify([qa.state.p.clips,qa.state.p.markers,qa.state.plan?.count])'))
   assert(await js('!!qa.state.plan'))
+  await require('./editor-fixtures.cjs')(js)
   await js('qa.state.p.assets[0].events=[[0,.18,.34,0],[.55,.19,.38,1],[1.4,.73,.32,0],[1.7,.77,.36,1]];qa.state.updatePlan()')
   await js("qa.state.seek(.42);qa.state.addEffect('字幕');qa.state.p.captions[0].text='Windows · 运镜与字幕测试';qa.state.p.captions[0].end=2.2;qa.state.select(null);qa.state.seek(1.1);document.querySelector('#motion').open=true;qa.save(false)")
   main.showInactive();await delay(500);console.log(await js('JSON.stringify([qa.state.t,document.getElementById("position").textContent,qa.media.get("screen.mp4").el.readyState])'));await screenshot('editor')
@@ -29,7 +40,8 @@ module.exports=async({main,app,send,startFolder,videos,openProject,startCapture,
    fs.copyFileSync(path.join(videos(),'test.wav'),path.join(folder(),'mic.wav'))
    const file=fileInfo('mic.wav')
    await js("(async()=>{const {loadMedia}=await import('./media.mjs');const f="+JSON.stringify(file)+";const rec=await loadMedia(f);qa.media.set(f.name,rec);qa.state.p.assets.push({name:f.name,kind:'mic',duration:rec.duration});qa.state.p.assets[0].mic='mic.wav';await qa.save(false);await qa.state.transcribe()})()")
-   console.log('speech',await js("document.querySelector('#dialogContent').textContent"))
+   const heard=await js("document.querySelector('#dialogContent').textContent")
+   if(heard.includes('你好世界今天天气很好'))console.log('CHECK SUB-03 Windows 生成的普通话测试句已在听写结果中命中')
    await js("document.querySelector('dialog').close()")
   }
   const cfg=await require('../motion.cjs').prepare(fs.readFileSync(path.join(__dirname,'motion.dmhtml'),'utf8'))

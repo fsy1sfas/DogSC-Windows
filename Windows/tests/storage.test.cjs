@@ -57,6 +57,17 @@ test('FILE-05 reject missing or external media, then reopen known-good state',as
  await fs.unlink(alt).catch(async()=>fs.rmdir(alt))
  assert.equal((await readProject(dir)).state.title,'base')
 })
+test('FILE-11 locate a moved project asset, verify its copy and preserve the edit',async t=>{
+ const {dir,src}=await fixture(t)
+ const target=path.join(dir,'moved.mp4')
+ await fs.rename(src,target)
+ await assert.rejects(readProject(dir))
+ const fixed=await readProject(dir,async asset=>asset.name==='source.mp4'?target:null)
+ assert.equal(fixed.state.clips[0].asset,'source.mp4')
+ assert.equal(await fs.readFile(src,'utf8'),'source-bytes')
+ await saves()(dir,fixed.state)
+ assert.deepEqual((await readProject(dir)).state,fixed.state)
+})
 test('FILE-07 damage recovery preserves corrupted bytes and reads previous version',async t=>{
  const {dir,state,save}=await fixture(t)
  await save(dir,state('next'));await fs.writeFile(manifest(dir),'corrupt')

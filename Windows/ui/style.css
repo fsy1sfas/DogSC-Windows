@@ -64,3 +64,23 @@ dialog{color:var(--ink);background:var(--panel);border:1px solid var(--line);bor
 #toast{position:fixed;z-index:40;bottom:22px;left:50%;transform:translateX(-50%);background:#242421f2;color:white;border:1px solid #ffffff15;box-shadow:0 4px 18px #0002;border-radius:9px;padding:11px 18px;max-width:80%;font-size:13px;overflow-wrap:anywhere;pointer-events:none}
 progress{width:100%;accent-color:var(--accent)}@media(max-width:1120px){.playbar button{padding:4px}.playbar #position{font-size:11px}aside{padding:10px}#tools{gap:1px}main{padding:12px}}
 @media(prefers-reduced-motion:no-preference){dialog[open],#items>.stack{animation:show .14s ease-out}@keyframes show{from{opacity:0;transform:translateY(5px)}}}
+.work.no-left{grid-template-columns:0 minmax(0,1fr) clamp(236px,18vw,306px)}
+.work.no-right{grid-template-columns:clamp(205px,20vw,332px) minmax(0,1fr) 0}
+.work.no-left.no-right{grid-template-columns:0 minmax(0,1fr) 0}
+.no-left #library,.no-right #inspector{visibility:hidden}
+.seam{position:absolute;top:50%;transform:translate(-50%,-50%);border-radius:8px;background:var(--raised);z-index:3;box-shadow:var(--lift);padding:2px 4px;opacity:.08}
+.seam:hover,.seam:focus-visible{opacity:1;background:var(--raised)}
+kbd{font:600 13px Consolas,monospace;padding:2px 5px;background:var(--well);border-radius:5px}
+.settingsForm{overflow:auto;max-height:61vh;padding:0 12px 0 2px;width:min(445px,82vw)}
+.settingsForm h3{padding:11px 0 0;border-top:1px solid var(--line);color:var(--accent)}
+.settingsForm .path span{min-width:62px}
+.settingsForm .path button:first-of-type{min-width:0;max-width:260px;flex:1;overflow:hidden;display:block;text-overflow:ellipsis;text-align:left}
+#captureDetails{margin-bottom:6px;font-size:12px}
+.reduce *{transition:none!important;animation:none!important;scroll-behavior:auto!important}
+html[lang=en] body{font-family:"Segoe UI",sans-serif;font-size:13px}
+html[lang=en] #wheel{font-size:12px}html[lang=en] #wheel svg{width:14px}
+html[lang=en] #home nav button,html[lang=en] #tabs button,html[lang=en] #tools button{font-size:12px;padding:6px}
+html[lang=en] #devices{font-size:12px}html[lang=en] #tabs{gap:1px;flex-wrap:wrap}
+html[lang=en] .laneTitle{font-size:11px;padding:0 6px}html[lang=en] aside .row{flex-wrap:wrap}
+html[lang=en] #library .row button{padding:6px;font-size:12px}
+html[lang=en] .playbar #aspect{max-width:84px;overflow:hidden}

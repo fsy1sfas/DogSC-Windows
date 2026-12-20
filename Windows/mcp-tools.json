@@ -1,0 +1,1045 @@
+[
+  {
+    "description" : "Open project's title, duration, playhead, clip counts, motionUsage by template/source, and footage (recording sources and timed main/overlay visuals).",
+    "inputSchema" : {
+      "properties" : {
+
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "project_summary"
+  },
+  {
+    "description" : "List existing media: scope project (default), shared (reusable files), library (favorites), or all; optional kind video/image/audio/animation. Returns IDs, names, paths and missing status.",
+    "inputSchema" : {
+      "properties" : {
+        "kind" : {
+          "type" : "string"
+        },
+        "scope" : {
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "media_list"
+  },
+  {
+    "description" : "Import media into the project bin. External files get a project-owned copy.",
+    "inputSchema" : {
+      "properties" : {
+        "paths" : {
+          "items" : {
+            "type" : "string"
+          },
+          "type" : "array"
+        }
+      },
+      "required" : [
+        "paths"
+      ],
+      "type" : "object"
+    },
+    "name" : "media_import"
+  },
+  {
+    "description" : "Import a direct HTTPS PNG, JPEG, WebP or standalone SVG (imported as PNG) into shared media and the project bin. Supply the source page URL and optional display name. Returns assetId, path and projectPath for image slots.",
+    "inputSchema" : {
+      "properties" : {
+        "name" : {
+          "type" : "string"
+        },
+        "sourceURL" : {
+          "type" : "string"
+        },
+        "url" : {
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "url",
+        "sourceURL"
+      ],
+      "type" : "object"
+    },
+    "name" : "image_download"
+  },
+  {
+    "description" : "Download an existing CC0 sound into shared media and keep a project copy; retries reuse files. Supply its direct audio url, source page sourceURL and verified CC0 licenseURL. Returns local path/duration; place with timeline_add_audio or attach via html_create soundPath.",
+    "inputSchema" : {
+      "properties" : {
+        "licenseURL" : {
+          "type" : "string"
+        },
+        "name" : {
+          "type" : "string"
+        },
+        "sourceURL" : {
+          "type" : "string"
+        },
+        "url" : {
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "url",
+        "sourceURL",
+        "licenseURL"
+      ],
+      "type" : "object"
+    },
+    "name" : "sound_download"
+  },
+  {
+    "description" : "Place background music or a sound effect. volume 0-1, fades in seconds. Reuses the same path/start/kind on a retry.",
+    "inputSchema" : {
+      "properties" : {
+        "fadeIn" : {
+          "type" : "number"
+        },
+        "fadeOut" : {
+          "type" : "number"
+        },
+        "kind" : {
+          "enum" : [
+            "music",
+            "effect"
+          ],
+          "type" : "string"
+        },
+        "path" : {
+          "type" : "string"
+        },
+        "start" : {
+          "type" : "number"
+        },
+        "volume" : {
+          "type" : "number"
+        }
+      },
+      "required" : [
+        "path",
+        "start"
+      ],
+      "type" : "object"
+    },
+    "name" : "timeline_add_audio"
+  },
+  {
+    "description" : "Place fitted B-roll. maskShape and maskCornerRadius control the video mask (radius as a fraction of its short edge, default 0.12). pictureInPicture puts the camera above the video; videoInFront puts the video above. Omit cameraMode to use the last manual choice, initially camera above.",
+    "inputSchema" : {
+      "properties" : {
+        "cameraMode" : {
+          "enum" : [
+            "videoInFront",
+            "pictureInPicture"
+          ],
+          "type" : "string"
+        },
+        "maskCornerRadius" : {
+          "maximum" : 0.5,
+          "minimum" : 0,
+          "type" : "number"
+        },
+        "maskShape" : {
+          "enum" : [
+            "矩形",
+            "圆角矩形",
+            "圆形"
+          ],
+          "type" : "string"
+        },
+        "path" : {
+          "type" : "string"
+        },
+        "start" : {
+          "type" : "number"
+        },
+        "volume" : {
+          "type" : "number"
+        },
+        "width" : {
+          "type" : "number"
+        },
+        "x" : {
+          "type" : "number"
+        },
+        "y" : {
+          "type" : "number"
+        }
+      },
+      "required" : [
+        "path",
+        "start"
+      ],
+      "type" : "object"
+    },
+    "name" : "timeline_add_video"
+  },
+  {
+    "description" : "Current subtitle cues with stable IDs, text and output times. segmentationReview flags candidates for semantic review; check the entire sequence.",
+    "inputSchema" : {
+      "properties" : {
+
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "subtitles_get"
+  },
+  {
+    "description" : "Fix ASR errors (homophones, proper nouns, English casing, numbers), resolve genuine ambiguity, or update translations on specific subtitle IDs. Preserve colloquial phrasing and word order unless the user explicitly asks to polish. Preserves every cue's start, end and order; a space does not create a second timed cue. Review segmentationReview in the result. Read subtitles_get for IDs. Optional revision from timeline_get protects against intervening edits.",
+    "inputSchema" : {
+      "properties" : {
+        "cues" : {
+          "items" : {
+            "properties" : {
+              "id" : {
+                "type" : "string"
+              },
+              "secondary" : {
+                "type" : "string"
+              },
+              "text" : {
+                "type" : "string"
+              }
+            },
+            "required" : [
+              "id"
+            ],
+            "type" : "object"
+          },
+          "type" : "array"
+        },
+        "revision" : {
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "cues"
+      ],
+      "type" : "object"
+    },
+    "name" : "subtitles_update_text"
+  },
+  {
+    "description" : "Replace all subtitles at the supplied times in one undoable step. Each cue: id (optional), start, end, text, secondary (optional). Use subtitles_update_text for local corrections. Optional revision from timeline_get protects against intervening edits.",
+    "inputSchema" : {
+      "properties" : {
+        "cues" : {
+          "items" : {
+            "properties" : {
+              "end" : {
+                "type" : "number"
+              },
+              "id" : {
+                "type" : "string"
+              },
+              "secondary" : {
+                "type" : "string"
+              },
+              "start" : {
+                "type" : "number"
+              },
+              "text" : {
+                "type" : "string"
+              }
+            },
+            "required" : [
+              "start",
+              "end",
+              "text"
+            ],
+            "type" : "object"
+          },
+          "type" : "array"
+        },
+        "revision" : {
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "cues"
+      ],
+      "type" : "object"
+    },
+    "name" : "subtitles_set"
+  },
+  {
+    "description" : "Subtitle style: fontScale (of canvas height; default 0.03), bottomMargin (default 0.05), backgroundOpacity (default 1), showsSecondary. Existing custom styles are preserved.",
+    "inputSchema" : {
+      "properties" : {
+        "backgroundOpacity" : {
+          "type" : "number"
+        },
+        "bottomMargin" : {
+          "type" : "number"
+        },
+        "fontScale" : {
+          "type" : "number"
+        },
+        "showsSecondary" : {
+          "type" : "boolean"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "subtitles_style"
+  },
+  {
+    "description" : "Browse local style packs. Folders return immediate entries and all nested HTML paths in templates. Folder and template results include applicable README paths and introductions in styleGuides. Pass a returned relative path to read a README or inspect template properties, editable imageSlots, camera placement and soundCues. includeSource returns authored HTML.",
+    "inputSchema" : {
+      "properties" : {
+        "includeSource" : {
+          "type" : "boolean"
+        },
+        "path" : {
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "template_read"
+  },
+  {
+    "description" : "Create and place an HTML motion (format in the skill). Supply html or a templatePath from template_read. For a speech-timed overlay, supply speechAnchor instead of start. It aligns a local visual beat (seconds, default 0) with the onset of a numbered transcript word. placement overlay puts it above the recording; main inserts a full-screen clip. Identical retries reuse the file and placement. Revise with html_update; copy:true creates an independent asset. Both tracks use the HTML score unless sound or soundPath overrides it.",
+    "inputSchema" : {
+      "properties" : {
+        "copy" : {
+          "type" : "boolean"
+        },
+        "duration" : {
+          "type" : "number"
+        },
+        "framed" : {
+          "type" : "boolean"
+        },
+        "html" : {
+          "type" : "string"
+        },
+        "name" : {
+          "type" : "string"
+        },
+        "placement" : {
+          "enum" : [
+            "overlay",
+            "main"
+          ],
+          "type" : "string"
+        },
+        "sound" : {
+          "items" : {
+            "type" : "object"
+          },
+          "type" : "array"
+        },
+        "soundPath" : {
+          "type" : "string"
+        },
+        "speechAnchor" : {
+          "additionalProperties" : false,
+          "properties" : {
+            "analysisId" : {
+              "type" : "string"
+            },
+            "localTime" : {
+              "type" : "number"
+            },
+            "word" : {
+              "type" : "integer"
+            }
+          },
+          "required" : [
+            "analysisId",
+            "word"
+          ],
+          "type" : "object"
+        },
+        "start" : {
+          "type" : "number"
+        },
+        "templatePath" : {
+          "type" : "string"
+        },
+        "width" : {
+          "type" : "number"
+        },
+        "x" : {
+          "type" : "number"
+        },
+        "y" : {
+          "type" : "number"
+        }
+      },
+      "required" : [
+        "name",
+        "placement"
+      ],
+      "type" : "object"
+    },
+    "name" : "html_create"
+  },
+  {
+    "description" : "Revise an existing HTML motion used by this project. Supply exactly one current clip/asset id or path, plus the full html. One undoable edit preserves IDs, timing, per-instance fields and user edits, with one bin item. Returns the new path; other projects retain their source.",
+    "inputSchema" : {
+      "properties" : {
+        "html" : {
+          "type" : "string"
+        },
+        "id" : {
+          "type" : "string"
+        },
+        "path" : {
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "html"
+      ],
+      "type" : "object"
+    },
+    "name" : "html_update"
+  },
+  {
+    "description" : "Render PNG frames of an HTML motion page at given times (seconds) to check the design and the timing.",
+    "inputSchema" : {
+      "properties" : {
+        "path" : {
+          "type" : "string"
+        },
+        "times" : {
+          "items" : {
+            "type" : "number"
+          },
+          "type" : "array"
+        }
+      },
+      "required" : [
+        "path"
+      ],
+      "type" : "object"
+    },
+    "name" : "html_preview"
+  },
+  {
+    "description" : "Synthesise a sound effect from layered events and save it to the project; with start, also place it on an audio track. Event types: whoosh (rising air), swoosh_down, riser (build-up), hit, boom (low impact), click, tick, pop, ding, chime (3-note), shimmer (sparkle), glitch, tone. Each event: {type, at (s), duration?, volume 0-1.5?, pitch Hz?, pan -1..1?}.",
+    "inputSchema" : {
+      "properties" : {
+        "events" : {
+          "items" : {
+            "type" : "object"
+          },
+          "type" : "array"
+        },
+        "name" : {
+          "type" : "string"
+        },
+        "start" : {
+          "type" : "number"
+        },
+        "volume" : {
+          "type" : "number"
+        }
+      },
+      "required" : [
+        "name",
+        "events"
+      ],
+      "type" : "object"
+    },
+    "name" : "sound_create"
+  },
+  {
+    "description" : "Insert a black clip into the main track at start (default 2 s); everything after it moves later.",
+    "inputSchema" : {
+      "properties" : {
+        "duration" : {
+          "type" : "number"
+        },
+        "start" : {
+          "type" : "number"
+        }
+      },
+      "required" : [
+        "start"
+      ],
+      "type" : "object"
+    },
+    "name" : "timeline_insert_black"
+  },
+  {
+    "description" : "Everything on the timeline in output seconds, with ids: main-track segments, zooms, 3D moves, highlights, overlays, audio. Object IDs address individual occurrences. Zooms include authored transitions/easing; zoomJoins reports evaluated gap, leftExitDuration, rightEnterDuration, fullFrameHold at 1x and continuous handoff. These expose timing for editorial choices, not automatic merging. Overlays include layerIndex.",
+    "inputSchema" : {
+      "properties" : {
+
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "timeline_get"
+  },
+  {
+    "description" : "Read native editable values for timeline objects, optionally filtered by ids. Returns a project revision and objects {id,kind,value}. Main clip value exposes source {start,end,speed}, audio, sceneStyle and media. source uses media seconds; output timing and availableSource bounds are reported separately.",
+    "inputSchema" : {
+      "properties" : {
+        "ids" : {
+          "items" : {
+            "type" : "string"
+          },
+          "type" : "array"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "timeline_inspect"
+  },
+  {
+    "description" : "Apply partial patches to existing native objects in one undoable edit. changes [{id,patch}] uses the value shape from timeline_inspect; omitted fields stay unchanged. Supports zoom, 3D, camera motion, highlight, sticker, animation, video, audio, subtitle, and main clip source/media/appearance/audio. On a video, patch maskShape (矩形/圆角矩形/圆形), maskCornerRadius (0–0.5 of short edge), cameraMode (pictureInPicture/videoInFront), or layerIndex among visual overlays. Main patch.source {start?,end?,speed?} trims or extends media-source edges and ripples dependent tracks, like manual edge dragging. Optional revision detects intervening edits. Returns actual updated values.",
+    "inputSchema" : {
+      "properties" : {
+        "changes" : {
+          "items" : {
+            "properties" : {
+              "id" : {
+                "type" : "string"
+              },
+              "patch" : {
+                "type" : "object"
+              }
+            },
+            "required" : [
+              "id",
+              "patch"
+            ],
+            "type" : "object"
+          },
+          "type" : "array"
+        },
+        "revision" : {
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "changes"
+      ],
+      "type" : "object"
+    },
+    "name" : "timeline_update"
+  },
+  {
+    "description" : "Place an image as a native editable sticker over the program. start/end are output seconds; x/y are canvas centre coordinates (0-1); width is canvas width fraction.",
+    "inputSchema" : {
+      "properties" : {
+        "end" : {
+          "type" : "number"
+        },
+        "opacity" : {
+          "type" : "number"
+        },
+        "path" : {
+          "type" : "string"
+        },
+        "start" : {
+          "type" : "number"
+        },
+        "width" : {
+          "type" : "number"
+        },
+        "x" : {
+          "type" : "number"
+        },
+        "y" : {
+          "type" : "number"
+        }
+      },
+      "required" : [
+        "path",
+        "start",
+        "end"
+      ],
+      "type" : "object"
+    },
+    "name" : "timeline_add_sticker"
+  },
+  {
+    "description" : "Cut output-time ranges in one undoable edit; dependent tracks follow. Use ranges [{start,end}], or analysisId with wordRanges [{from,to,start?,end?}], pauseGroups [{id,keep}], and pauses [{id,keep}]. Word IDs are inclusive; defaults are recognizer endpoints, optional start/end are exact overrides. keep is total remaining pause seconds across both sides (default ~3 frames ≈ 0.06–0.10 s, minimum 0). Prefer pauseGroups over raw pauses so brief <=20 ms mouth/mouse clicks inside a silence are removed cleanly in one cut. Acoustic evidence is advisory, not permission. analysisId checks the audio snapshot; explicit ranges may be included with it. Optional revision from timeline_get binds any cut to that project state. Returns appliedRanges and, when matching speech analysis is cached, cutReview for every new join plus remainingPauses (>=0.25 s) in the new output clock.",
+    "inputSchema" : {
+      "properties" : {
+        "analysisId" : {
+          "type" : "string"
+        },
+        "pauseGroups" : {
+          "items" : {
+            "properties" : {
+              "id" : {
+                "type" : "integer"
+              },
+              "keep" : {
+                "type" : "number"
+              }
+            },
+            "required" : [
+              "id"
+            ],
+            "type" : "object"
+          },
+          "type" : "array"
+        },
+        "pauses" : {
+          "items" : {
+            "properties" : {
+              "id" : {
+                "type" : "integer"
+              },
+              "keep" : {
+                "type" : "number"
+              }
+            },
+            "required" : [
+              "id"
+            ],
+            "type" : "object"
+          },
+          "type" : "array"
+        },
+        "ranges" : {
+          "items" : {
+            "properties" : {
+              "end" : {
+                "type" : "number"
+              },
+              "start" : {
+                "type" : "number"
+              }
+            },
+            "required" : [
+              "start",
+              "end"
+            ],
+            "type" : "object"
+          },
+          "type" : "array"
+        },
+        "revision" : {
+          "type" : "string"
+        },
+        "wordRanges" : {
+          "items" : {
+            "properties" : {
+              "end" : {
+                "type" : "number"
+              },
+              "from" : {
+                "type" : "integer"
+              },
+              "start" : {
+                "type" : "number"
+              },
+              "to" : {
+                "type" : "integer"
+              }
+            },
+            "required" : [
+              "from",
+              "to"
+            ],
+            "type" : "object"
+          },
+          "type" : "array"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "timeline_cut"
+  },
+  {
+    "description" : "Delete clips by id (zoom, 3D, highlight, overlay, audio, subtitle, video or main-track segment) in one undoable step. Ids and optional revision come from timeline_get. A stale revision or missing id cancels the whole request.",
+    "inputSchema" : {
+      "properties" : {
+        "ids" : {
+          "items" : {
+            "type" : "string"
+          },
+          "type" : "array"
+        },
+        "revision" : {
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "ids"
+      ],
+      "type" : "object"
+    },
+    "name" : "timeline_remove"
+  },
+  {
+    "description" : "Recorded mouse clicks (and optionally moves) in output seconds with x,y (0-1 of the recording). Clicks show where the viewer's attention was — good zoom targets.",
+    "inputSchema" : {
+      "properties" : {
+        "from" : {
+          "type" : "number"
+        },
+        "kinds" : {
+          "items" : {
+            "enum" : [
+              "click",
+              "move"
+            ],
+            "type" : "string"
+          },
+          "type" : "array"
+        },
+        "to" : {
+          "type" : "number"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "pointer_events"
+  },
+  {
+    "description" : "Zoom the recording (default target recording) or the frontmost active imported video (target overlayVideo). x,y = focus in the targeted source (0-1), scale 1.05-4 (default: the project's). start begins entrance; end begins return; transition is seconds per leg. Choose the span around the actual explanation or action. Touching zooms on the same surface continue without a 1x reset. Existing target, startTime/endTime, focus, scale and separate transition durations are editable with timeline_update; timeline_get reports zoomJoins.",
+    "inputSchema" : {
+      "properties" : {
+        "end" : {
+          "type" : "number"
+        },
+        "scale" : {
+          "type" : "number"
+        },
+        "start" : {
+          "type" : "number"
+        },
+        "target" : {
+          "enum" : [
+            "recording",
+            "overlayVideo"
+          ],
+          "type" : "string"
+        },
+        "transition" : {
+          "type" : "number"
+        },
+        "x" : {
+          "type" : "number"
+        },
+        "y" : {
+          "type" : "number"
+        }
+      },
+      "required" : [
+        "start",
+        "end",
+        "x",
+        "y"
+      ],
+      "type" : "object"
+    },
+    "name" : "zoom_add"
+  },
+  {
+    "description" : "Add a 3D move of the recording (tilt in degrees). Position and timing are editable.",
+    "inputSchema" : {
+      "properties" : {
+        "end" : {
+          "type" : "number"
+        },
+        "leadIn" : {
+          "type" : "number"
+        },
+        "rotationX" : {
+          "type" : "number"
+        },
+        "rotationY" : {
+          "type" : "number"
+        },
+        "rotationZ" : {
+          "type" : "number"
+        },
+        "scale" : {
+          "type" : "number"
+        },
+        "start" : {
+          "type" : "number"
+        },
+        "x" : {
+          "type" : "number"
+        },
+        "y" : {
+          "type" : "number"
+        }
+      },
+      "required" : [
+        "start",
+        "end"
+      ],
+      "type" : "object"
+    },
+    "name" : "motion3d_add"
+  },
+  {
+    "description" : "Highlight a box on the recording: 'spotlight' dims everything else to draw the eye, 'blur' hides the box (passwords, private data). Box is 0-1 of the recording, top-left origin.",
+    "inputSchema" : {
+      "properties" : {
+        "dim" : {
+          "type" : "number"
+        },
+        "end" : {
+          "type" : "number"
+        },
+        "height" : {
+          "type" : "number"
+        },
+        "start" : {
+          "type" : "number"
+        },
+        "style" : {
+          "enum" : [
+            "spotlight",
+            "blur"
+          ],
+          "type" : "string"
+        },
+        "width" : {
+          "type" : "number"
+        },
+        "x" : {
+          "type" : "number"
+        },
+        "y" : {
+          "type" : "number"
+        }
+      },
+      "required" : [
+        "start",
+        "end",
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type" : "object"
+    },
+    "name" : "highlight_add"
+  },
+  {
+    "description" : "The whole-video settings as JSON: canvas (background, padding, corners, device frame), camera bubble, audio levels, cursor, motion defaults, export settings.",
+    "inputSchema" : {
+      "properties" : {
+
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "settings_get"
+  },
+  {
+    "description" : "Change whole-video settings with a JSON patch in the same shape as settings_get (merged, one undoable step). Invalid values are refused with the reason — read settings_get first.",
+    "inputSchema" : {
+      "properties" : {
+        "patch" : {
+          "type" : "object"
+        }
+      },
+      "required" : [
+        "patch"
+      ],
+      "type" : "object"
+    },
+    "name" : "settings_set"
+  },
+  {
+    "description" : "Read DogSC's user guide or on-demand specialist skill guides. Pass topic '口播剪辑', '字幕', or '动效包装' for detailed workflow specs, or '使用说明' for user interface questions, including how to find these features.",
+    "inputSchema" : {
+      "properties" : {
+        "topic" : {
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "app_help"
+  },
+  {
+    "description" : "Render a specified output time independently of the editor playhead. Returns PNG path, requested/rendered time, decoded source timestamp, source/clip IDs and coordinate geometry. view canvas (default) includes all effects and reports the active caption’s subtitleRestingRect in top-left canvas pixels. source shows the uncropped recording. maxDimension defaults to 1280 (64...8192).",
+    "inputSchema" : {
+      "properties" : {
+        "maxDimension" : {
+          "type" : "number"
+        },
+        "time" : {
+          "type" : "number"
+        },
+        "view" : {
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "canvas_snapshot"
+  },
+  {
+    "description" : "Transcribe the edited program voice with the macOS recognizer. Returns phrases and numbered tokens {i,s,e,t} in output seconds. Cached with audio_analyze_edits; refresh forces reanalysis. For captions split at subtitleAlignment.breakBeforeWords. For speech cuts use audio_analyze_edits for waveform boundaries.",
+    "inputSchema" : {
+      "properties" : {
+        "language" : {
+          "type" : "string"
+        },
+        "refresh" : {
+          "type" : "boolean"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "audio_transcribe"
+  },
+  {
+    "description" : "Raw speech, independent local waveform evidence, suggested cut times, pauseGroups/pauses IDs, per-source programPauseSummary, utterance context spanning pauses, nearby repeated phrases with surrounding takes, and existing edit joins in output seconds. Suggestions can fall inside recognizer ranges; none is an automatic deletion or sentence verdict. from/to select a window (default 180 s, pages up to 300 s; windows <=30 s expose sub-180 ms micro-intervals). includeWords adds token timings and boundary cut candidates; includeWaveform adds broad peak dBFS bins. Joins always include fine local waveform. pauseGroups combines brief-noise-separated pauses with an addressable id (for timeline_cut pauseGroups [{id,keep}]), text context (excluding ASR punctuation/silent edge-bleed), and acousticInterior cut ranges. programPauseSummary.bySource reports remaining >=0.35 s / >=0.5 s / >=1 s pause counts per recording source across the whole timeline. Cached with audio_transcribe; refresh reanalyses.",
+    "inputSchema" : {
+      "properties" : {
+        "from" : {
+          "type" : "number"
+        },
+        "includeWaveform" : {
+          "type" : "boolean"
+        },
+        "includeWords" : {
+          "type" : "boolean"
+        },
+        "language" : {
+          "type" : "string"
+        },
+        "refresh" : {
+          "type" : "boolean"
+        },
+        "to" : {
+          "type" : "number"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "audio_analyze_edits"
+  },
+  {
+    "description" : "Generate captions from inclusive from/to word IDs. Omit text whenever ASR wording is accurate so filler sounds and profanity are filtered automatically while preserving natural colloquial speech and word order. Do NOT polish, paraphrase, or formalize spoken wording unless the user explicitly asks. Supply text only for minimal ASR error fixes (homophones, proper nouns, English casing, numbers), restoring meaningful exclamations dropped by the filter, or resolving genuine ambiguity—changing only the affected characters. Translate the resulting caption wording (captionText when present, otherwise t) into secondary. Start a new cue at each subtitleAlignment.breakBeforeWords ID. Translate each range separately. holdToNext extends only the previous cue's end to the next spoken onset, across any gap. An optional start can delay the cue; explicit end takes priority. Returns cue IDs, times and gaps. Optional revision from timeline_get protects against intervening edits.",
+    "inputSchema" : {
+      "properties" : {
+        "analysisId" : {
+          "type" : "string"
+        },
+        "cues" : {
+          "items" : {
+            "properties" : {
+              "end" : {
+                "type" : "number"
+              },
+              "from" : {
+                "type" : "integer"
+              },
+              "holdToNext" : {
+                "type" : "boolean"
+              },
+              "secondary" : {
+                "type" : "string"
+              },
+              "start" : {
+                "type" : "number"
+              },
+              "text" : {
+                "description" : "Omit by default to keep exact spoken wording (with meaningless fillers filtered). Pass only for minimal ASR fixes (homophones, proper nouns, casing, numbers), retaining a meaningful exclamation, or fixing genuine ambiguity—never to polish colloquial phrasing into written prose.",
+                "type" : "string"
+              },
+              "to" : {
+                "type" : "integer"
+              }
+            },
+            "required" : [
+              "from",
+              "to"
+            ],
+            "type" : "object"
+          },
+          "type" : "array"
+        },
+        "revision" : {
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "cues"
+      ],
+      "type" : "object"
+    },
+    "name" : "subtitles_set_from_words"
+  },
+  {
+    "description" : "Refine measured silence inside existing subtitle edges without shifting neighboring cues. Regenerate from a fresh transcript for incorrect word alignment. Optional revision from timeline_get protects against intervening edits.",
+    "inputSchema" : {
+      "properties" : {
+        "revision" : {
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "subtitles_align_to_speech"
+  },
+  {
+    "description" : "Write the edited program audio (M4A, aligned to output time) and return its path, for transcription.",
+    "inputSchema" : {
+      "properties" : {
+        "path" : {
+          "type" : "string"
+        }
+      },
+      "required" : [
+
+      ],
+      "type" : "object"
+    },
+    "name" : "audio_export"
+  }
+]

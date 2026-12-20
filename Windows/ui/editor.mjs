@@ -1,4 +1,5 @@
 import {clamp,time,layout,seconds,duration,speed,ripple,position,trim} from './model.mjs'
+import {anchor,detach,relink} from './audio.mjs'
 import {palettes} from './render.mjs'
 export function library(ctx){
  const {$,p,media,esc,icon,page,edit,guard,addAsset,addEffect,seek,select}=ctx
@@ -10,17 +11,38 @@ export function library(ctx){
  if(page==='素材'){
   const top=row(stack)
   for(const [kind,name] of [['video','视频'],['image','图片'],['music','声音']])button(top,name,()=>addAsset(kind),'plus')
-  button(stack,'导入 HTML 动效',()=>ctx.motion(),'sparkles')
+  const extras=row(stack)
+  button(stack,'生成音效',()=>{
+   ctx.popup('<h2>合成音效</h2><label class="row">音效<select id="soundKind">'+['click','pop','ding','chime','shimmer','riser','hit','boom','glitch','whoosh','swoosh_down','tick','tone'].map(t=>'<option>'+t+'</option>').join('')+'</select></label><label class="row">音量<input type="range" id="soundGain" min=".05" max="1" value=".35" step=".05"></label><button id="soundApply" class="accent">加入时间线</button>')
+   $('soundApply').onclick=guard(async()=>{
+    const name=$('soundKind').value
+    const f=await ctx.call('synth',[{type:name,volume:+$('soundGain').value}])
+    ctx.hide();addEffect('声音',await ctx.addFile({...f,label:name},'music'))
+   })
+  },'audio-lines')
+  button(extras,'HTML 动效',()=>ctx.motion(),'sparkles')
+  button(extras,'收藏',async()=>{
+   const rows=await ctx.call('favorites')
+   ctx.popup('<h2>收藏素材</h2><div class="stack" style="max-height:320px;overflow:auto">'+(rows.map((n,i)=>'<button data-fav="'+i+'">'+esc(n)+'</button>').join('')||'暂无收藏，在素材卡片点星号收藏。')+'</div><button id="closeLibrary">关闭</button>')
+   $('closeLibrary').onclick=ctx.hide
+   for(const b of document.querySelectorAll('[data-fav]'))b.onclick=guard(async()=>{
+    const f=await ctx.call('restoreFavorite',rows[+b.dataset.fav])
+    ctx.hide();await ctx.importFavorite(f)
+   })
+  },'star')
   for(const a of p.assets){
    const m=media.get(a.name);if(!m||a.kind==='camera')continue
    const card=row(stack,'card')
+   card.draggable=true
+   card.ondragstart=e=>{e.dataTransfer.setData('text/dogsc-asset',a.name);e.dataTransfer.effectAllowed='copy'}
    if(m.thumb){const img=document.createElement('img');img.src=m.thumb;card.append(img)}
    const title=row(card);title.textContent=a.label||a.name
    const tools=row(card)
+   button(tools,'',async()=>{await ctx.call('favorite',m.file.id,a.label);ctx.toast('已复制到收藏库')},'star').title='收藏素材'
    if(a.kind==='image'){
     button(tools,'贴图',()=>addEffect('贴图',a),'plus');button(tools,'设为背景',()=>addEffect('背景',a))
    }else if(a.kind==='video'){
-    button(tools,'追加',()=>addEffect('追加',a),'list-end');button(tools,'画中画',()=>addEffect('画中画',a),'picture-in-picture-2')
+    button(tools,'追加',()=>addEffect('追加',a),'list-end');button(tools,'画中画',()=>addEffect('画中画',a),'picture-in-picture-2');button(tools,'背景',()=>addEffect('背景',a))
    }else button(tools,'加入音轨',()=>addEffect('声音',a),'plus')
   }
  }else if(page==='字幕'){
@@ -53,7 +75,7 @@ export function inspector(ctx){
   el('summary',det).innerHTML=icon(ico)+esc(name)
   return el('div',det,'stack')
  }
- const plans=['scale','transition','auto','cursor','hideIdle','x','y','start','end']
+ const plans=['target','scale','transition','auto','cursor','hideIdle','x','y','start','end']
  function field(parent,obj,k,name,options,a,b,step=.01){
   const row=el('label',parent,'row');el('span',row,'',name)
   const val=obj[k],list=Array.isArray(options),type=options||'range'
@@ -112,12 +134,38 @@ export function inspector(ctx){
    if(!['字幕','声音','屏幕 3D','推进'].includes(o.type)){
     field(controls,o,'x','水平位置','range',0,1);field(controls,o,'y','垂直位置','range',0,1)
    }
+   if(o.type==='缩放'){
+    o.target??='录屏'
+    field(controls,o,'target','缩放对象',['录屏','叠加视频'])
+   }
+   if(o.type==='画中画'){
+    const template=p.assets.find(a=>a.name===o.asset)?.motion
+    if(template)el('button',controls,'','修改 HTML 动效参数').onclick=guard(async()=>{
+     if(!await ctx.call('templateConsent'))return
+     const config=await ctx.call('motionPrepare',template.source)
+     return ctx.motion({...config,...template,replace:o.id})
+    })
+    if(ctx.media.get(o.asset)?.audio){
+     if(o.link&&!p.overlays.some(c=>c.id===o.link))delete o.link
+     const button=el('button',controls,'',o.link?'重新关联音频':'分离音频')
+     button.onclick=guard(()=>edit(()=>o.link?relink(p,o):detach(p,o),false))
+    }
+    o.mask??='圆角矩形';o.layer??='视频在上';o.rate??=1
+    field(controls,o,'mask','蒙版',['圆角矩形','矩形','圆形'])
+    field(controls,o,'layer','叠放顺序',['视频在上','摄像头在上'])
+    const row=el('label',controls,'row','播放速度'),rate=el('input',row)
+    rate.type='number';rate.value=o.rate;rate.min=.25;rate.max=100;rate.step=.25
+    rate.onchange=guard(()=>edit(()=>{
+     const n=clamp(+rate.value,.25,100)
+     o.end=Math.min(duration(p),o.start+(o.end-o.start)*o.rate/n);o.rate=n
+    }))
+   }
    if(['缩放','推进'].includes(o.type))field(controls,o,'scale','倍率','range',1,4,.05)
    if(['柔化','聚光','马赛克','画中画','贴图'].includes(o.type))field(controls,o,'w','宽度','range',.02,1)
    if(['柔化','聚光','马赛克'].includes(o.type))field(controls,o,'h','高度','range',.02,1)
-   if(['柔化','马赛克'].includes(o.type))field(controls,o,'strength','强度','range',5,80,1)
+   if(['柔化','马赛克','聚光'].includes(o.type))field(controls,o,'strength','强度','range',5,80,1)
    if(o.type==='文字'){field(controls,o,'size','字号','range',1,20,.1);field(controls,o,'color','颜色','color')}
-   if(['声音','画中画'].includes(o.type))field(controls,o,'volume','音量','range',0,2,.01)
+   if(!o.link&&['声音','画中画'].includes(o.type))field(controls,o,'volume','音量','range',0,2,.01)
    if(['声音','画中画','贴图'].includes(o.type))field(controls,o,'fade','淡入淡出','checkbox')
    if(['贴图','画中画'].includes(o.type)){field(controls,o,'radius','圆角','range',0,120,1);field(controls,o,'rz','旋转','range',-180,180,1)}
    if(o.type==='屏幕 3D')for(const [k,n] of [['rx','俯仰'],['ry','偏转'],['rz','旋转']])field(controls,o,k,n,'range',-60,60,1)
@@ -127,16 +175,30 @@ export function inspector(ctx){
  }else{
   el('h2',box,'','全片设置');el('p',box,'muted','应用于所有主轨片段')
  }
+ const presets=section('preset','场景预设','layers')
+ const styleKeys=['aspect','customW','customH','padding','radius','shadow','chrome','color','preset','animated','pattern','gridSize','gridOpacity','border','borderColor','tiltX','tiltY','tiltZ','perspective','opening','introTime','introDelay','introOrder']
+ const mine=JSON.parse(localStorage.styles||'[]')
+ const styles=[{name:'简洁',values:{padding:0,radius:0,chrome:'无',border:0,shadow:0,pattern:'无',tiltX:0,tiltY:0,tiltZ:0}},{name:'演示',values:{padding:8,radius:24,chrome:'浅色窗口',border:1,shadow:35,preset:1,pattern:'无',tiltX:5,tiltY:-9,tiltZ:-2}},...mine]
+ for(const style of styles){
+  const row=el('div',presets,'row')
+  el('button',row,'',style.name).onclick=()=>edit(()=>{for(const k of styleKeys)if(k in style.values)s[k]=style.values[k];delete s.background},false)
+  if(mine.includes(style))el('button',row,'','删除').onclick=()=>{localStorage.styles=JSON.stringify(mine.filter(a=>a!==style));refresh()}
+ }
+ const presetName=el('input',presets);presetName.type='text';presetName.placeholder='预设名称';presetName.maxLength=32
+ el('button',presets,'','保存当前样式').onclick=()=>{mine.push({name:presetName.value.trim()||'场景 '+(mine.length+1),values:Object.fromEntries(styleKeys.map(k=>[k,s[k]]))});localStorage.styles=JSON.stringify(mine);refresh()}
  const bg=section('bg','背景','image')
  const colors=el('div',bg,'swatches')
  palettes.forEach((pal,i)=>{const b=el('button',colors,!s.background&&s.preset===i?'active':'');b.title='渐变 '+(i+1);b.style.background='linear-gradient(135deg,'+pal.join(',')+')';b.onclick=()=>edit(()=>{s.preset=i;delete s.background},false)})
  const col=field(bg,s,'color','纯色','color')
  const update=col.oninput;col.oninput=()=>{s.preset=-1;delete s.background;update()}
  check(bg,'animated','动态渐变')
+ choice(bg,'pattern','图案',['无','网格','圆点']);range(bg,'gridSize','间距',10,200);range(bg,'gridOpacity','不透明度',1,100)
  const design=section('layoutSettings','布局','panels-top-left')
- choice(design,'aspect','画布比例',['适应','16:9','4:3','9:16','1:1','3:4','2.39:1','1:2.39'])
+ choice(design,'aspect','画布比例',['适应','16:9','4:3','9:16','1:1','3:4','2.39:1','1:2.39','自定义'])
+ if(s.aspect==='自定义'){field(design,s,'customW','比例宽','number',1,10000,1);field(design,s,'customH','比例高','number',1,10000,1)}
  range(design,'padding','边距',0,30);range(design,'radius','圆角',0,90);range(design,'shadow','阴影',0,100)
- choice(design,'chrome','样机',['无','浅色窗口','深色窗口','浅色浏览器','深色浏览器','设备边框'])
+ range(design,'border','描边',0,24);field(design,s,'borderColor','描边颜色','color')
+ choice(design,'chrome','样机',['无','浅色窗口','深色窗口','浅色浏览器','深色浏览器','手机设备','平板设备'])
  const crop=section('crop','裁切','crop')
  for(const [k,n,b] of [['cropX','左侧',95],['cropY','上方',95],['cropW','宽度',100-s.cropX],['cropH','高度',100-s.cropY]])range(crop,k,n,k==='cropX'||k==='cropY'?0:1,b)
  el('button',crop,'','重置').onclick=()=>edit(()=>Object.assign(s,{cropX:0,cropY:0,cropW:100,cropH:100}),false)
@@ -147,18 +209,37 @@ export function inspector(ctx){
  if(p.assets.some(a=>a.camera)){
   const cam=section('cam','摄像头','video')
   choice(cam,'shape','形状',['圆形','方形','横向','纵向','原始比例'])
+  const cur=position(p,ctx.t)
+  const owner=p.assets.find(a=>a.name===cur.c.asset)
+  if(owner?.camera){
+   const add=el('button',cam,'','添加同步点')
+   add.onclick=()=>edit(()=>anchor(owner,cur.source,0),false)
+   for(const point of owner.sync||[]){
+    field(cam,point,'offset',time(point.time),'number',-10,10,.01)
+    el('button',cam,'','移除此同步点').onclick=()=>edit(()=>owner.sync=owner.sync.filter(x=>x!==point),false)
+   }
+  }
+  check(cam,'mirror','镜像');range(cam,'soften','柔肤',0,100);range(cam,'camStroke','描边',0,14);field(cam,s,'camColor','描边颜色','color')
+  range(cam,'camOffset','同步秒数',-5,5,.01)
   range(cam,'cameraSize','大小',0,80);range(cam,'cameraX','水平',0,100);range(cam,'cameraY','垂直',0,100);range(cam,'beauty','提亮',0,100)
  }
  const audio=section('sound','声音','volume-2')
  for(const [key,name] of [['gain','素材'],['system','系统声'],['mic','麦克风']])range(audio,key,name,0,2,.05)
+ check(audio,'normal','音频响度均衡')
  check(audio,'duck','导出时人声压低背景音')
  const motion=section('motion','开场与运镜','move-3d')
  choice(motion,'opening','开场',['无','上浮','渐入']);check(motion,'auto','自动聚焦点击')
+ if(s.opening!=='无'){
+  choice(motion,'introOrder','开场顺序',['屏幕优先','相机优先','同时'])
+  range(motion,'introTime','持续秒数',.4,8,.1);range(motion,'introDelay','间隔秒数',0,1.2,.05)
+ }
+ if(p.exclusions?.length)el('button',motion,'','重建自动缩放').onclick=()=>edit(()=>{p.exclusions=[];p.overlays=p.overlays.filter(o=>!o.autoOrigin)})
  range(motion,'scale','放大',1,4,.05);range(motion,'transition','过渡秒数',0,2,.05)
  const tilt=section('tilt','屏幕 3D','box')
  for(const [k,n] of [['tiltX','俯仰'],['tiltY','偏转'],['tiltZ','旋转']])range(tilt,k,n,-50,50)
  range(tilt,'perspective','透视',0,2,.05)
  const sub=section('subs','字幕','captions')
+ choice(sub,'font','字体',['PuHui','Microsoft YaHei UI','SimSun','KaiTi','Consolas','Arial'])
  range(sub,'capSize','字号',2,12,.1);range(sub,'capHeight','位置',5,95);range(sub,'capBG','底色',0,100)
  field(sub,s,'capColor','颜色','color')
  box.scrollTop=pos
@@ -174,21 +255,52 @@ export function timeline(ctx){
   row.innerHTML='<div class="laneTitle">'+(ico?icon(ico):'')+esc(title)+'</div><div class="rail"></div>';box.append(row)
   return row.lastElementChild
  }
+ const atPointer=e=>clamp((e.clientX-box.getBoundingClientRect().left-94)/k,0,d)
+ box.onmousemove=e=>{ctx.hoverTime=atPointer(e)}
+ box.onmouseleave=()=>{ctx.hoverTime=null}
+ box.onwheel=e=>{
+  if(!e.ctrlKey&&!e.shiftKey)return
+  e.preventDefault()
+  const fraction=atPointer(e)/d,x=e.clientX-$('timeline').getBoundingClientRect().left
+  $('zoom').value=clamp(+ $('zoom').value*(e.deltaY<0?1.25:.8),1,10)
+  timeline(ctx)
+  $('timeline').scrollLeft=94+fraction*(box.clientWidth-112)-x
+  ctx.draw()
+ }
+ function emptyLane(rail,type){
+  rail.onpointerdown=e=>{
+   if(e.target!==rail||e.button!==0)return
+   e.stopPropagation();stop()
+   const first=atPointer(e),ghost=document.createElement('div');ghost.className='clip selected';rail.append(ghost)
+   rail.setPointerCapture(e.pointerId)
+   ctx.cancelDrag=()=>{rail.onpointermove=rail.onpointerup=null;ghost.remove();ctx.cancelDrag=null}
+   rail.onpointermove=ev=>{
+    const now=atPointer(ev)
+    ghost.style.left=Math.min(first,now)*k+'px';ghost.style.width=Math.abs(first-now)*k+'px'
+   }
+   rail.onpointerup=ev=>{
+    const end=atPointer(ev);ctx.cancelDrag();seek(Math.min(first,end));ctx.addEffect(type,null,Math.abs(end-first)<.05?3:Math.abs(end-first))
+   }
+  }
+ }
  const ruler=lane('','', 'ruler'),tick=[.1,.25,.5,1,2,5,10,15,30,60,120,300,600,1200,3600].find(x=>x*k>67)||7200
  for(let v=0;v<d;v+=tick){
   const mark=document.createElement('span');mark.className='tick';mark.style.left=v*k+'px';mark.textContent=time(v).slice(0,tick<1?8:5);ruler.append(mark)
  }
  for(const m of p.markers){const flag=document.createElement('span');flag.className='flag';flag.innerHTML=icon('flag');flag.style.left=m*k-5+'px';ruler.append(flag)}
  function block(rail,start,end,id,cls,name,obj){
-  const el=document.createElement('div');el.className='clip '+cls+(id&&ctx.selected===id?' selected':'')
+  const el=document.createElement('div');el.className='clip '+cls+(id&&(ctx.selected===id||ctx.multi?.has(id))?' selected':'')
   const paint=(a,b)=>{el.style.left=a/d*100+'%';el.style.width='calc('+((b-a)/d*100)+'% - 1px)'}
   paint(start,end);el.title=name;el.textContent=name;rail.append(el)
   if(!id){el.style.pointerEvents='none';return el}
   if(end-start>17/k)for(const edge of ['left','right']){const grip=document.createElement('div');grip.className='handle '+edge;el.append(grip)}
   el.onpointerdown=e=>{
    e.stopPropagation();stop()
+   if(cls==='video'&&e.altKey){guard(()=>ctx.cut('split',atPointer(e)))();return}
+   if(cls==='video'&&(e.ctrlKey||e.shiftKey)){ctx.selectMore(id,e.shiftKey);return}
    const edge=e.target.classList.contains('handle')?e.target.classList[1]:'move'
    const held=e.clientX
+   ctx.cancelDrag=()=>{el.onpointermove=null;el.onpointerup=null;ctx.cancelDrag=null;refresh()}
    let next=start,last=end,moved=false
    const snap=v=>p.settings.snap&&!e.altKey?(boundaries.find(t=>Math.abs(t-v)*k<6)??v):v
    el.setPointerCapture(e.pointerId)
@@ -202,9 +314,9 @@ export function timeline(ctx){
     paint(next,last)
    }
    el.onpointerup=guard(async evt=>{
-    el.onpointermove=null;el.onpointerup=null
+    ctx.cancelDrag=null;el.onpointermove=null;el.onpointerup=null
     if(!moved){seek(clamp((evt.clientX-rail.getBoundingClientRect().x)/k,start,Math.max(start,end-.001)));select(id);return}
-    if(cls==='video'&&ctx.runEdit&&!p.clips.some(c=>c.freeze)&&p.overlays.every(o=>['柔化','聚光','缩放'].includes(o.type))){
+    if(cls==='video'&&ctx.runEdit&&!p.exclusions?.length&&!p.clips.some(c=>c.freeze)&&p.overlays.every(o=>['柔化','聚光','缩放'].includes(o.type))){
      const op=edge==='move'?{kind:'move',id,value:position(p,clamp(next+(end-start)/2,0,d)).i}
        :edge==='left'?{kind:'in',id,value:Math.max(start,next)}:{kind:'out',id,value:Math.min(end,last)}
      try{await ctx.runEdit([op],null,id);seek(Math.min(next,duration(p)))}finally{refresh()}
@@ -225,22 +337,42 @@ export function timeline(ctx){
       }else if(edge==='left')trim(p,id,'in',c.start+(next-start)*c.rate)
       else trim(p,id,'out',c.start+(last-start)*c.rate)
      }
-    }else{obj.start=next;obj.end=last}
+    }else{
+     if(edge==='left'&&['声音','画中画'].includes(obj.type)){
+      const rate=obj.rate??1
+      next=Math.max(next,start-(obj.offset||0)/rate)
+      obj.offset=Math.max(0,(obj.offset||0)+(next-start)*rate)
+     }
+     obj.start=next;obj.end=last
+    }
     select(id);seek(Math.min(next,duration(p)));await updatePlan()
    })
    el.onpointercancel=refresh
   }
   return el
  }
- if(p.captions.length){
-  const rail=lane('字幕','captions')
+ if(p.captions.length||ctx.page==='字幕'){
+  const rail=lane('字幕','captions');emptyLane(rail,'字幕')
   for(const c of p.captions)block(rail,c.start,c.end,c.id,'',c.text,c)
  }
  const main=lane('主轨','film')
+ main.ondragover=e=>{if(e.dataTransfer.types.includes('text/dogsc-asset'))e.preventDefault()}
+ main.ondrop=guard(e=>{
+  e.preventDefault()
+  const a=p.assets.find(a=>a.name===e.dataTransfer.getData('text/dogsc-asset'));if(!a)return
+  const v=atPointer(e)
+  if(a.kind==='video')ctx.insert(a,v)
+  else{seek(v);ctx.addEffect(a.kind==='image'?'贴图':'声音',a)}
+ })
  main.style.height=(p.settings.showThumb?55:29)+(p.settings.showWave?22:0)+'px'
- for(const {c,start,end} of layout(p)){
+ for(const {c,start,end,i} of layout(p)){
   const a=p.assets.find(a=>a.name===c.asset),rec=media.get(c.asset)
   const item=block(main,start,end,c.id,'video','',c)
+  if(i&&p.settings.showCuts!==false){
+   const seam=document.createElement('button');seam.className='seam';seam.title='合并相邻片段';seam.textContent='↔'
+   seam.style.left=start*k+'px';seam.onpointerdown=e=>e.stopPropagation()
+   seam.onclick=guard(()=>ctx.join(i-1));main.append(seam)
+  }
   const l=document.createElement('b');l.textContent=c.freeze?'定格':c.rate+'×  '+(end-start).toFixed(1)+'s'
   if(p.settings.showThumb&&rec){
    const pic=document.createElement('div')
@@ -259,12 +391,37 @@ export function timeline(ctx){
    item.append(canvas)
   }
  }
- if(plan?.zones.length){
-  const zoom=lane('缩放','zoom-in')
-  for(const [a,b,tail,,,z] of plan.zones)block(zoom,a,Math.min(d,b+tail),null,'zoom',z.toFixed(1)+'×')
+ if(p.assets.some(a=>a.camera)){
+  const sync=lane('同步','video')
+  sync.ondblclick=e=>{
+   const time=atPointer(e),cur=position(p,time),owner=p.assets.find(a=>a.name===cur.c.asset)
+   if(!owner?.camera)return
+   seek(time);ctx.selectQuiet(null);ctx.edit(()=>anchor(owner,cur.source,0),false)
+   $('cam').open=true;$('cam').scrollIntoView()
+  }
+  for(const {c,start} of layout(p)){
+   const owner=p.assets.find(a=>a.name===c.asset)
+   for(const point of owner.sync||[]){
+    if(point.time<c.start||point.time>c.start+c.length)continue
+    const tick=document.createElement('span');tick.className='flag';tick.textContent='◆'
+    tick.style.left=((point.time-c.start)/c.rate+start)*k+'px';sync.append(tick)
+   }
+  }
  }
- for(const type of new Set(p.overlays.map(o=>o.type))){
+ if(p.settings.auto&&plan?.zones.length&&p.assets.some(a=>a.events?.some(e=>e[3]===1||e[3]===2))){
+  const zoom=lane('自动','zoom-in')
+  const autoCount=plan.zones.length-p.overlays.filter(o=>o.type==='缩放'&&o.target!=='叠加视频').length
+  for(const zone of plan.zones.slice(0,Math.max(0,autoCount))){
+   const [a,b,tail,,,z]=zone
+   const item=block(zoom,a,Math.min(d,b+tail),null,'zoom',z.toFixed(1)+'× 自动')
+   item.style.pointerEvents='auto';item.title='点击独立编辑这段自动缩放'
+   item.onpointerdown=e=>e.stopPropagation()
+   item.onclick=()=>ctx.convertAuto(zone)
+  }
+ }
+ for(const type of new Set(['缩放','屏幕 3D',...p.overlays.map(o=>o.type)])){
   const rail=lane(type,type==='声音'?'music':'layers')
+  if(['缩放','屏幕 3D'].includes(type))emptyLane(rail,type)
   for(const o of p.overlays.filter(o=>o.type===type))block(rail,o.start,o.end,o.id,type==='声音'?'sound':'fx',o.type==='文字'?o.text:o.type,o)
  }
  const head=document.createElement('div');head.id='head';head.className='playhead';head.style.left=94+k*ctx.t+'px';box.append(head)

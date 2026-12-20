@@ -6,7 +6,7 @@ export async function speech(ctx,kind){
  const stems=tracks(p,media)
  if(!stems.length)throw Error('请先导入带声音的视频，或录制声音')
  const total=duration(p)
- let cancelled=false,parts=[],runs=[],silence=null
+ let cancelled=false,parts=[],words=[],runs=[],silence=null
  popup('<h2>在本机分析声音</h2><progress id="progress" max="1" value="0"></progress><button id="cancelLocal">停止</button>')
  $('cancelLocal').onclick=()=>{cancelled=true;hide()}
  try{
@@ -24,12 +24,18 @@ export async function speech(ctx,kind){
     }
    }else{
     const result=await call('speech',new Uint8Array(pcm.buffer))
+    for(const c of result)for(const w of c.words||[])words.push({...w,start:t+w.start,end:Math.min(total,t+w.end)})
     for(const c of result)if(c.text&&c.end>c.start)parts.push({id:uid(),type:'字幕',start:t+c.start,end:Math.min(total,t+c.end),text:c.text})
    }
    $('progress').value=(t+d)/total
   }
  }finally{hide()}
  if(cancelled)return
+ if(kind==='analysis'){
+  const pauses=[]
+  for(let i=1;i<words.length;i++)if(words[i].start-words[i-1].end>.42)pauses.push({start:words[i-1].end,end:words[i].start})
+  return {cues:parts,words,pauses}
+ }
  if(kind==='gaps'){
   if(silence!=null&&total-silence>.72)runs.push([silence+.12,total-.13])
   return reviewCuts(ctx,runs)

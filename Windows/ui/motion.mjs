@@ -29,7 +29,7 @@ export async function motion(ctx,attach,qa){
    }
    video.close();await out.finalize()
    const file=await call('cam',new Uint8Array(out.target.buffer))
-   await attach({...file,label:config.name})
+   await attach({...file,label:config.name,motion:config.source?{source:config.source,params,duration:n/fps,name:config.name}:null})
   }finally{hide();await call('motionClose')}
  })
 }

@@ -1,5 +1,6 @@
+import {analyze,duckAt,gainAt,cameraTime,previewGain} from './audio.mjs'
 import {Input,CustomSource,ALL_FORMATS,CanvasSink,AudioBufferSink,Output,Mp4OutputFormat,CanvasSource,AudioBufferSource,StreamTarget} from '../node_modules/mediabunny/dist/bundles/mediabunny.min.mjs'
-import {clamp,layout,duration,position,dimensions,planInput} from './model.mjs'
+import {clamp,layout,duration,position,dimensions,planInput,mediaTime} from './model.mjs'
 import {makeRenderer} from './render.mjs'
 const call=(...args)=>host.call(...args)
 const wait=(el,event,ms=15000)=>new Promise((resolve,reject)=>{
@@ -46,20 +47,9 @@ export async function filmstrip(rec){
  }
  rec.strip=c.toDataURL('image/jpeg',.75)
 }
-export async function waveform(rec){
- if(!rec.audio)return
- const bins=rec.wave=new Float32Array(1200)
- const limit=Math.min(600,rec.duration)
- for await(const item of rec.audio.buffers(0,limit)){
-  const b=item.buffer, c=b.getChannelData(0)
-  for(let i=0;i<c.length;i+=24){
-   const ix=Math.floor((item.timestamp+i/b.sampleRate)/rec.duration*bins.length)
-   if(ix>=0&&ix<bins.length)bins[ix]=Math.max(bins[ix],Math.abs(c[i]))
-  }
- }
-}
+export const waveform=analyze
 export function disposeMedia(media){
- for(const m of media.values()){m.el.pause?.();m.el.removeAttribute('src');m.el.load?.();m.input?.dispose()}
+ for(const m of media.values()){m.gainNode?.disconnect();m.sourceNode?.disconnect();m.el.pause?.();m.el.removeAttribute('src');m.el.load?.();m.input?.dispose()}
  media.clear()
 }
 export async function getPlan(p,fps=60){
@@ -74,21 +64,33 @@ export async function getPlan(p,fps=60){
 function companions(p,t){
  const {c,source}=position(p,t),a=p.assets.find(a=>a.name===c.asset),s=p.settings
  const list=[[a.name,source,c.freeze?0:c.rate,c.volume*s.gain]]
- if(a.camera)list.push([a.camera,source,c.freeze?0:c.rate,0])
+ if(a.camera)list.push([a.camera,Math.max(0,cameraTime(a,source,s.camOffset||0)),c.freeze?0:c.rate,0])
  if(a.system)list.push([a.system,source,c.freeze?0:c.rate,s.system*c.volume])
  if(a.mic)list.push([a.mic,source,c.freeze?0:c.rate,s.mic*c.volume])
  for(const o of p.overlays)if(o.asset&&o.start<=t&&t<o.end&&['声音','画中画'].includes(o.type))
-  list.push([o.asset,t-o.start+(o.offset||0),1,o.volume??1])
+  list.push([o.asset,mediaTime(o,t),o.rate??1,o.volume??1,o.id])
  return list
 }
 export function sync(p,media,t,playing,force=false){
- const live=new Set()
- for(const [key,offset,rate,gain] of companions(p,t)){
+ const {c,source:srcT}=position(p,t),a=p.assets.find(x=>x.name===c.asset)
+ const live=new Set(),items=companions(p,t)
+ const bg=media.get(p.settings.background)
+ if(bg?.tag==='video')items.push([p.settings.background,t%bg.duration,1,0,'@wallpaper'])
+ for(const [source,offset,rate,gain,instance] of items){
+  if(instance&&media.has(instance)&&media.get(instance).owner!==source){media.get(instance).el.pause();media.delete(instance)}
+  const key=instance||source
+  if(instance&&!media.has(instance)){
+   const origin=media.get(source);if(!origin)continue
+   const el=origin.el.cloneNode();el.muted=true;el.preload='auto'
+   el.onseeked=origin.el.onseeked;el.onloadeddata=origin.el.onseeked
+   media.set(instance,{el,duration:origin.duration,tag:origin.tag,owner:source})
+  }
   const rec=media.get(key);if(!rec)continue
   const el=rec.el
   if(offset>=rec.duration&&rec.tag==='audio')continue
   live.add(key)
-  el.volume=clamp(gain);el.muted=!gain||!rate||rate>16
+  const vol=gain*(p.settings.normal?gainAt(media.get(source),offset):1)*(p.settings.duck&&a.mic&&p.settings.mic>0&&source!==a.mic?duckAt(media.get(a.mic),srcT):1)
+  previewGain(rec,vol);el.muted=!gain||!rate||rate>16
   el.playbackRate=clamp(rate,1,16)
   const target=clamp(offset,0,Math.max(0,rec.duration-.003))
   if(force||Math.abs(el.currentTime-target)>(playing&&rate<=16?.115:.005))el.currentTime=target
@@ -109,14 +111,15 @@ export function tracks(p,media){
  }
  for(const o of p.overlays){
   const rec=media.get(o.asset)
-  if(rec?.audio&&o.volume>0)items.push({start:o.start,end:o.end,offset:o.offset||0,rate:1,gain:o.volume,rec,fade:o.fade})
+  if(rec?.audio&&o.volume>0)items.push({start:o.start,end:o.end,offset:o.offset||0,rate:o.rate??1,gain:o.volume,rec,fade:o.fade,noFadeIn:o.noFadeIn,noFadeOut:o.noFadeOut})
  }
  return items
 }
 const sr=48000
 export async function mix(items,s,t,dt){
  const n=Math.round(dt*sr),buf=new AudioBuffer({length:n,sampleRate:sr,numberOfChannels:2})
- const l=buf.getChannelData(0),r=buf.getChannelData(1),voice=new Float32Array(n)
+ const l=buf.getChannelData(0),r=buf.getChannelData(1),voice=new Float32Array(n).fill(1)
+ if(s.normal||s.duck)await Promise.all([...new Set(items.map(i=>i.rec))].map(analyze))
  for(const a of items.filter(x=>x.start<t+dt&&x.end>t).sort((a,b)=>Number(!!b.voice)-Number(!!a.voice))){
   const from=Math.max(t,a.start),to=Math.min(t+dt,a.end)
   const srcStart=a.offset+(from-a.start)*a.rate,srcEnd=a.offset+(to-a.start)*a.rate
@@ -128,14 +131,15 @@ export async function mix(items,s,t,dt){
    for(let i=first;i<last;i++){
     const at=t+i/sr, off=clamp((a.offset+(at-a.start)*a.rate-b.timestamp)*rate,0,x.length-1)
     const k=Math.floor(off),f=off-k,k2=Math.min(x.length-1,k+1)
-    const g=a.gain*(a.fade?clamp(Math.min(at-a.start,a.end-at)*5):1)
+    const localTime=a.offset+(at-a.start)*a.rate
+    const g=a.gain*(s.normal?gainAt(a.rec,localTime):1)*(a.fade?clamp(Math.min(a.noFadeIn?1:at-a.start,a.noFadeOut?1:a.end-at)*5):1)
     const left=g*(x[k]*(1-f)+x[k2]*f),right=g*(y[k]*(1-f)+y[k2]*f)
-    if(a.voice)voice[i]=Math.max(voice[i],Math.abs(left),Math.abs(right))
-    const drop=!a.voice&&s.duck&&voice[i]>.02?.32:1
+    if(a.voice&&s.duck)voice[i]=Math.min(voice[i],duckAt(a.rec,localTime))
+    const drop=a.voice?1:voice[i]
     l[i]+=left*drop;r[i]+=right*drop
    }
   }
-  if(a.voice&&s.duck)for(let i=1;i<n;i++)voice[i]=Math.max(voice[i],voice[i-1]*.9997)
+
  }
  for(let i=0;i<n;i++){l[i]=clamp(l[i],-1,1);r[i]=clamp(r[i],-1,1)}
  return buf
@@ -176,19 +180,27 @@ export async function exportFilm(p,media,onProgress,abort){
    for(const {c,start,end} of layout(p)){
     const rec=media.get(c.asset),lo=Math.ceil(start*fps-1e-7),hi=Math.min(n,Math.ceil(end*fps-1e-7))
     if(hi<=lo)continue
-    const stamps=function*(duration){for(let j=lo;j<hi;j++)yield clamp(c.start+(c.freeze?0:(j/fps-start)*c.rate),0,Math.max(0,duration-.001))}
+    const stamps=function*(duration,offset=0){for(let j=lo;j<hi;j++)yield clamp(c.start+offset+(c.freeze?0:(j/fps-start)*c.rate),0,Math.max(0,duration-.001))}
     const cams=new Map()
     const camera=p.assets.find(a=>a.name===c.asset).camera
     const aux=p.overlays.filter(o=>o.type==='画中画'&&o.end>start&&o.start<end)
     const frameMedia=new Map(media)
     if(camera){
      const cm=media.get(camera)
-     cams.set(camera,cm.sink.canvasesAtTimestamps(stamps(cm.duration)))
+     const asset=p.assets.find(a=>a.name===c.asset)
+     function* cameraStamps(){for(const src of stamps(rec.duration))yield clamp(cameraTime(asset,src,s.camOffset||0),0,cm.duration-.001)}
+     cams.set(camera,cm.sink.canvasesAtTimestamps(cameraStamps()))
+    }
+    const wall=media.get(s.background)
+    if(wall?.tag==='video'){
+     const values=function*(){for(let j=lo;j<hi;j++)yield (j/fps)%wall.duration}
+     cams.set('@wallpaper',new CanvasSink(wall.track,{poolSize:2}).canvasesAtTimestamps(values()))
     }
     for(const o of aux){
      const cm=media.get(o.asset)
-     const stamps=function*(){for(let j=lo;j<hi;j++)yield clamp(j/fps-o.start+(o.offset||0),0,Math.max(0,cm.duration-.001))}
-     cams.set(o.asset,cm.sink.canvasesAtTimestamps(stamps()))
+     const stamps=function*(){for(let j=lo;j<hi;j++)yield clamp(mediaTime(o,j/fps),0,Math.max(0,cm.duration-.001))}
+     const sink=new CanvasSink(cm.track,{poolSize:2,alpha:true})
+     cams.set(o.id,sink.canvasesAtTimestamps(stamps()))
     }
     let j=lo
     try{

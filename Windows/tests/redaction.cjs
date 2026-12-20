@@ -23,6 +23,22 @@ module.exports=async({app,js,startFolder,fileInfo})=>{
  assert.deepEqual(masked,Array.from({length:60},(_,i)=>60+i))
  for(let i=0;i<240;i++)if(i<60||i>=120)assert(stats[i]>85,'unexpectedly obscured at '+i)
  console.log('PASS EDIT-05')
+ const edited=await js('('+editedMask.toString()+')()')
+ const data=ff('-i',edited,'-vf','crop=100:80:590:320,format=gray','-f','rawvideo','pipe:1')
+ assert.equal(data.length,150*8000)
+ for(let j=0;j<150;j++){
+  const patch=data.subarray(j*8000,(j+1)*8000)
+  let lo=255,hi=0
+  for(const n of patch){lo=Math.min(lo,n);hi=Math.max(hi,n)}
+  assert(j>=30&&j<90?hi-lo<35:hi-lo>140,'mask frame '+j+' contrast '+(hi-lo))
+ }
+ console.log('CHECK EDIT-07 裁去头 2 秒，2 倍速，遮挡起点定格 1 秒，中央裁切，150 帧中仅 30–89 帧遮挡')
+}
+async function editedMask(){
+ const m=await import('./model.mjs'),p=qa.state.p
+ m.speed(p,p.clips[0].id,2);m.freeze(p,1,1)
+ Object.assign(p.settings,{cropX:15,cropY:15,cropW:70,cropH:70})
+ return qa.exportFilm(p,qa.media,()=>{},()=>false)
 }
 async function redaction(file){
  const {loadMedia}=await import('./media.mjs'),m=await import('./model.mjs')

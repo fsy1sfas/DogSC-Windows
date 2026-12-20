@@ -1,16 +1,23 @@
 'use strict'
-const {app, BrowserWindow, session, ipcMain, desktopCapturer, globalShortcut, screen, dialog, shell}=require('electron')
+const {app, clipboard, BrowserWindow, session, ipcMain, desktopCapturer, globalShortcut, screen, dialog, shell}=require('electron')
 const path=require('node:path'), fs=require('node:fs'), fsp=fs.promises, {randomUUID}=require('node:crypto')
 const {spawn,execFile}=require('node:child_process'), {pathToFileURL}=require('node:url'), readline=require('node:readline')
 const modules=path.join(__dirname,'bin')
 const testing=!app.isPackaged && process.argv.includes('--qa')
-if(testing) app.setPath('userData', path.join(__dirname,'qa'))
+if(testing) {
+ const dir=path.join(__dirname,'qa',process.argv.includes('--long')?'long-run':'renderer')
+ fs.mkdirSync(dir,{recursive:true});app.setPath('userData',dir)
+}
 const ui=file=>path.join(__dirname,'ui',file)
 let main,note,crop,capture,folder,output,allowClose=false,dirty=false
 const files=new Map(),choices=new Map()
 const send=(...args)=>{if(main&&!main.isDestroyed())main.webContents.send('event',...args)}
-const videos=()=>testing?path.join(__dirname,'qa'):path.join(app.getPath('videos'),'DogSC')
+const preferences=require('./preferences.cjs')
+const videos=()=>testing?path.join(__dirname,'qa'):preferences.directory('projects')
 const storage=require('./storage.cjs')
+const recovery=require('./recovery.cjs')
+const recovering=new Map()
+let latestCapture=null
 const enqueueSave=storage.saves()
 let changes=0
 function fileInfo(name){
@@ -21,7 +28,8 @@ function fileInfo(name){
 }
 async function newProject(){
  let date=new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')
- const p=path.join(videos(),date+'-'+randomUUID().slice(0,6)+'.dogscwin')
+ const before=testing?'':preferences.show().prefix
+ const p=path.join(videos(),(before?before+'-':'')+date+'-'+randomUUID().slice(0,6)+'.dogscwin')
  await fsp.mkdir(p,{recursive:true})
  return p
 }
@@ -29,6 +37,10 @@ async function save(state){
  if(!folder||capture)throw Error('当前不能保存')
  const destination=folder,at=changes
  await enqueueSave(destination,state)
+ if(recovering.has(destination)){
+  const orig=recovering.get(destination);recovering.delete(destination)
+  await fsp.writeFile(path.join(orig,'recovered.json'),JSON.stringify({name:path.basename(destination)}),{flag:'wx'}).catch(()=>{})
+ }
  if(folder===destination&&changes===at)dirty=false
  return destination
 }
@@ -39,7 +51,10 @@ async function openProject(loc){
   loc=pick.filePaths[0]
  }
  if(path.basename(loc)!=='Windows.json'||!path.dirname(loc).endsWith('.dogscwin'))throw Error('请在 .dogscwin 文件夹中选择 Windows.json')
- const obj=await storage.readProject(path.dirname(loc))
+ const obj=await storage.readProject(path.dirname(loc),async asset=>{
+  const pick=await dialog.showOpenDialog(main,{title:'重新连接原素材 · '+path.basename(asset.label||asset.name),filters:[{name:'原始文件',extensions:[path.extname(asset.name).slice(1)]}]})
+  return pick.canceled?null:pick.filePaths[0]
+ })
  if(obj.damaged){
   const choice=await dialog.showMessageBox(main,{type:'warning',message:'最新保存的工程读取失败',detail:'可以打开上一版。保存恢复版时会保留损坏文件的副本。',buttons:['打开上一版','取消'],cancelId:1})
   if(choice.response)return
@@ -138,11 +153,17 @@ async function startCapture(o,qaTarget){
  const p=display?screen.dipToScreenPoint({x:display.bounds.x+10,y:display.bounds.y+10}):{x:0,y:0}
  const rect=o.rect||[0,0,0,0]
  if(rect.length!==4||!rect.every(x=>Number.isInteger(x)&&x>=0&&x<65536))throw Error('选区无效')
- const args=[hwnd,p.x,p.y,...rect,o.fps===60?60:30,+!!o.system,+!!o.mic,+!!o.hevc,o.systemDevice||'',o.micDevice||'',main.getNativeWindowHandle().readUInt32LE()]
+ let encoder=''
+ if(o.prores){
+  encoder=(process.env.PATH||'').split(';').filter(p=>path.isAbsolute(p)&&path.normalize(p)!==process.cwd()).map(p=>path.join(p,'ffmpeg.exe')).find(p=>fs.existsSync(p)&&fs.statSync(p).isFile())
+  if(!encoder)throw Error('ProRes 需安装 FFmpeg 并将其添加至 PATH。未启动录制。')
+ }
+ const args=[hwnd,p.x,p.y,...rect,o.fps===60?60:30,+!!o.system,+!!o.mic,+!!o.hevc,o.systemDevice||'',o.micDevice||'',main.getNativeWindowHandle().readUInt32LE(),Math.max(0,Math.min(2,Number(o.quality??1))),+(hwnd&&o.hevc&&o.saveSpace?1:0),encoder]
  const dest=await newProject()
  if(!testing)setMode('record')
  const child=capture=spawn(path.join(modules,'DogCapture.exe'),args,{cwd:dest,windowsHide:true})
- const result={path:dest}
+ const result={path:dest,prores:!!encoder}
+ const journal=fsp.writeFile(path.join(dest,'recording.json'),JSON.stringify({v:1,pid:child.pid,fps:o.fps===60?60:30}),{flag:'wx'}).catch(()=>send('warning','恢复记录未写入，请检查磁盘空间'))
  let error='',ready=false
  child.stderr.on('data',b=>error+=b.toString())
  child.stdin.on('error',()=>{})
@@ -152,6 +173,7 @@ async function startCapture(o,qaTarget){
   const [key,a,b]=line.split(' ')
   if(key==='ready'){ready=true;result.w=+a;result.h=+b;send('ready',[+a,+b])}
   if(key==='resize'&&ready)result.resized=true
+  if(key==='masterFailed')result.masterFailed=true
   if(key==='done'){result.frames=+a;result.fps=+b}
  })
  for(const [key,op] of [['Control+Alt+M','mark'],['Control+Alt+S','stop'],['Control+Alt+P','pause']]){
@@ -162,7 +184,7 @@ async function startCapture(o,qaTarget){
   if(!testing)setMode('home')
   try {
    if(code!==0||!result.frames)throw Error('录制失败，请检查所选窗口、音频设备和编码格式。 '+error.trim().slice(0,240))
-   folder=dest
+   folder=dest;latestCapture=dest
    result.media=['screen.mp4','system.wav','mic.wav'].filter(n=>fs.existsSync(path.join(dest,n))).map(fileInfo)
    result.events=(await fsp.readFile(path.join(dest,'events.csv'),'utf8')).trim().split(/\r?\n/).filter(Boolean).map(l=>l.split(',').map(Number))
    send('finished',result)
@@ -190,10 +212,10 @@ function plan(request){
 async function beginOutput(ext){
  if(output||!['mp4','m4a','srt'].includes(ext))throw Error('导出参数错误')
  const name='DogSC-'+Date.now()+'.'+ext
- const picked=testing?{filePath:path.join(videos(),name)}:await dialog.showSaveDialog(main,{title:'导出',defaultPath:path.join(app.getPath('videos'),name),filters:[{name:ext.toUpperCase(),extensions:[ext]}]})
+ const picked=testing?{filePath:path.join(videos(),name)}:await dialog.showSaveDialog(main,{title:'导出',defaultPath:path.join(preferences.directory('exports'),name),filters:[{name:ext.toUpperCase(),extensions:[ext]}]})
  if(picked.canceled)return false
  const protectedPaths=[...files.values()]
- if(folder)protectedPaths.push(storage.manifest(folder),storage.previous(folder),path.join(folder,'events.csv'))
+ if(folder)protectedPaths.push(storage.manifest(folder),storage.previous(folder),path.join(folder,'events.csv'),path.join(folder,'screen-master.mov'))
  output=await storage.startOutput(picked.filePath,ext,protectedPaths)
  return true
 }
@@ -240,7 +262,84 @@ async function macExport(state){
 }
 const motion=require('./motion.cjs')
 const mcp=require('./mcp.cjs').bridge(send)
+async function recoveryList(){return recovery.pending(videos())}
+async function recoverProject(name){
+ if(capture||output||!(await recoveryList()).some(x=>x.name===name))throw Error('找不到已停止的录制')
+ const orig=path.join(videos(),name),dest=await newProject()
+ const r=await recovery.recover(orig,dest)
+ folder=dest;recovering.set(dest,orig)
+ return {...r,media:r.media.map(fileInfo)}
+}
+async function importRecording(){
+ const pick=await dialog.showOpenDialog(main,{title:'从 Windows 工程导入录屏',filters:[{name:'Windows.json',extensions:['json']}]})
+ if(pick.canceled)return
+ const source=path.dirname(pick.filePaths[0])
+ if(path.basename(pick.filePaths[0])!=='Windows.json'||!source.endsWith('.dogscwin'))throw Error('请选择有效的 Windows 工程文件')
+ const {state}=await storage.readProject(source)
+ const mapping=new Map(), assets=[]
+ for(const a of state.assets){
+  const original=storage.mediaPath(source,a.name).filename
+  const name=randomUUID()+path.extname(original)
+  await fsp.copyFile(original,path.join(folder,name),fs.constants.COPYFILE_EXCL)
+  mapping.set(a.name,name);assets.push(fileInfo(name))
+ }
+ for(const a of state.assets)for(const key of ['name','camera','system','mic'])if(a[key])a[key]=mapping.get(a[key])
+ for(const c of state.clips){c.asset=mapping.get(c.asset);c.id=randomUUID()}
+ for(const c of [...state.captions,...state.overlays]){if(c.asset)c.asset=mapping.get(c.asset);c.id=randomUUID()}
+ return {state,assets}
+}
+async function pickAssets(){
+ const pick=await dialog.showOpenDialog(main,{title:'选择导入素材',properties:['openFile','multiSelections'],filters:[{name:'视频、声音、图片',extensions:['mp4','mov','webm','m4a','wav','ogg','mp3','flac','png','jpg','jpeg','webp','gif']}]})
+ if(pick.canceled||!folder)return []
+ const chosen=[]
+ for(const src of pick.filePaths){
+  const ext=path.extname(src).toLowerCase(),name=randomUUID()+ext
+  const kind=/^\.(png|jpg|jpeg|webp|gif)$/.test(ext)?'image':/^\.(mp4|mov|webm)$/.test(ext)?'video':/^\.(wav|m4a|mp3|flac|ogg)$/.test(ext)?'music':null
+  if(!kind)throw Error('不是有效的媒体类型')
+  await fsp.copyFile(src,path.join(folder,name),fs.constants.COPYFILE_EXCL)
+  chosen.push({...fileInfo(name),kind,label:path.basename(src)})
+ }
+ return chosen
+}
 const calls={
+ fetchAsset:async(kind,args)=>{
+  const base=folder
+  const item=await require('./downloads.cjs').download(base,kind,args)
+  if(base!==folder)throw Error('工程已切换')
+  return {...fileInfo(item.name),...item}
+ },
+ pickAssets,motionPrepare:motion.prepare,
+ snapshotConsent:async()=>!(await dialog.showMessageBox(main,{type:'question',message:'允许本次 MCP 客户端读取画面？',detail:'本次画布快照或动效预览可能包含隐私信息。',buttons:['允许本次','取消'],defaultId:1,cancelId:1})).response,
+ templateConsent:async()=>!(await dialog.showMessageBox(main,{type:'question',message:'打开此工程中保存的 HTML 模板？',detail:'代码将运行在隔离窗口中。只打开可信模板。',buttons:['继续','取消'],defaultId:1,cancelId:1})).response,
+ synth:events=>new Promise((resolve,reject)=>{
+  if(!folder||!Array.isArray(events)||events.length>256)return reject(Error('音效参数无效'))
+  const base=folder,name=randomUUID()+'.wav'
+  const child=spawn(path.join(modules,'DogUtilities.exe'),['sound',path.join(base,name)],{windowsHide:true,timeout:30000})
+  child.on('error',reject);child.stdin.on('error',()=>{});child.stdin.end(JSON.stringify(events))
+  child.on('close',code=>{try{if(code!==0||folder!==base)throw Error('生成音效失败');resolve(fileInfo(name))}catch(e){reject(e)}})
+ }),
+ refreshLocale:editing=>{setTimeout(()=>{if(!editing)setMode('island');main.webContents.reload()},40)},
+ resume:()=>folder?openProject(path.join(folder,'Windows.json')):null,
+ trashRecording:async()=>{
+  if(capture||!folder||latestCapture!==folder||!folder.endsWith('.dogscwin')||path.dirname(folder)!==videos())throw Error('仅能删除刚刚完成的录屏')
+  const check=await fsp.lstat(folder)
+  if(!check.isDirectory()||check.isSymbolicLink())throw Error('工程目录发生变化')
+  await shell.trashItem(folder);latestCapture=null
+ },
+ paths:preferences.show,changePath:(key,reset)=>preferences.select(main,key,reset),prefix:preferences.prefix,
+ cliStatus:()=>['codex','claude','agy'].map(k=>k+(require('./assistant.cjs').executable(k)?' 已发现':' 未发现')),
+ favorite:(id,label)=>{if(!files.has(id))throw Error('素材不可用');return preferences.favorite(files.get(id),label)},
+ favorites:preferences.favorites,
+ restoreFavorite:async name=>({...fileInfo(await preferences.fromLibrary(folder,name)),label:name}),
+ importRecording,
+ pastePng:async()=>{
+  const image=clipboard.readImage()
+  if(!folder||image.isEmpty())return
+  const name=randomUUID()+'.png'
+  await fsp.writeFile(path.join(folder,name),image.toPNG(),{flag:'wx'})
+  return {...fileInfo(name),label:'剪贴板图片'}
+ },
+ recoveryList,recoverProject,
  timeline:request=>exchange.swift('--timeline',request),
  mcpOpen:()=>mcp.open(),mcpClose:()=>mcp.close(),mcpAnswer:(key,result)=>mcp.answer(key,result),
  motionOpen:()=>motion.open(main),motionFrame:motion.frame,motionClose:motion.close,
@@ -255,7 +354,7 @@ const calls={
   child.on('error',reject);child.stdin.on('error',()=>{});child.stdin.end(bytes)
   child.on('close',code=>{try{if(code!==0)throw Error(err||'语音识别已停止');resolve(JSON.parse(out))}catch(e){reject(e)}})
  }),
- solo:async()=>{folder=await newProject();setMode('record')},soloEnd:()=>setMode('home'),
+ solo:async()=>{folder=await newProject();latestCapture=folder;setMode('record')},soloEnd:()=>setMode('home'),
  targets,area:key=>area(choices.get(key).display), capture:o=>startCapture(o),command,plan,read,save,open:()=>openProject(),addMedia,
  dirty:()=>{changes++;dirty=true},new:()=>{mcp.close();folder=null;files.clear();dirty=false;setMode('home')},
  editor:()=>setMode('editor'),note:toggleNote,close:()=>main.close(),mini:()=>main.minimize(),
