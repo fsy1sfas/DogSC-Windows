@@ -1,27 +1,38 @@
-# DogSC Windows
+# DogSC Windows · 自动运镜录屏
 
-**神烦老狗 [DogSC](https://github.com/laogou717/dogsc) 的非官方 Windows 移植，测试版。** Windows 分支由 [fsy1sfas](https://github.com/fsy1sfas) 使用 AI 辅助开发。与 macOS 原版存在功能差异，本分支自行维护和发布。
+录一遍操作，让镜头跟着鼠标点击放大细节。录完可以调节缩放、剪掉停顿、加字幕，最后导出 MP4。
 
-**[下载 Windows x64 · Beta 2](https://github.com/fsy1sfas/DogSC-Windows/releases/download/windows-0.1.0-beta.2/DogSC-Windows-0.1.0-beta.2-x64.zip)** · [B 站实测视频（Beta 1）](https://www.bilibili.com/video/BV13JUWztEiQ/) · [全部版本和校验文件](https://github.com/fsy1sfas/DogSC-Windows/releases) · [逐项验收](Windows/CHECKLIST.md) · [使用与构建](Windows/README.md) · [已知限制](Windows/PORTING.md) · [Mac 原版文档](README.macOS.md)
+**[下载 Beta 2 · Windows x64 ZIP](https://github.com/fsy1sfas/DogSC-Windows/releases/download/windows-0.1.0-beta.2/DogSC-Windows-0.1.0-beta.2-x64.zip)**　·　[看 1 分 50 秒实测](https://www.bilibili.com/video/BV13JUWztEiQ/)　·　[版本记录与校验文件](https://github.com/fsy1sfas/DogSC-Windows/releases)
 
-![Windows 版编辑器实录，北岬灯塔演示工程](docs/images/windows-editor.png)
+神烦老狗 [DogSC](https://github.com/laogou717/dogsc) 的非官方 Windows 移植版，由 [fsy1sfas](https://github.com/fsy1sfas) 使用 AI 辅助开发和维护。仍在测试中，与 macOS 原版有[功能差异](Windows/PORTING.md)。
 
-画面是自制的[海风日历](Windows/tests/showcase.html)，由测试脚本切换昼夜并提供点击轨迹。录制、自动运镜、字幕、时间线预览与导出均由 Windows 版运行。
+[![相同点击轨迹，先关闭再开启自动运镜。点击查看完整演示](docs/images/auto-zoom.gif)](https://www.bilibili.com/video/BV13JUWztEiQ/)
 
-## Beta 2
+*先看右上角的「星夜」，再看左下角的声音开关。演示来自 Windows Beta 1，自制[海风日历](Windows/tests/showcase.html)用脚本模拟点击，录制和运镜由软件完成。*
 
-在第一版的基础上增加本机旁白、标题动效、素材对齐线和遮挡框四角调整，修复了侧栏宽度恢复、跨素材光标和音频偏移等问题。仅面向 Windows 桌面。
+## 第一次录屏
 
-## 先试一段 10 秒录屏
+**系统要求**　Windows 10 22H2 或 Windows 11，64 位 x64，支持 D3D11 视频处理，需 Windows 媒体组件和 .NET Framework 4.8。测试包未签名，请核对下载来源。
 
-1. 在 Releases 里选带 **x64.zip** 的 Windows 包，全部解压后运行 **DogSC-Windows.exe**。开发者未做代码签名。
-2. 滚动切换到「窗口」，点红色按钮选择来源。首次建议选 H.264 和 30 FPS。点几下窗口内的按钮。
-3. 结束后按回车进入编辑。拖动时间线检查自动缩放，在右栏调倍率、边距和光标。按 Ctrl + E 导出 MP4。
+1. **解压**　把 ZIP 完整解压到一个文件夹，打开 `DogSC-Windows.exe`。不用安装开发工具。
+2. **试录**　在录制条选「窗口」，点红色按钮选择来源。先用 H.264、30 FPS，录 10 秒，点几处相距较远的按钮。
+3. **剪辑**　按 `Ctrl + Alt + S` 停止，回车进入编辑器。按空格预览，在时间线上调整缩放时间和倍率。
+4. **导出**　按 `Ctrl + E` 导出 MP4。分享前检查通知、声音和遮挡区域，工程文件还包含原始素材和鼠标轨迹。
 
-录制前检查通知与声音来源。项目包含原始素材、指针数据及文字，分享前请检查要发送的文件和遮挡位置。
+![Windows 编辑器，画面、缩放轨道及右侧参数栏](docs/images/windows-editor.png)
 
-## 从原版复用了哪些部分
+## Beta 2 有哪些变化
 
-直接编译 [RecorderCore](Sources/RecorderCore) 的 55 个 Swift 文件，保留原版运镜规划、时间线命令、帧调度和工程校验。Windows 使用 [Windows Graphics Capture 与 D3D11](Windows/native/capture.cpp) 捕获画面，配合本机音频、Electron 编辑器和 WebCodecs 导出。更多细节见[测试方法与缺陷记录](Windows/checks/README.md)。
+可以在本机生成旁白和动态标题。拖动遮挡框的四角就能调节范围，移动素材时会出现对齐线。此版还修复了侧栏宽度恢复、跨素材光标显示和音频偏移问题。
 
-本仓库保留神烦老狗的 [MIT 许可](LICENSE) 和[字体许可](Resources/Fonts/README.md)。需要 macOS 版，请前往[原项目下载](https://github.com/laogou717/dogsc/releases)。Windows 版问题请提交到[本分支的 Issues](https://github.com/fsy1sfas/DogSC-Windows/issues)。
+已在 Windows 10 测试窗口录制与导出。多屏混合缩放、部分音视频设备和长时间高分辨率录制仍需验证。重要操作先试录，并保留原始文件。
+
+[使用与构建](Windows/README.md)　·　[逐项验收](Windows/CHECKLIST.md)　·　[已知限制](Windows/PORTING.md)　·　[反馈 Windows 问题](https://github.com/fsy1sfas/DogSC-Windows/issues)
+
+## 上游与许可
+
+直接编译神烦老狗 [RecorderCore](Sources/RecorderCore) 的 55 个 Swift 文件，沿用原版运镜规划、时间线命令、帧调度和工程校验。Windows 端使用 [Windows Graphics Capture 与 D3D11](Windows/native/capture.cpp) 捕获画面，由 Electron 提供编辑界面，使用 WebCodecs 导出。
+
+[上游 MIT 许可](LICENSE)　·　[字体许可](Resources/Fonts/README.md)　·　[macOS 原版文档](README.macOS.md)　·　[下载 Mac 版](https://github.com/laogou717/dogsc/releases)　·　[测试记录](Windows/checks/README.md)
+
+**English** · An unofficial Windows port of DogSC. Record a window, follow clicks with automatic zoom, edit the timeline and export MP4. [Download the unsigned x64 beta](https://github.com/fsy1sfas/DogSC-Windows/releases/download/windows-0.1.0-beta.2/DogSC-Windows-0.1.0-beta.2-x64.zip), extract the entire archive and run `DogSC-Windows.exe`.
