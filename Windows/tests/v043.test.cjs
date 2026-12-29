@@ -264,3 +264,30 @@ test('FILE-06 truncated final fragmented MP4, recovery keeps complete video and 
     for (const dir of [src, dest, root]) await fs.rmdir(dir).catch(() => {})
   }
 })
+
+test('batch clipboard preserves cuts, per-clip styles and linked audio', async () => {
+  const { p, m } = await testProject(),
+    { copyGroup, pasteGroup } = await import('../ui/clipboard.mjs')
+  p.clips[0].scene = { radius: 32 }
+  m.split(p, 3)
+  m.split(p, 6)
+  p.clips[1].scene.radius = 15
+  assert.equal(p.clips[0].scene.radius, 32)
+  const v = { type: '画中画', id: m.uid(), asset: p.assets[0].name, start: 1, end: 2, volume: 0 }
+  const a = { ...v, type: '声音', parent: v.id, id: m.uid(), volume: 0.9 }
+  v.link = a.id
+  p.overlays = [v, a]
+  const group = copyGroup(p, new Set([p.clips[0].id, p.clips[1].id, v.id, a.id]))
+  const { project: q, copies } = pasteGroup(p, group, 8)
+  assert.equal(m.duration(q), 14)
+  assert.equal(q.clips.length, 5)
+  assert.equal(copies.length, 4)
+  assert.equal(q.clips[3].scene.radius, 32)
+  assert.equal(q.clips[4].scene.radius, 15)
+  assert.equal(q.overlays[2].start, 9)
+  assert.equal(q.overlays[2].link, q.overlays[3].id)
+  assert.equal(q.overlays[3].parent, q.overlays[2].id)
+  assert.equal(p.clips.length, 3)
+  assert.throws(() => pasteGroup(p, copyGroup(p, new Set([v.id, a.id])), 7.9))
+  assert.equal(p.overlays.length, 2)
+})

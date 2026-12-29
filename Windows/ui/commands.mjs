@@ -131,6 +131,7 @@ export function paste(ctx, source, attributes = false) {
   })
   return true
 }
+import { copyGroup, pasteSelected } from './clipboard.mjs'
 import { toolsKey, shortcutEditor, remap } from './shortcuts.mjs'
 function insertCopy(ctx, source, at) {
   const c = structuredClone(source)
@@ -176,6 +177,11 @@ export function hotkeys(ctx, h) {
             const source = object(ctx) || ctx.p.clips.find((o) => o.id === ctx.selected)
             if (source) {
               e.preventDefault()
+              const group = ctx.multi.size > 1 ? copyGroup(ctx.p, ctx.multi) : null
+              if (group && key === 'd') {
+                pasteSelected(ctx, group, group.after)
+                return
+              }
               if (key === 'd') {
                 if (!source.type) insertCopy(ctx, source, layout(ctx.p).find((r) => r.c.id === source.id).end)
                 else {
@@ -188,6 +194,7 @@ export function hotkeys(ctx, h) {
                   }
                 }
               } else {
+                ctx.copiedGroup = group
                 ctx.copied = structuredClone(source)
                 if (key === 'x') await ctx.removeSelection()
                 else ctx.toast('已复制 · Ctrl+Shift+V 粘贴属性')
@@ -198,6 +205,7 @@ export function hotkeys(ctx, h) {
           case 'v':
             e.preventDefault()
             if (e.shiftKey || e.altKey) pastePicker(ctx, ctx.copied)
+            else if (ctx.copiedGroup) pasteSelected(ctx, ctx.copiedGroup, ctx.hoverTime ?? ctx.t)
             else if (ctx.copied?.type) paste(ctx, ctx.copied)
             else if (ctx.copied) insertCopy(ctx, ctx.copied, ctx.hoverTime ?? ctx.t)
             else await h.pasteImage()

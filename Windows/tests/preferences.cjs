@@ -22,12 +22,20 @@ let app, w
 const $ = (s) => w.locator(s)
 async function open() {
   app = await _electron.launch({
-    args: [root, '--user-data-dir=' + path.join(dir, 'profile')],
+    args: [
+      root,
+      ...(process.argv.includes('--silent') ? ['--test-ui-hidden', '--mute-audio'] : []),
+      '--user-data-dir=' + path.join(dir, 'profile'),
+    ],
     cwd: root,
     timeout: 15000,
   })
   w = await app.firstWindow()
-  w.setDefaultTimeout(5000)
+  if (process.argv.includes('--silent'))
+    assert(
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().every((w) => !w.isVisible())),
+    )
+  w.setDefaultTimeout(process.argv.includes('--silent') ? 18000 : 5000)
   w.on('pageerror', (e) => console.error(e.message))
   await app.evaluate(
     ({ app, dialog }, [d, p, f]) => {

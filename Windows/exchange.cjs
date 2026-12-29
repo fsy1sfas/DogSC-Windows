@@ -95,6 +95,15 @@ const textureNames = {
   macro: '微距',
   prism: '棱镜',
 }
+const frameNames = {
+  none: '无',
+  windowLight: '浅色窗口',
+  windowDark: '深色窗口',
+  browserLight: '浅色浏览器',
+  browserDark: '深色浏览器',
+  devicePhone: '手机设备',
+  deviceTablet: '平板设备',
+}
 function intoWindows(mac, assets, p) {
   const { timeline: tl, canvas, exportSettings } = mac,
     s = p.settings
@@ -198,6 +207,13 @@ function intoWindows(mac, assets, p) {
     aspect: canvas.aspectRatio === '自定义' ? '适应' : canvas.aspectRatio,
     padding: Math.min(30, canvas.padding / 10.8),
     radius: canvas.cornerRadius,
+    chrome: frameNames[(canvas.screenFrame || 'none').replace(/(Portrait|Landscape)$/, '')] || '无',
+    frameScale: canvas.screenFrameScale ?? 1,
+    toolbarScale: canvas.screenFrameToolbarScale ?? 1,
+    frameTitle: canvas.screenFrameTitle || '',
+    browserAddress: canvas.screenFrameBrowserAddress || '',
+    outerRadius: canvas.screenFrameOuterCornerRadius,
+    contentRadius: canvas.screenFrameContentCornerRadius,
     shadow: canvas.shadowStrength * 100,
     cropX: canvas.crop.x * 100,
     cropY: canvas.crop.y * 100,
@@ -224,6 +240,13 @@ async function toMac(p, source, dest) {
   mac.canvas.padding = s.padding * 10.8
   mac.canvas.shadowStrength = s.shadow / 100
   mac.canvas.cornerRadius = s.radius
+  mac.canvas.screenFrame = Object.keys(frameNames).find((k) => frameNames[k] === s.chrome) || 'none'
+  mac.canvas.screenFrameScale = s.frameScale ?? 1
+  mac.canvas.screenFrameToolbarScale = s.toolbarScale ?? 1
+  mac.canvas.screenFrameTitle = String(s.frameTitle || '').slice(0, 120)
+  mac.canvas.screenFrameBrowserAddress = String(s.browserAddress || '').slice(0, 240)
+  mac.canvas.screenFrameOuterCornerRadius = s.outerRadius
+  mac.canvas.screenFrameContentCornerRadius = s.contentRadius
   mac.canvas.crop = {
     x: s.cropX / 100,
     y: s.cropY / 100,

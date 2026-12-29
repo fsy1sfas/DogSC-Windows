@@ -1,11 +1,43 @@
 {
   "baseline": "f57b46968b81fbf4bed287fe6e5ee68eb65639bc",
-  "verification": "静默模式，合成文件与隐藏编辑器，合并同次更新期间已跑通的桌面测试",
+  "supporting": {
+    "artifacts": {
+      "visual-fixture.exe": "f63150caabc6bbbcdc9364c778c8cd13e46f5ad382f2f6f9dd901e989269fca2",
+      "audio-test.exe": "0340631e238de1815d0272358926f849c9c9388738df0c3e76f50634901c5a42",
+      "clock-test.exe": "15aa6f99e6b919fc24cd0bda9a4ebb35dc63d0d62aae2c122ef12ca7096dba90"
+    },
+    "lines": [
+      "SIM REC-06 signed monitor origins, 125 and 150 percent, six crop/click mappings under .005 px",
+      "SIM REC-16 work-area crop on four sides and return to full monitor bounds",
+      "9 jitter and drift cases: max phase under 2 ms with real gaps preserved",
+      "output endpoints checked 3",
+      "input endpoints checked 2",
+      "PCM: packed 24, mono 32, 5.1 dialogue and float nonfinite checks passed",
+      "SIM AV-01 system only 1 s gap / 1 s signal / 1 s gap exact, no mic file",
+      "SIM AV-02 microphone only three impulses at .5, 1.5, 2.5 seconds; 750 ms pause excluded",
+      "SIM AV-04 access denied and device loss; previous audio intact, only chosen source eligible",
+      "sync 0.5 s: system -0.0833333 ms, mic 0.0833333 ms",
+      "sync 900 s: system -0.791667 ms, mic 0.791667 ms",
+      "sync 1799.5 s: system -0.791667 ms, mic 0.791667 ms",
+      "SIM AV-03 30 min x 48 kHz stereo with +/-150 ppm; worst intertrack 1.58333 ms",
+      "SIM REC-02 WGC parent view blue at source, occluded child only shows green with 29 moving target positions. No real HWND.",
+      "SIM REC-19 two injected clicks, held buttons and toolbar stop excluded",
+      "SIM REC-08 two WGC size changes with pause of visual updates, no blank frames, last frame yellow",
+      "SIM REC-04 hidden toolbar and memo protected; compact transitions retain capture exclusion",
+      "SIM AV-05 preferred mic removed, no fallback, returns by ID after reorder; default explicitly selected",
+      "SIM AV-14 app-only sound disabled when switching to another type of recording",
+      "SIM AV-14 unsupported process loopback rejected before capture, no global sound",
+      "SIM SUB-05 codex protocol, model, reject, apply, precise timing, undo and malformed result tested offline",
+      "SIM SUB-06 claude protocol, model, reject, apply, precise timing, undo and malformed result tested offline",
+      "SIM SUB-07 agy protocol, model, reject, apply, precise timing, undo and malformed result tested offline"
+    ]
+  },
+  "verification": "后台静默回归，WGC 私有合成画面、隐藏交互、音频包模拟、原版 Swift 与解压包；SIM 记录不折算为真机通过",
   "platform": "Windows_NT 10.0.19045 x64",
   "node": "v24.17.0",
-  "at": "2026-12-29T02:18:39.369Z",
-  "unitCount": 75,
-  "unitPassed": 75,
+  "at": "2026-12-29T03:13:57.540Z",
+  "unitCount": 78,
+  "unitPassed": 78,
   "bad": 0,
   "results": {
     "EDIT-01": {
@@ -120,6 +152,10 @@
       "pass": true,
       "detail": "align to speech without replacing corrected text"
     },
+    "VIS-14": {
+      "pass": true,
+      "detail": "与上游 Swift 对照 108 种样机场景、横竖尺寸和圆角 / 核对横竖屏手机传感器和边框像素，窗口、浏览器、手机、平板画面有差别"
+    },
     "MCP-04": {
       "pass": true,
       "detail": "synthetic HTTPS response, public URL, provenance, format and byte checks"
@@ -135,6 +171,10 @@
     "AV-09": {
       "pass": true,
       "detail": "source sync endpoints and interpolation after a recording trim"
+    },
+    "PUB-03": {
+      "pass": true,
+      "detail": "早期视频为非官方 Windows 测试，核对稿件、首版时长、署名与下载入口"
     },
     "VIS-11": {
       "pass": true,
@@ -235,6 +275,94 @@
     "OUT-07": {
       "pass": true,
       "detail": "底部字幕像素在预览和导出均仅出现于第 12–26 帧，逐帧对照 60 帧"
+    },
+    "REC-03": {
+      "pass": true,
+      "detail": "WinRT 合成面走 WGC，暂停 780 ms，录制时长偏差 12 ms，逐帧无暂停蓝色图案"
+    },
+    "REC-10": {
+      "pass": true,
+      "detail": "WGC 采集独立动态合成面，原生 H.264 录制 74 帧，完整解码且四角无黑边"
+    },
+    "REC-22": {
+      "pass": true,
+      "detail": "录制中设备均关闭，目录仅含屏幕与事件记录，FFprobe 仅识别视频流"
+    },
+    "REC-14": {
+      "pass": true,
+      "detail": "30 / 60 fps 两次完整解码，帧数与时间轴一致，检测到 31 / 46 个移动位置"
+    },
+    "REC-05": {
+      "pass": true,
+      "detail": "WGC 私有画面 GPU 裁切 640×180 绿色选区，解码逐像素核对，没有外部品红色或橙色"
+    },
+    "REC-11": {
+      "pass": true,
+      "detail": "原生 HEVC 动态测试图全部解码通过"
+    },
+    "REC-13": {
+      "pass": true,
+      "detail": "相同 960×540 30 fps 动态合成源，HEVC 正常 / 紧凑 3158801 / 2405126 bps"
+    },
+    "REC-12": {
+      "pass": true,
+      "detail": "NV12 采集分送 ProRes 422 MOV 和 H.264 编辑副本，58 帧，逐帧解码，源保留 8 位 4:2:0 限制"
+    },
+    "KEY-40": {
+      "pass": true,
+      "detail": "三个内部测试窗口条目，Tab 两次，Shift+Tab 返回，回车提交第二项"
+    },
+    "REC-09": {
+      "pass": true,
+      "detail": "关闭或无效窗口句柄由原生程序拒绝，界面提示来源失效，随后从同一界面重开 WGC 录制成功"
+    },
+    "KEY-46": {
+      "pass": true,
+      "detail": "隐藏录制条投递 Ctrl+Alt+M，经真实控制管道写入一个标记；暂停中不写入"
+    },
+    "REC-21": {
+      "pass": true,
+      "detail": "重开工程，M 标记位于 0.763 s，当时播放头 0.728 s，暂停 720 ms 被排除"
+    },
+    "KEY-56": {
+      "pass": true,
+      "detail": "ArrowRight 前进 1 帧"
+    },
+    "KEY-57": {
+      "pass": true,
+      "detail": "Shift+ArrowRight 前进 5 帧"
+    },
+    "KEY-58": {
+      "pass": true,
+      "detail": "Ctrl+D 在当前主片段后插入独立副本，保留素材起点和时长"
+    },
+    "KEY-59": {
+      "pass": true,
+      "detail": "Ctrl+X 剪切主轨，保留剪贴内容，撤销恢复"
+    },
+    "KEY-60": {
+      "pass": true,
+      "detail": "Ctrl+V 分别在悬停和播放头位置粘贴，源时钟与时长不变"
+    },
+    "KEY-37": {
+      "pass": true,
+      "detail": "拖动距标记 4 像素，按住 Ctrl / Alt 临时关闭吸附并恢复"
+    },
+    "REC-24": {
+      "pass": true,
+      "detail": "现有工程分割、保存的同时，独立 WGC 进程持续录制 48 帧，两个工程目录隔离，录制完整解码"
+    },
+    "VIS-13": {
+      "pass": true,
+      "detail": "从 Windows 壁纸选择器导入合成 PNG，切换网格、动态流光、视频，抽查导出两次循环的四帧红蓝角标，换回静态图无旧帧"
+    },
+    "UI-03": {
+      "pass": true,
+      "detail": "中英文分别重载，9 个界面各查未译菜单与横向溢出，检查设置长路径和 1024 像素编辑台"
+    },
+    "UI-08": {
+      "pass": true,
+      "detail": "Chromium 可访问性树检查按钮、滑块、选择器、编辑框的名称和焦点，键盘可选片段和调侧栏，减弱动画后无界面过渡。未播放语音。"
     },
     "KEY-01": {
       "pass": true,
@@ -360,6 +488,38 @@
       "pass": true,
       "detail": "导入另一份双片段工程，保留四段、总长 12 秒"
     },
+    "UI-02": {
+      "pass": true,
+      "detail": "首次打开、跳过并重开引导，摄像头和麦克风默认关闭"
+    },
+    "FILE-13": {
+      "pass": true,
+      "detail": "中文和空格路径保存工程及导出，文件非空"
+    },
+    "UI-05": {
+      "pass": true,
+      "detail": "重启后核对输出与工程目录、设备标识、帧率、预览和新建项目分辨率，未采集声音"
+    },
+    "REC-23": {
+      "pass": true,
+      "detail": "重启后两工程保留命名前缀与目录，名称不冲突"
+    },
+    "VIS-20": {
+      "pass": true,
+      "detail": "跨工程收藏保存后移走原工程，第二工程可独立重开两份素材"
+    },
+    "REC-20": {
+      "pass": true,
+      "detail": "提词器滚动、调大字号、关闭和重开文稿，合成视频的左右色块不受影响"
+    },
+    "AV-06": {
+      "pass": true,
+      "detail": "虚拟相机红蓝试卡与 660 Hz 合成声，Esc 保留工程，重开导出有画面和声音，真实设备另测"
+    },
+    "REC-17": {
+      "pass": true,
+      "detail": "完成卡 Esc 保留后能重开，回车和 5 秒内撤销删除见独立包测试"
+    },
     "REC-15": {
       "pass": true,
       "detail": "录制配置 30、60 帧与高画质对应三种空间估值。窗口使用 1080p 参考尺寸"
@@ -412,41 +572,9 @@
       "pass": true,
       "detail": "读取 CLI 安装状态、默认模型、权限说明和软件版本，查询未启动外部模型"
     },
-    "REC-20": {
-      "pass": true,
-      "detail": "提词器滚动、调大字号、关闭和重开文稿，合成视频的左右色块不受影响"
-    },
-    "AV-06": {
-      "pass": true,
-      "detail": "虚拟相机红蓝试卡与 660 Hz 合成声，Esc 保留工程，重开导出有画面和声音，真实设备另测"
-    },
-    "REC-17": {
-      "pass": true,
-      "detail": "完成卡 Esc 保留后能重开，回车和 5 秒内撤销删除见独立包测试"
-    },
-    "UI-02": {
-      "pass": true,
-      "detail": "首次打开、跳过并重开引导，摄像头和麦克风默认关闭"
-    },
-    "FILE-13": {
-      "pass": true,
-      "detail": "中文和空格路径保存工程及导出，文件非空"
-    },
-    "UI-05": {
-      "pass": true,
-      "detail": "重启后核对输出与工程目录、设备标识、帧率、预览和新建项目分辨率，未采集声音"
-    },
-    "REC-23": {
-      "pass": true,
-      "detail": "重启后两工程保留命名前缀与目录，名称不冲突"
-    },
-    "VIS-20": {
-      "pass": true,
-      "detail": "跨工程收藏保存后移走原工程，第二工程可独立重开两份素材"
-    },
     "OUT-08": {
       "pass": true,
-      "detail": "30 分钟 320×180 测试片，54000 帧，完整解码，尾段可读。音视频轨长度差 0 ms，进程组工作集采样峰值 903 MiB，导出耗时 442 s"
+      "detail": "30 分钟 320×180 测试片，54000 帧，完整解码，尾段可读。音视频轨长度差 0 ms，进程组工作集采样峰值 1257 MiB，导出耗时 408 s"
     },
     "AV-10": {
       "pass": true,
@@ -694,7 +822,7 @@
     },
     "VFX-02": {
       "pass": true,
-      "detail": "合成麦克风输入跟随播放头录入 0.84 秒，导出声音已解码"
+      "detail": "合成麦克风输入跟随播放头录入 0.83 秒，导出声音已解码"
     },
     "MCP-02": {
       "pass": true,

@@ -147,6 +147,13 @@ export function sync(p, media, t, playing, force = false, tempo = 1) {
   const live = new Set(),
     items = companions(p, t)
   const bg = media.get(p.settings.background)
+  if (bg?.tag !== 'video' && media.get('@wallpaper')?.owner) {
+    const clone = media.get('@wallpaper').el
+    clone.pause()
+    clone.removeAttribute('src')
+    clone.load()
+    media.delete('@wallpaper')
+  }
   if (bg?.tag === 'video') items.push([p.settings.background, t % bg.duration, 1, 0, '@wallpaper'])
   let reduction = 1
   if (p.settings.duck) {

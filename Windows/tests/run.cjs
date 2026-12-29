@@ -15,6 +15,7 @@ module.exports = async ({
   fileInfo,
   folder,
   setMode,
+  calls,
 }) => {
   const js = (script) => main.webContents.executeJavaScript(script)
   main.webContents.on('console-message', (e, ...args) => {
@@ -28,6 +29,27 @@ module.exports = async ({
   try {
     await new Promise((r) => main.webContents.once('did-finish-load', r))
     console.log('UI ready', await js('!!window.qa'))
+    if (process.argv.includes('--parity')) {
+      await require('./parity.cjs')({
+        js,
+        main,
+        app,
+        startFolder,
+        openProject,
+        folder,
+        setMode,
+        calls,
+        send,
+        command,
+        startCapture,
+        videos,
+        fileInfo,
+        screenshot,
+      })
+      clearTimeout(watchdog)
+      app.exit(0)
+      return
+    }
     if (process.argv.includes('--reference043')) {
       const ref = path.join(__dirname, '..', 'qa', 'reference043.dogscwin', 'Windows.json')
       const data = await openProject(ref)

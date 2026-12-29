@@ -25,6 +25,27 @@ inline AudioPlacement placeAudio(uint64_t written, uint32_t count, uint32_t rate
     }
     return {0,count};
 }
+// Shared-mode capture normally delivers 10 ms packets with scheduling jitter.
+// A slowly filtered signed phase error allows a slightly slow input clock
+// to catch up smoothly, rather than inserting 20 ms of silence every time
+// the accumulated error crosses the gap threshold. Real gaps stay silent.
+struct AudioClockFollower {
+    double drift=0;
+    AudioPlacement place(uint64_t written,uint32_t count,uint32_t hz,double t,bool paused) {
+        if(paused||count==0||hz==0){drift=0;return {};}
+        const auto base=placeAudio(written,count,hz,t,false);
+        if(base.silence||base.frames!=count){drift=0;return base;}
+        const double error=t*hz-double(written)-count;
+        const double alpha=std::min(1.,double(count)/hz/.75);
+        drift+=alpha*(error-drift);
+        if(std::abs(drift)<hz*.0007||count<16)return base;
+        const int move=drift>0?1:-1;
+        // One frame of correction per typical audio quantum. Compensate the
+        // filter itself so it does not overshoot the target after a correction.
+        drift-=move;
+        return {0,static_cast<uint32_t>(int(count)+move)};
+    }
+};
 inline std::vector<short> stretchStereo(const std::vector<short>& src,size_t count){
     const size_t n=src.size()/2;
     if(!n||!count)return {};

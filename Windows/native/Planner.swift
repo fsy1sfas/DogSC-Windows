@@ -21,6 +21,28 @@ struct ResultHeader: Encodable {
     let count, fps, schema: Int
     let zones: [[Double]]
 }
+// Batch oracle for the Windows canvas. All geometry is evaluated by the
+// upstream FrameSceneEvaluator, including adaptive portrait/landscape chrome.
+struct ChromeRequest: Decodable {
+    let width, height, aspect, padding, frameScale: Double
+    let toolbarScale: Double?
+    let style: ScreenFrameStyle
+    func evaluate() -> [Double] {
+        var project = RecorderProject()
+        project.canvas.applyScreenFrameStyle(style)
+        project.canvas.padding = padding * 10.8
+        project.canvas.screenFrameScale = frameScale
+        if let toolbarScale { project.canvas.screenFrameToolbarScale = toolbarScale }
+        let screen = FrameSceneEvaluator.scene(project:project, time:3, outputDuration:10,
+            canvasSize:.init(width:width,height:height),sourceAspectRatio:aspect).screen
+        func rect(_ r:CompositionRect) -> [Double] { [r.x,r.y,r.width,r.height] }
+        switch screen.decoration {
+        case .none: return rect(screen.finalRect)
+        case let .chrome(c):
+            return rect(c.contentRect) + rect(c.outerRect) + [c.outerCornerRadius,c.contentCornerRadius,c.toolbarRect.height]
+        }
+    }
+}
 @main struct WindowsPlanner {
     static func main() {
         do {
@@ -28,6 +50,12 @@ struct ResultHeader: Encodable {
                 let encoder = JSONEncoder()
                 encoder.dateEncodingStrategy = .iso8601
                 encoder.outputFormatting = [.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]
+                if option == "--chrome" {
+                    let input = FileHandle.standardInput.readDataToEndOfFile()
+                    let requests = try JSONDecoder().decode([ChromeRequest].self,from:input)
+                    FileHandle.standardOutput.write(try encoder.encode(requests.map { $0.evaluate() }))
+                    return
+                }
                 if option == "--timeline" {
                     let input = FileHandle.standardInput.readDataToEndOfFile()
                     let request = try JSONDecoder().decode(TimelineRequest.self, from: input)

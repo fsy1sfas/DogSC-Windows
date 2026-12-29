@@ -33,7 +33,7 @@ export async function prepareKeys(p, media, plan, canvas, kind) {
     })
   const common = await digest(
     text.encode(
-      JSON.stringify(['043.5', kind, visual, assets, canvas.width, canvas.height, plan.fps, duration(p)]),
+      JSON.stringify(['043.6', kind, visual, assets, canvas.width, canvas.height, plan.fps, duration(p)]),
     ),
   )
   return async (seg) => {

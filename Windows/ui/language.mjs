@@ -295,9 +295,183 @@ const en = {
   'Windows 会在使用设备时检查权限。请在系统设置中管理麦克风和摄像头。仅主动发送 AI 建议时才调用相应服务。':
     'Windows controls access to the microphone and camera. AI services are used only on request.',
 }
-function translate(s) {
+Object.assign(en, {
+  '设备已断开，请重新选择。': 'Device disconnected. Select a device again.',
+  '设备已断开，已停止录制。未切换到其他设备。':
+    'Device disconnected. Recording stopped without switching sources.',
+  '无法对应指定麦克风。请核对应用权限和设备，或手动选择系统默认。':
+    'Cannot identify the chosen microphone. Check access or explicitly choose the default mic.',
+  '无法隐藏录制控制条或提词器，请检查窗口保护设置。未开始录制。':
+    'Cannot protect the recorder or notes. Recording did not start.',
+  '录制窗口已关闭。已保存关闭前的画面。': 'The source closed. Earlier frames have been saved.',
+  素材栏宽度: 'Library width',
+  属性栏宽度: 'Inspector width',
+  '设置、导入或打开工程': 'Capture options, import or open',
+  关闭录制设置: 'Close capture settings',
+  切换外观: 'Toggle appearance',
+  '3 秒': '3 s',
+  '5 秒': '5 s',
+  主页: 'Home',
+  返回录制: 'Back to recorder',
+  双击重命名: 'Double-click to rename',
+  '当前 Windows 版本不支持按应用录音，需系统版本 20348 或以上':
+    'App audio requires Windows build 20348 or later.',
+  录制画质: 'Recording quality',
+  录制帧率: 'Capture frame rate',
+  录制编码: 'Capture codec',
+  '原作　神烦老狗 ↗': 'Original · laogou717 ↗',
+  'Windows 版本与反馈': 'Windows releases and feedback',
+  编码格式: 'Video codec',
+  开录前倒计时: 'Countdown',
+  '记录键盘提示（不保存输入文字）': 'Keyboard hints (no typed text)',
+  '键盘提示默认关闭。开启后，仅依据选中窗口或区域内的输入光标活动推断“正在输入”，另识别 Ctrl 配合 C、V、A、X、Z、S。可能漏报或误报，不记录实际文字。':
+    'Off by default. Infers typing from caret activity and recognizes Ctrl+C, V, A, X, Z or S in the capture area. May miss actions or show false positives. Typed text is not saved.',
+  '导出缓存 · H.264': 'Export cache · H.264',
+  '容量上限（GB，0 自动）': 'Limit (GB, 0 = Auto)',
+  '关于 DogSC': 'About DogSC',
+  启动时和每天检查更新: 'Check at startup and daily',
+  在独立窗口录制: 'Record in a separate window',
+  追加: 'Append',
+  画中画: 'Overlay',
+  背景: 'Background',
+  播放头位置: 'Playhead',
+  裁切画面: 'Crop frame',
+  预览速度: 'Preview rate',
+  简洁: 'Minimal',
+  演示: 'Demo',
+  预设名称: 'Preset name',
+  系统壁纸: 'Wallpapers',
+  纯色: 'Solid color',
+  图案: 'Pattern',
+  间距: 'Spacing',
+  不透明度: 'Opacity',
+  描边: 'Border',
+  描边颜色: 'Border color',
+  手机设备: 'Phone',
+  平板设备: 'Tablet',
+  范围: 'Scope',
+  全片: 'Entire video',
+  仅运镜: 'Camera moves',
+  显像管: 'CRT',
+  录像带: 'VHS',
+  鱼眼: 'Fisheye',
+  胶片: 'Film',
+  微距: 'Macro',
+  棱镜: 'Prism',
+  恢复默认: 'Reset',
+  为范围标记创建效果: 'Apply to marked range',
+  胡桃木: 'Walnut',
+  毛毡: 'Felt',
+  笔记本: 'Laptop',
+  打字机: 'Typewriter',
+  轻柔: 'Quiet',
+  清脆: 'Crisp',
+  触控板: 'Trackpad',
+  低频: 'Bass',
+  原声: 'Original',
+  过渡秒数: 'Transition (s)',
+  透视: 'Perspective',
+  字体: 'Font',
+  动画: 'Animation',
+  淡入: 'Fade',
+  弹出: 'Pop',
+  打字: 'Type',
+  显示第二语言: 'Second language',
+  粗体: 'Bold',
+  刀片工具: 'Blade',
+  平移时间线: 'Pan timeline',
+  '分割 S': 'Split S',
+  添加标记: 'Add marker',
+  时间线缩放: 'Timeline zoom',
+  时间线全览: 'Timeline overview',
+  放大时间线: 'Zoom in',
+  缩小时间线: 'Zoom out',
+  '模型名称，留空使用默认模型': 'Model name (optional)',
+  '例如，把字幕翻译成英文，保留中文原文。': 'Translate the captions to English and keep the original text.',
+  助手服务: 'Assistant provider',
+  'M4A · 仅音频': 'M4A · Audio only',
+  '选择、切割、平移': 'Select, blade, hand',
+  '吸附、显示完整时间线': 'Snap, fit timeline',
+  添加或移除标记: 'Toggle marker',
+  前后剪辑点: 'Previous / next cut',
+  专注预览: 'Focus preview',
+  '制作副本、剪切': 'Duplicate, cut',
+  裁掉片段前半或后半: 'Trim before / after',
+  'Alt + 点击': 'Alt + click',
+  '点击右侧按键后，直接按下新的组合。Esc 取消。':
+    'Click a binding, then press the new shortcut. Esc cancels.',
+  单独设置画面效果: 'Override look',
+  跟随全片裁切: 'Use full crop',
+  本段独立画布: 'Custom canvas',
+  应用至全片: 'Apply to all',
+  外框比例: 'Frame scale',
+  工具栏高度: 'Toolbar height',
+  内圆角: 'Inside radius',
+  外圆角: 'Outside radius',
+  窗口标题: 'Window title',
+  地址栏文字: 'Address text',
+  移除背景素材: 'Remove background',
+  正在输入: 'Typing',
+  隐藏提示: 'Hide hint',
+  静音: 'Mute',
+  时间线: 'Timeline',
+  轨道: 'Tracks',
+  关闭: 'Close',
+  确定: 'OK',
+  在当前帧添加标记: 'Add marker here',
+  选取范围: 'Choose range',
+  在资源管理器显示: 'Show in Explorer',
+  复制文件路径: 'Copy path',
+  键盘提示: 'Keyboard hints',
+  已启用键盘提示: 'Keyboard hints enabled',
+  收起或展开录制条: 'Toggle compact recorder',
+  在时间线上定位: 'Seek',
+  恢复默认宽度: 'Reset width',
+  双击恢复默认宽度: 'Double-click to reset width',
+  清空本次对话: 'Clear session',
+  点击独立编辑这段自动缩放: 'Edit this zoom independently',
+  '从原版 Mac 工程转换副本': 'Convert a copy of a Mac project',
+  制作副本: 'Duplicate',
+  载入: 'Load',
+  正在准备录制: 'Preparing to record',
+  录制条: 'Recorder',
+  预览: 'Preview',
+  素材栏: 'Library',
+  属性栏: 'Inspector',
+  外框: 'Frame',
+  默认: 'Default',
+  总览: 'Overview',
+  快进: 'Forward',
+  音色: 'Voice',
+  恢复: 'Restore',
+  设置完成: 'Saved',
+  '在后台渲染，继续剪辑': 'Render in background',
+  已启用: 'Enabled',
+  未启用: 'Disabled',
+  可用: 'Available',
+  '未连接，请重新选择': 'Unavailable — choose another device',
+})
+export function translate(s) {
   const k = s.trim()
-  if (!k || !Object.hasOwn(en, k)) return s
+  if (!k) return s
+  if (!Object.hasOwn(en, k)) {
+    return s
+      .replace(/^点击独立编辑这段自动缩放 /, 'Edit zoom at ')
+      .replace(/^(屏幕录制|摄像头录制)\s+(\d+:)/, 'Recording $2')
+      .replace(/^渐变 (\d+)$/, 'Gradient $1')
+      .replace(/^当前 ([\d.]+) MB \/ 其他 ([\d.]+) MB$/, 'Here $1 MB / other $2 MB')
+      .replace(
+        /^(打字声|点击声|运镜音效) · (关闭|已开启)$/,
+        (_, kind, state) => en[kind] + ' · ' + (state === '关闭' ? 'Off' : 'On'),
+      )
+      .replace(/^标记\s+([\d.:]+) · 双击编辑$/, 'Marker $1 · Edit')
+      .replace(
+        /^(以 1080p 为例|主画面)\s*约\s*(\d+) MB \/ 分钟$/,
+        (_, a, n) => (a === '主画面' ? 'Source' : '1080p') + ' · ~' + n + ' MB/min',
+      )
+      .replace(/^第 (\d+) 段/, 'Clip $1')
+      .replace(/^录屏 (\d\d:\d\d:\d\d)/, 'Recording $1')
+  }
   return s.replace(k, en[k])
 }
 export function language() {
@@ -306,7 +480,13 @@ export function language() {
   function apply(node) {
     if (node.nodeType === 3) {
       const p = node.parentElement
-      if (!p || p.closest('textarea,script,style,[data-original],.target,.clip,.card .row:not(label)')) return
+      if (
+        !p ||
+        p.closest(
+          'textarea,script,style,[data-original],.target,.clip,.card .row:not(label):not(:has(button)),.path button[id^=dir-],#chatHistory',
+        )
+      )
+        return
       const text = translate(node.data)
       if (text !== node.data) {
         if (p.tagName === 'OPTION' && !p.hasAttribute('value')) p.value = node.data
@@ -327,6 +507,15 @@ export function language() {
   new MutationObserver((changes) => {
     for (const c of changes)
       if (c.type === 'childList') c.addedNodes.forEach(apply)
-      else apply(c.target)
-  }).observe(document.body, { childList: true, subtree: true, characterData: true })
+      else if (c.type === 'attributes') {
+        const value = c.target.getAttribute(c.attributeName)
+        if (value && translate(value) !== value) c.target.setAttribute(c.attributeName, translate(value))
+      } else apply(c.target)
+  }).observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ['title', 'aria-label', 'placeholder'],
+  })
 }

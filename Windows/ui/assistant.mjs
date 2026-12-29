@@ -187,7 +187,7 @@ let draft = '',
 export function assistant(ctx, stack) {
   const { p, $, guard, call, stop, toast } = ctx
   stack.innerHTML =
-    '<h3>AI 剪辑</h3><small id="assistantProgress" role="status"></small><select id="provider"><option value="codex">Codex CLI</option><option value="claude">Claude Code</option><option value="agy">Antigravity CLI</option></select><input id="aiModel" type="text" maxlength="91" placeholder="模型名称，留空使用默认模型"><p class="muted">使用已登录的本机 CLI。发送后，指令、字幕文字、切点和标记将交给所选服务，可能产生费用。请先核对隐私。修改前会让你预览。</p><textarea id="prompt" rows="6" placeholder="例如，把字幕翻译成英文，保留中文原文。"></textarea><button id="propose" class="accent">发送并生成建议</button>'
+    '<h3>AI 剪辑</h3><small id="assistantProgress" role="status"></small><select id="provider" aria-label="助手服务"><option value="codex">Codex CLI</option><option value="claude">Claude Code</option><option value="agy">Antigravity CLI</option></select><input id="aiModel" type="text" maxlength="91" placeholder="模型名称，留空使用默认模型"><p class="muted">使用已登录的本机 CLI。发送后，指令、字幕文字、切点和标记将交给所选服务，可能产生费用。请先核对隐私。修改前会让你预览。</p><textarea id="prompt" rows="6" placeholder="例如，把字幕翻译成英文，保留中文原文。"></textarea><button id="propose" class="accent">发送并生成建议</button>'
   historyPanel(ctx, stack)
   const local = document.createElement('button')
   local.textContent = '本机制作标题和配音'

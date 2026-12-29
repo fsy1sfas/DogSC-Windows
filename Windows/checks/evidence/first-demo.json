@@ -1,0 +1,13 @@
+{
+  "video": "https://www.bilibili.com/video/BV13JUWztEiQ/",
+  "title": "我把神烦老狗的 DogSC 移植到 Windows 了！录屏自动运镜实测（非官方）",
+  "duration": 110,
+  "sha256": "d040d8bf5cc91e3884f25aff02c507c5e0566deb8e48d54a2001d45cd1e21184",
+  "recorded_version": "0.1.0-beta.1",
+  "first_release": "https://github.com/fsy1sfas/DogSC-Windows/releases/tag/windows-0.1.0-beta.1",
+  "source_baseline": "2026-12-20T15:10:28+08:00",
+  "first_release_time": "2026-12-20T09:23:26Z",
+  "elapsed_seconds": 7978,
+  "verified": "2026-12-29T02:49:49.068559+00:00",
+  "note": "公开状态和标题经Windows 移植方账号的稿件工具核对。返回的简介摘要标明演示是旧 Beta 1，含 Releases 入口。完整署名、上游链接与 AI 声明依据投稿存档和口播；未修改稿件，也不把演示当作新版证明。"
+}

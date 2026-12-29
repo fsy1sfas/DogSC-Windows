@@ -25,12 +25,20 @@ async function desktop() {
     source,
   ])
   app = await _electron.launch({
-    args: [root, '--user-data-dir=' + path.join(dest, 'profile')],
+    args: [
+      root,
+      ...(process.argv.includes('--silent') ? ['--test-ui-hidden', '--mute-audio'] : []),
+      '--user-data-dir=' + path.join(dest, 'profile'),
+    ],
     cwd: root,
     timeout: 18000,
   })
   w = await app.firstWindow()
-  w.setDefaultTimeout(5000)
+  if (process.argv.includes('--silent'))
+    assert(
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().every((w) => !w.isVisible())),
+    )
+  w.setDefaultTimeout(process.argv.includes('--silent') ? 18000 : 5000)
   w.on('pageerror', (e) => console.error(e.message))
   w.on('console', (m) => {
     if (m.type() === 'error') console.log(m.text().slice(0, 200))

@@ -70,7 +70,13 @@ export function fromReply(p, result, ops) {
   const clips = result.sourceSequence.segments.map((s) => {
     const c = originals.get(norm(s.id))
     if (!c) throw Error('原版返回了未知片段，未修改工程')
-    return { ...c, id: norm(s.id), start: s.sourceStart, length: s.sourceDuration, rate: s.playbackRate }
+    return {
+      ...structuredClone(c),
+      id: norm(s.id),
+      start: s.sourceStart,
+      length: s.sourceDuration,
+      rate: s.playbackRate,
+    }
   })
   const old = new Map([...p.captions, ...p.overlays].map((o) => [norm(o.id), o]))
   function timed(o) {

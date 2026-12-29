@@ -30,9 +30,20 @@ const $ = (s) => w.locator(s),
   delay = (ms) => w.waitForTimeout(ms)
 const done = (id, s) => console.log('CHECK ' + id + ' ' + s)
 async function init() {
-  app = await _electron.launch({ cwd: root, args: [root, '--user-data-dir=' + path.join(temp, 'profile')] })
+  app = await _electron.launch({
+    cwd: root,
+    args: [
+      root,
+      ...(process.argv.includes('--silent') ? ['--test-ui-hidden', '--mute-audio'] : []),
+      '--user-data-dir=' + path.join(temp, 'profile'),
+    ],
+  })
   w = await app.firstWindow()
-  w.setDefaultTimeout(4600)
+  if (process.argv.includes('--silent'))
+    assert(
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().every((w) => !w.isVisible())),
+    )
+  w.setDefaultTimeout(process.argv.includes('--silent') ? 18000 : 4600)
   w.on('pageerror', (e) => console.error('renderer', e.message))
   await app.evaluate(
     ({ dialog, app, clipboard, nativeImage }, [dir, file, image]) => {
@@ -169,7 +180,28 @@ async function run() {
   const source = $('#items .card').first(),
     target = $('.clip.video').first()
   const tb = await target.boundingBox()
-  await source.dragTo(target, { targetPosition: { x: Math.floor(tb.width / 2), y: 14 } })
+  if (process.argv.includes('--silent')) {
+    // An invisible window has no OS drag session. Drive both browser event
+    // handlers with the same native DataTransfer payload and real geometry.
+    const dropped = await w.evaluate(() => {
+      const source = document.querySelector('#items .card')
+      const target = document.querySelector('.clip.video')
+      const dataTransfer = new DataTransfer(),
+        rect = target.getBoundingClientRect()
+      source.dispatchEvent(new DragEvent('dragstart', { dataTransfer, bubbles: true }))
+      const point = {
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + 14,
+        bubbles: true,
+        cancelable: true,
+        dataTransfer,
+      }
+      const accepted = !target.dispatchEvent(new DragEvent('dragover', point))
+      if (accepted) target.dispatchEvent(new DragEvent('drop', point))
+      return accepted
+    })
+    assert(dropped)
+  } else await source.dragTo(target, { targetPosition: { x: Math.floor(tb.width / 2), y: 14 } })
   await delay(350)
   const length = await $('#scrub').evaluate((el) => +el.max)
   assert(Math.abs(length - 10) < 0.06, 'drag length ' + length)

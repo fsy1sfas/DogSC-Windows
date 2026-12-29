@@ -4,6 +4,12 @@ const fs = require('node:fs'),
   os = require('node:os')
 const { cases, root, baseline } = require('./catalog.cjs')
 process.chdir(root)
+const parity = process.argv.includes('--parity')
+if (parity && !process.argv.includes('--silent')) throw Error('完整的静默验收需要同时传入 --silent --parity')
+if (process.argv.includes('--extended') && process.argv.includes('--silent'))
+  throw Error('静默模式不打开前台测试窗口')
+let supporting
+
 const run = (args) =>
   cp.spawnSync(process.execPath, args, {
     encoding: 'utf8',
@@ -100,7 +106,8 @@ const electron = 'node_modules/electron/cli.js'
 collect(inspect('linked-film', run([electron, '.', '--qa', '--linked'])), ['EDIT-18', 'OUT-07'])
 if (process.argv.includes('--silent')) {
   const quiet = (flag) => inspect(flag, run([electron, '.', '--qa', '--mute-audio', '--' + flag]))
-  if (process.argv.includes('--session-ui')) {
+  if (parity) supporting = require('./offline.cjs')({ inspect, run, collect, electron, root })
+  else if (process.argv.includes('--session-ui')) {
     for (const file of ['desktop', 'interaction-extra', 'camera', 'preferences']) {
       const log = fs.readFileSync('qa/round-' + file + '.log', 'utf8')
       if (!log.includes('CHECK ') || /AssertionError|TimeoutError|strict mode violation/.test(log))
@@ -209,10 +216,13 @@ for (const [id, r] of Object.entries(results)) {
 }
 const evidence = {
   baseline,
-  verification: process.argv.includes('--silent')
-    ? '静默模式，合成文件与隐藏编辑器' +
-      (process.argv.includes('--session-ui') ? '，合并同次更新期间已跑通的桌面测试' : '')
-    : '交互模式',
+  supporting,
+  verification: parity
+    ? '后台静默回归，WGC 私有合成画面、隐藏交互、音频包模拟、原版 Swift 与解压包；SIM 记录不折算为真机通过'
+    : process.argv.includes('--silent')
+      ? '静默模式，合成文件与隐藏编辑器' +
+        (process.argv.includes('--session-ui') ? '，合并同次更新期间已跑通的桌面测试' : '')
+      : '交互模式',
   platform: os.type() + ' ' + os.release() + ' ' + os.arch(),
   node: process.version,
   at: new Date().toISOString(),

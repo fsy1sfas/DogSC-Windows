@@ -184,6 +184,7 @@ export function timelineMenu(ctx, { note, legacy = -1, id, ruler = false }) {
     actions.push([
       '复制属性',
       () => {
+        ctx.copiedGroup = null
         ctx.copied = structuredClone(targets(ctx).find((o) => o.id === id))
       },
     ])
@@ -247,6 +248,12 @@ export function decorateRuler(ctx, ruler, k, atPointer) {
     el.onclick = () => {
       stop()
       seek(n.start)
+    }
+    el.onkeydown = (e) => {
+      if (e.key === 'F2') {
+        e.preventDefault()
+        noteDialog(ctx, n, i)
+      }
     }
     el.ondblclick = (e) => {
       e.stopPropagation()

@@ -1,3 +1,4 @@
+import { replaceOptions, checkDevice, audioDeviceConstraints } from './devices.mjs'
 import { playCues, stopCues } from './foley.mjs'
 import { installTools, quickControls } from './studio.mjs'
 import { previewStore } from './prepared.mjs'
@@ -70,6 +71,7 @@ let p = project(),
   playing = false,
   anchor = 0,
   raf = 0,
+  catchUp = 0,
   version = 0,
   undo = [],
   redo = [],
@@ -313,6 +315,9 @@ function show(name) {
   for (const id of ['home', 'record', 'editor', 'island']) $(id).hidden = id !== name
   $('top').hidden = name === 'record' || name === 'island'
   $('headerEdit').hidden = $('max').hidden = name !== 'editor'
+  $('title').tabIndex = name === 'editor' ? 0 : -1
+  if (name === 'editor') $('title').setAttribute('role', 'button')
+  else $('title').removeAttribute('role')
   $('title').textContent = name === 'editor' ? p.title : 'Windows　/　非官方移植'
   $('toast').hidden = true
 }
@@ -344,6 +349,8 @@ function stopCam() {
 }
 async function camera(only) {
   stopCam()
+  checkDevice($('camDevice'))
+  const audio = only && $('mic').checked ? await audioDeviceConstraints($('micDevice')) : false
   cam = await navigator.mediaDevices.getUserMedia({
     video: {
       ...($('camDevice').value ? { deviceId: { exact: $('camDevice').value } } : {}),
@@ -351,11 +358,38 @@ async function camera(only) {
       height: { ideal: 1080 },
       frameRate: { ideal: 30 },
     },
-    audio: only && $('mic').checked,
+    audio,
   })
+  for (const track of cam.getTracks()) {
+    const current = cam
+    track.addEventListener(
+      'ended',
+      guard(async () => {
+        if (cam !== current) return
+        if (recording && !stopping) {
+          await stopRec()
+          toast('设备已断开，已停止录制。未切换到其他设备。', 6500)
+        } else if (!stopping) {
+          stopCam()
+          $('start').disabled = mode === 'camera'
+          toast('设备已断开，请重新选择。', 6000)
+        }
+      }),
+      { once: true },
+    )
+  }
   return cam
 }
+function leaveApplicationAudio(kind) {
+  if (kind === 'window' || kind === 'recent' || !$('onlyApp').checked) return
+  // Changing the visual target must never broaden app-only audio to the
+  // entire desktop. An explicit click is required to turn system sound on.
+  $('onlyApp').checked = false
+  $('system').checked = false
+  $('systemDevice').disabled = false
+}
 async function list(kind = mode) {
+  leaveApplicationAudio(kind)
   mode = kind
   target = null
   rect = null
@@ -370,6 +404,7 @@ async function list(kind = mode) {
   $('noTaskbar').hidden = kind !== 'screen'
   const supported = await call('processSupport')
   $('onlyApp').disabled = !supported
+  if (!supported && $('onlyApp').checked) leaveApplicationAudio('screen')
   if (!supported && win) $('appScope').title = '当前 Windows 版本不支持按应用录音，需系统版本 20348 或以上'
   if (seq !== ticket) return
   for (const b of document.querySelectorAll('[data-tab]'))
@@ -491,6 +526,10 @@ async function begin() {
   if (recording || busy) return
   busy = true
   try {
+    if (mode !== 'window') leaveApplicationAudio(mode)
+    if ($('mic').checked) checkDevice($('micDevice'))
+    if (mode !== 'camera' && $('system').checked && !(mode === 'window' && $('onlyApp').checked))
+      checkDevice($('systemDevice'))
     if (mode === 'region') {
       rect = await call('area', target.key)
       if (!rect) return
@@ -754,7 +793,9 @@ async function complete(result) {
   await save(false)
   if (prefs().card && location.search !== '?qa' && !result.recovered) await completionCard(a)
   else await enter()
-  if (result.masterFailed) toast('ProRes 编码失败，已保留 H.264 编辑副本，请检查工程中的 prores.log', 8000)
+  if (result.sourceLost) toast('录制窗口已关闭。已保存关闭前的画面。', 6800)
+  else if (result.masterFailed)
+    toast('ProRes 编码失败，已保留 H.264 编辑副本，请检查工程中的 prores.log', 8000)
   else if (result.prores) toast('工程中已保存 screen-master.mov 母版，编辑器使用 H.264 副本', 6200)
   if (result.audioLost) toast('音频设备中断，已停止并保留此前录制内容。未切换到其他设备。', 9000)
   if (result.resized) toast('窗口尺寸发生变化，已保存变化前的片段', 6500)
@@ -827,6 +868,7 @@ function clearProject() {
   peek(null)
   revision = uid()
   state.preview.reset()
+  state.copiedGroup = null
   state.copied = null
   resetAssistant()
   state.analysis = null
@@ -864,6 +906,7 @@ async function previews() {
       if (project !== p) return
       timeline(state)
     } catch (e) {
+      if (project !== p) return
       console.warn(e)
     }
   }
@@ -1039,8 +1082,14 @@ function stop() {
   stopCues()
   state.endVoice?.()
   state.preview.stop()
+  const wasPlaying = playing
   playing = false
+  clearTimeout(catchUp)
   cancelAnimationFrame(raf)
+  if (wasPlaying && p.clips.length && !$('editor').hidden) {
+    const now = clamp(((performance.now() - anchor) * (state.tempo || 1)) / 1000, 0, duration(p))
+    if (Math.abs(now - t) > 1 / Math.max(1, p.settings.fps)) seek(now)
+  }
   for (const m of media.values()) m.el.pause?.()
   $('play').innerHTML = icon('play')
   icons()
@@ -1054,18 +1103,29 @@ function play() {
   anchor = performance.now() - (t * 1000) / (state.tempo || 1)
   $('play').innerHTML = icon('pause')
   icons()
+  // Hidden or occluded windows may stop receiving animation callbacks.
+  // A single timer advances the same clock, so audio, narration and cuts
+  // keep their positions without running a second playback loop.
+  function schedule() {
+    raf = requestAnimationFrame(tick)
+    catchUp = setTimeout(() => {
+      cancelAnimationFrame(raf)
+      if (playing) tick(performance.now())
+    }, 120)
+  }
   function tick(now) {
+    clearTimeout(catchUp)
     if (!playing) return
     t = clamp(((now - anchor) / 1000) * (state.tempo || 1), 0, duration(p))
     sync(p, media, t, true, false, state.tempo || 1)
     paint()
     if (t >= duration(p) && $('loop').classList.contains('active') && !$('dub').classList.contains('live')) {
       seek(0)
-      raf = requestAnimationFrame(tick)
+      schedule()
     } else if (t >= duration(p)) stop()
-    else raf = requestAnimationFrame(tick)
+    else schedule()
   }
-  raf = requestAnimationFrame(tick)
+  schedule()
 }
 async function importSrt() {
   const text = await call('addMedia', 'srt')
@@ -1374,6 +1434,32 @@ function widthFor(side, n) {
 for (const side of ['left', 'right']) {
   const grip = document.querySelector('.sash.' + side)
   const key = 'width-' + side
+  grip.tabIndex = 0
+  grip.setAttribute('aria-orientation', 'vertical')
+  grip.setAttribute('aria-label', side === 'left' ? '素材栏宽度' : '属性栏宽度')
+  grip.setAttribute('aria-controls', side === 'left' ? 'library' : 'inspector')
+  const sideEl = $(side === 'left' ? 'library' : 'inspector')
+  const updateAria = () => {
+    grip.setAttribute('aria-valuemin', '190')
+    grip.setAttribute('aria-valuemax', String(Math.min(450, Math.floor(innerWidth * 0.31))))
+    grip.setAttribute('aria-valuenow', String(sideEl.clientWidth))
+  }
+  new ResizeObserver(updateAria).observe(sideEl)
+  grip.onkeydown = (e) => {
+    if (e.key === 'Enter' || e.key === 'Home') {
+      e.preventDefault()
+      grip.ondblclick()
+      return
+    }
+    if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return
+    e.preventDefault()
+    widthFor(
+      side,
+      sideEl.getBoundingClientRect().width +
+        (side === 'left' ? 1 : -1) * (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 25 : 5),
+    )
+    localStorage[key] = String(sideEl.getBoundingClientRect().width)
+  }
   if (localStorage[key]) widthFor(side, +localStorage[key])
   grip.ondblclick = () => {
     delete localStorage[key]
@@ -1592,6 +1678,7 @@ function roll(d) {
         options.length) %
         options.length
     ]
+  leaveApplicationAudio(val)
   mode = val
   $('wheel').innerHTML = icon(symbol) + label
   for (const [id, key, yes, no] of [
@@ -1604,6 +1691,7 @@ function roll(d) {
     $(id).classList.toggle('active', on)
     $(id).onclick = () => {
       $(key).checked = !on
+      if (key === 'system') $('system').onchange()
       roll(0)
     }
   }
@@ -1648,9 +1736,12 @@ bind('compact', async () => {
   roll(0)
   await call('island')
 })
+let deviceVersion = 0
 async function refreshDevices() {
+  const generation = ++deviceVersion
   const audio = await call('devices')
   const video = await navigator.mediaDevices.enumerateDevices().catch(() => [])
+  if (generation !== deviceVersion) return
   for (const [id, rows] of [
     ['systemDevice', audio.filter((a) => a[0] === 'system')],
     ['micDevice', audio.filter((a) => a[0] === 'mic')],
@@ -1661,13 +1752,17 @@ async function refreshDevices() {
         .map((d, i) => ['cam', d.deviceId, d.label || '摄像头 ' + (i + 1)]),
     ],
   ]) {
-    const select = $(id),
-      old = select.value || prefs()[id]
-    while (select.options.length > 1) select.remove(1)
-    for (const [, v, text] of rows) select.add(new Option(text, v))
-    select.value = rows.some((a) => a[1] === old) ? old : ''
+    replaceOptions($(id), rows, prefs()[id])
   }
 }
+for (const id of ['systemDevice', 'micDevice', 'camDevice']) {
+  $(id).addEventListener('change', () =>
+    $(id).setAttribute('aria-invalid', String(!!$(id).selectedOptions[0]?.dataset.unavailable)),
+  )
+}
+navigator.mediaDevices?.addEventListener('devicechange', () => {
+  if (!$('home').hidden && !recording && !busy) refreshDevices().catch(failure)
+})
 $('camDevice').onchange = guard(async () => {
   if (cam && mode === 'camera') $('targets').querySelector('video').srcObject = await camera(true)
 })

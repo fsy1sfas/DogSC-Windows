@@ -21,6 +21,30 @@ const { spawn, execFile } = require('node:child_process'),
 const modules = path.join(__dirname, 'bin')
 const selfCheck = process.argv.includes('--self-check')
 const testing = selfCheck || (!app.isPackaged && process.argv.includes('--qa'))
+// Isolated Playwright mode for local regression only. The packaged app
+// never accepts this switch. No desktop thumbnails or equipment are read.
+const hiddenUI = !app.isPackaged && process.argv.includes('--test-ui-hidden')
+if (hiddenUI) {
+  app.commandLine.appendSwitch('mute-audio')
+  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
+  app.commandLine.appendSwitch('disable-renderer-backgrounding')
+  dialog.showMessageBoxSync = () => 2
+  dialog.showMessageBox = async () => ({ response: 1 })
+  dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] })
+  dialog.showSaveDialog = async () => ({ canceled: true })
+  dialog.showErrorBox = (_, msg) => {
+    console.error(msg)
+    app.exit(2)
+  }
+  app.on('browser-window-created', (_, win) => {
+    win.webContents.setAudioMuted(true)
+    win.on('show', () => {
+      win.hide()
+      console.error('Noninteractive test attempted a window')
+      app.exit(2)
+    })
+  })
+}
 if (testing) {
   const dir = selfCheck
     ? fs.mkdtempSync(path.join(app.getPath('temp'), 'DogSC-Check-'))
@@ -160,7 +184,10 @@ function setMode(kind) {
   modeName = kind
   if (main.setShape) main.setShape([])
   main.setAlwaysOnTop(false)
-  main.setContentProtection(false)
+  // Do not briefly expose the control bar during full/compact transitions.
+  const live = kind === 'record' || kind === 'miniRecord'
+  if (!live) main.setContentProtection(false)
+  else if (!main.isContentProtected()) main.setContentProtection(true)
   main.setResizable(true)
   main.setMinimumSize(150, 40)
   if (main.isMaximized()) main.unmaximize()
@@ -188,11 +215,10 @@ function setMode(kind) {
   main.setResizable(kind === 'editor')
   if (kind === 'island') main.setShape?.([...rounded(0, 0, w, 56, 14), ...rounded(111, 64, 136, 34, 12)])
   if (['record', 'miniRecord'].includes(kind)) main.setShape?.(rounded(0, 0, w, h, 12))
-  if (!testing && kind === 'island') main.setAlwaysOnTop(true, 'floating')
+  if (!testing && !hiddenUI && kind === 'island') main.setAlwaysOnTop(true, 'floating')
   if (kind === 'editor') main.setMinimumSize(Math.min(b.width, 960), Math.min(b.height, 620))
   if (kind === 'record' || kind === 'miniRecord') {
-    main.setAlwaysOnTop(true, 'floating')
-    main.setContentProtection(true)
+    if (!testing && !hiddenUI) main.setAlwaysOnTop(true, 'floating')
   }
 }
 function create() {
@@ -201,7 +227,7 @@ function create() {
       icon: app.isPackaged ? ui('app.ico') : undefined,
       title: 'DogSC · Windows 非官方移植',
       show: false,
-      skipTaskbar: testing,
+      skipTaskbar: testing || hiddenUI,
       frame: false,
       backgroundColor: '#fafaf9',
       autoHideMenuBar: true,
@@ -218,7 +244,7 @@ function create() {
   setMode(testing ? 'home' : 'island')
   main.loadFile(ui('index.html'), testing ? { search: '?qa' } : {})
   main.on('ready-to-show', () => {
-    if (!testing) main.show()
+    if (!testing && !hiddenUI) main.show()
     else main.webContents.setAudioMuted(true)
   })
   main.on('close', (e) => {
@@ -301,6 +327,7 @@ function create() {
       fileInfo,
       folder: () => folder,
       setMode,
+      calls,
     })
 }
 function toggleNote() {
@@ -310,14 +337,16 @@ function toggleNote() {
   }
   note = protect(
     new BrowserWindow({
+      show: !hiddenUI && !testing,
+      skipTaskbar: hiddenUI || testing,
       width: 460,
       height: 264,
       minWidth: 260,
       minHeight: 150,
-      alwaysOnTop: true,
+      alwaysOnTop: !hiddenUI && !testing,
       autoHideMenuBar: true,
       title: 'DogSC · 悬浮备忘录',
-      webPreferences: { sandbox: true },
+      webPreferences: { sandbox: true, backgroundThrottling: false },
     }),
   )
   note.setContentProtection(true)
@@ -325,6 +354,7 @@ function toggleNote() {
   note.on('closed', () => (note = null))
 }
 function area(display) {
+  if (hiddenUI) return null
   return new Promise((resolve) => {
     if (crop) return resolve(null)
     let answer = null
@@ -357,6 +387,16 @@ function area(display) {
   })
 }
 async function targets(kind) {
+  if (hiddenUI)
+    return [
+      {
+        key: 'no-desktop',
+        width: 960,
+        height: 540,
+        thumb: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=',
+        name: 'Offline fixture',
+      },
+    ]
   const windows = kind === 'window'
   choices.clear()
   const sources = await desktopCapturer.getSources({
@@ -383,11 +423,30 @@ async function targets(kind) {
   }
   return rows
 }
+function captureFailure(error) {
+  const reason = error.match(/\[([\w-]+)\]/)?.[1]
+  const advice = {
+    source: '所选窗口已关闭、最小化或不可捕获。请恢复窗口，再刷新并选择来源。',
+    bounds: '录制区域已超出当前画面。请重新选择范围。',
+    desktop: '无法在桌面图标上方建立隐私背景，已取消录制。',
+    D3D11: '无法启动 D3D11 设备。请检查显卡驱动。',
+    'video-processor': '显卡无法转换当前画幅，请尝试较小的区域。',
+    HEVC: '此设备无法用 HEVC 录制当前画幅，请改用 H.264。',
+    H264: '无法启动 H.264 编码，请检查系统媒体组件或缩小录制区域。',
+    'system-audio': '所选系统声音输出不可用。未切换到其他来源。',
+    microphone: '麦克风不可用。请检查设备和 Windows 麦克风授权，未改录其他设备。',
+    frames: '没有收到有效画面，请恢复录制窗口后重试。',
+    resize: '窗口变更尺寸时视频设备无法重建。可尝试从最近的工程片段恢复。',
+    finalize: '写入未完成，请检查空间。已保留原始录制文件。',
+  }
+  return (advice[reason] || '录制失败，请检查窗口、音频设备与编码设置。') + ' ' + error.trim().slice(0, 200)
+}
 function command(op) {
   if (!capture || !['p', 'r', 'm', 'q', 's', 'u'].includes(op)) return
   if (capture.stdin.writable) capture.stdin.write(op)
 }
 async function startCapture(o, qaTarget) {
+  if (hiddenUI) throw Error('No desktop capture in an isolated UI test')
   if (capture || output) throw Error('已在录制或导出')
   const target = qaTarget || choices.get(o.key)
   if (!target) throw Error('请重新选择窗口或显示器')
@@ -396,6 +455,7 @@ async function startCapture(o, qaTarget) {
     ? screen.dipToScreenPoint({ x: display.bounds.x + 10, y: display.bounds.y + 10 })
     : { x: 0, y: 0 }
   if (o.onlyApp && (!hwnd || !processSupport())) throw Error('本系统不支持应用音频。没有切换到全局录音。')
+  if (!hwnd && !display && !qaTarget?.compositorFixture) throw Error('所选来源已不可用，请刷新录制来源。')
   let rect = o.rect || [0, 0, 0, 0]
   if (display && o.hideBar) {
     const b = display.bounds,
@@ -452,14 +512,34 @@ async function startCapture(o, qaTarget) {
       }),
     )
     backdrop.setIgnoreMouseEvents(true)
-    await backdrop.loadFile(ui('backdrop.html'))
-    backdrop.showInactive()
+    try {
+      await backdrop.loadFile(ui('backdrop.html'))
+    } catch (error) {
+      backdrop.destroy()
+      throw error
+    }
+    // The native side shows the cover only after it is placed immediately
+    // behind the application windows and above Explorer's desktop view.
     args.push(backdrop.getNativeWindowHandle().readUInt32LE())
   }
   if (args.length === 17) args.push(0)
-  args.push(o.keyHints === true ? 1 : 0)
-  if (!testing) setMode('record')
-  const child = (capture = spawn(path.join(modules, 'DogCapture.exe'), args, {
+  args.push(o.keyHints === true ? 1 : 0, display && o.hideBar ? 1 : 0)
+  if (!testing) {
+    setMode('record')
+    if (display && (!main.isContentProtected() || (contents(note) && !note.isContentProtected()))) {
+      backdrop?.destroy()
+      setMode('home')
+      throw Error('无法隐藏录制控制条或提词器，请检查窗口保护设置。未开始录制。')
+    }
+  }
+  const fixture = testing && !app.isPackaged && qaTarget?.compositorFixture === true
+  const exe = fixture
+    ? path.join(__dirname, 'build', 'visual-fixture.exe')
+    : path.join(modules, 'DogCapture.exe')
+  const launchArgs = fixture
+    ? [0, 0, 0, ...rect, o.fps === 60 ? 60 : 30, 0, 0, +!!o.hevc, '', '', 0, 1, 0, encoder]
+    : args
+  const child = (capture = spawn(exe, launchArgs, {
     cwd: dest,
     windowsHide: true,
   }))
@@ -487,6 +567,7 @@ async function startCapture(o, qaTarget) {
     }
     if (key === 'sync' && ready) (result.sync ??= []).push({ time: +a, paused: !!+b })
     if (key === 'resize' && ready) result.resized = true
+    if (key === 'sourceLost') result.sourceLost = true
     if (key === 'audioLost') result.audioLost = true
     if (key === 'masterFailed') result.masterFailed = true
     if (key === 'done') {
@@ -494,21 +575,21 @@ async function startCapture(o, qaTarget) {
       result.fps = +b
     }
   })
-  for (const [key, op] of [
-    ['Control+Alt+M', 'mark'],
-    ['Control+Alt+S', 'stop'],
-    ['Control+Alt+P', 'pause'],
-  ]) {
-    if (!globalShortcut.register(key, () => send(op))) send('warning', '快捷键已占用 ' + key)
-  }
+  if (!testing)
+    for (const [key, op] of [
+      ['Control+Alt+M', 'mark'],
+      ['Control+Alt+S', 'stop'],
+      ['Control+Alt+P', 'pause'],
+    ]) {
+      if (!globalShortcut.register(key, () => send(op))) send('warning', '快捷键已占用 ' + key)
+    }
   child.on('close', async (code) => {
     if (backdrop && !backdrop.isDestroyed()) backdrop.destroy()
     globalShortcut.unregisterAll()
     capture = null
     if (!testing) setMode('home')
     try {
-      if (code !== 0 || !result.frames)
-        throw Error('录制失败，请检查所选窗口、音频设备和编码格式。 ' + error.trim().slice(0, 240))
+      if (code !== 0 || !result.frames) throw Error(captureFailure(error))
       folder = dest
       latestCapture = dest
       result.media = ['screen.mp4', 'system.wav', 'mic.wav']
@@ -605,12 +686,19 @@ async function read(id, a, b) {
 async function addMedia(kind) {
   const exts = {
     video: ['mp4', 'mov', 'webm'],
+    wallpaper: ['png', 'jpg', 'jpeg', 'webp'],
     music: ['wav', 'mp3', 'm4a', 'ogg', 'flac'],
     image: ['png', 'jpg', 'jpeg', 'gif', 'webp'],
     srt: ['srt'],
   }
   if (!Object.hasOwn(exts, kind)) throw Error('格式错误')
-  const d = await dialog.showOpenDialog(main, { filters: [{ name: '导入素材', extensions: exts[kind] }] })
+  const options = { filters: [{ name: '导入素材', extensions: exts[kind] }] }
+  if (kind === 'wallpaper') {
+    options.title = '选择 Windows 壁纸'
+    const dir = path.join(process.env.SystemRoot || 'C:\\Windows', 'Web', 'Wallpaper')
+    if (fs.existsSync(dir)) options.defaultPath = dir
+  }
+  const d = await dialog.showOpenDialog(main, options)
   if (d.canceled) return
   const src = d.filePaths[0],
     ext = path.extname(src).toLowerCase()
@@ -788,6 +876,7 @@ const calls = {
   releasePage: () => shell.openExternal('https://github.com/fsy1sfas/DogSC-Windows/releases'),
   processSupport,
   another: () => {
+    if (hiddenUI) return
     if (companion?.connected) {
       companion.send('toggle-island')
       return
@@ -1096,13 +1185,15 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((wc, perm, done, info) =>
     done(
       !selfCheck &&
+        !hiddenUI &&
+        !testing &&
         wc === contents(main) &&
         perm === 'media' &&
         info.mediaTypes.every((x) => ['video', 'audio'].includes(x)),
     ),
   )
   session.defaultSession.setPermissionCheckHandler(
-    (wc, perm) => !selfCheck && wc === contents(main) && perm === 'media',
+    (wc, perm) => !selfCheck && !hiddenUI && !testing && wc === contents(main) && perm === 'media',
   )
   create()
 })

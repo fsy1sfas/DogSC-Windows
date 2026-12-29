@@ -1,3 +1,4 @@
+import { selectFrame, frames } from './chrome.mjs'
 import { lensControls } from './optics.mjs'
 import { soundControls } from './foley.mjs'
 import { cropStudio } from './crop.mjs'
@@ -249,11 +250,38 @@ export function inspector(ctx) {
     el('summary', det).innerHTML = icon(ico) + esc(name)
     return el('div', det, 'stack')
   }
+  function frameFields(container, obj) {
+    field(container, obj, 'chrome', '样机', Object.keys(frames))
+    if (!obj.chrome || obj.chrome === '无') return
+    field(container, obj, 'frameScale', '外框比例', 'range', 0.6, 1.6, 0.01)
+    if (!obj.chrome.includes('设备')) {
+      field(container, obj, 'toolbarScale', '工具栏高度', 'range', 0.65, 1.6, 0.01)
+      const browser = obj.chrome.includes('浏览器')
+      field(
+        container,
+        obj,
+        browser ? 'browserAddress' : 'frameTitle',
+        browser ? '地址栏文字' : '窗口标题',
+        'text',
+      ).maxLength = browser ? 240 : 120
+    }
+    field(container, obj, 'outerRadius', '外圆角', 'range', 0, 160, 1)
+    field(container, obj, 'contentRadius', '内圆角', 'range', 0, 160, 1)
+  }
   const plans = ['target', 'scale', 'transition', 'auto', 'cursor', 'hideIdle', 'x', 'y', 'start', 'end']
   function field(parent, obj, k, name, options, a, b, step = 0.01) {
     const row = el('label', parent, 'row')
     el('span', row, '', name)
-    const val = obj[k],
+    const style = frames[obj.chrome] || frames['无']
+    const fallback = {
+      frameScale: 1,
+      toolbarScale: style[1],
+      outerRadius: style[2],
+      contentRadius: style[3],
+      browserAddress: '',
+      frameTitle: '',
+    }
+    const val = obj[k] ?? fallback[k],
       list = Array.isArray(options),
       type = options || 'range'
     const node = el(list ? 'select' : type === 'textarea' ? 'textarea' : 'input', row)
@@ -285,8 +313,13 @@ export function inspector(ctx) {
           : ['range', 'number'].includes(type)
             ? clamp(+node.value, +a, +b)
             : node.value
+      if (k === 'chrome') selectFrame(obj, node.value)
       if (ctx.multi?.size > 1 && seg?.c.scene === obj)
-        for (const c of p.clips) if (ctx.multi.has(c.id) && c.scene) c.scene[k] = obj[k]
+        for (const c of p.clips)
+          if (ctx.multi.has(c.id) && c.scene) {
+            if (k === 'chrome') selectFrame(c.scene, node.value)
+            else c.scene[k] = obj[k]
+          }
       if (ctx.multi?.size > 1 && obj.id && !['start', 'end', 'text', 'offset', 'asset'].includes(k))
         for (const other of targets(ctx))
           if (other.type === obj.type && other.id !== obj.id) other[k] = obj[k]
@@ -362,15 +395,7 @@ export function inspector(ctx) {
           ['preset', '渐变', palettes.length - 1],
         ])
           field(controls, c.scene, k, n, 'range', 0, max, 1)
-        field(controls, c.scene, 'chrome', '样机', [
-          '无',
-          '浅色窗口',
-          '深色窗口',
-          '浅色浏览器',
-          '深色浏览器',
-          '手机设备',
-          '平板设备',
-        ])
+        frameFields(controls, c.scene)
       }
       el('p', controls, 'muted', time(seg.start) + ' – ' + time(seg.end))
       if (!c.freeze) {
@@ -545,6 +570,12 @@ export function inspector(ctx) {
     'radius',
     'shadow',
     'chrome',
+    'frameScale',
+    'toolbarScale',
+    'outerRadius',
+    'contentRadius',
+    'browserAddress',
+    'frameTitle',
     'color',
     'preset',
     'animated',
@@ -621,6 +652,26 @@ export function inspector(ctx) {
     refresh()
   }
   const bg = section('bg', '背景', 'image')
+  const sources = el('div', bg, 'row')
+  for (const [kind, title] of [
+    ['image', '图片'],
+    ['wallpaper', '系统壁纸'],
+    ['video', '视频'],
+  ]) {
+    el('button', sources, '', title).onclick = guard(async () => {
+      const owner = ctx.p
+      const file = await ctx.call('addMedia', kind)
+      if (!file || owner !== ctx.p) return
+      const asset = await ctx.addFile(file, kind === 'video' ? 'video' : 'image')
+      ctx.addEffect('背景', asset)
+      ctx.toast(kind === 'video' ? '视频背景已循环播放' : '背景已应用')
+    })
+  }
+  if (s.background)
+    el('button', bg, '', '移除背景素材').onclick = () =>
+      edit(() => {
+        delete s.background
+      }, false)
   const colors = el('div', bg, 'swatches')
   palettes.forEach((pal, i) => {
     const b = el('button', colors, !s.background && s.preset === i ? 'active' : '')
@@ -660,19 +711,11 @@ export function inspector(ctx) {
     field(design, s, 'customH', '比例高', 'number', 1, 10000, 1)
   }
   range(design, 'padding', '边距', 0, 30)
-  range(design, 'radius', '圆角', 0, 90)
+  if (s.chrome === '无') range(design, 'radius', '圆角', 0, 90)
   range(design, 'shadow', '阴影', 0, 100)
   range(design, 'border', '描边', 0, 24)
   field(design, s, 'borderColor', '描边颜色', 'color')
-  choice(design, 'chrome', '样机', [
-    '无',
-    '浅色窗口',
-    '深色窗口',
-    '浅色浏览器',
-    '深色浏览器',
-    '手机设备',
-    '平板设备',
-  ])
+  frameFields(design, s)
   const lens = section('lens', '画面效果', 'aperture')
   lensControls(ctx, lens, s, el, field)
   const crop = section('crop', '裁切', 'crop')
@@ -871,6 +914,25 @@ export function timeline(ctx) {
     }
     el.title = name
     el.textContent = name
+    el.tabIndex = 0
+    el.setAttribute('role', 'button')
+    el.setAttribute('aria-label', (name || obj?.type || 'Clip') + '  ' + time(start) + ' – ' + time(end))
+    el.setAttribute('aria-pressed', el.classList.contains('selected') ? 'true' : 'false')
+    el.onkeydown = (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return
+      e.preventDefault()
+      e.stopPropagation()
+      if (!id) {
+        el.click()
+        return
+      }
+      stop()
+      seek(start)
+      if (e.ctrlKey || e.shiftKey) ctx.selectMore(id, e.shiftKey)
+      else select(id)
+      const next = [...box.querySelectorAll('[data-clip]')].find((b) => b.dataset.clip === id)
+      if (next) next.focus({ preventScroll: true })
+    }
     rail.append(el)
     if (!id) {
       el.style.pointerEvents = 'none'
@@ -1126,6 +1188,7 @@ export function timeline(ctx) {
       const item = block(zoom, a, Math.min(d, b + tail), null, 'zoom', z.toFixed(1) + '× 自动')
       item.style.pointerEvents = 'auto'
       item.title = '点击独立编辑这段自动缩放'
+      item.setAttribute('aria-label', item.title + ' ' + time(a))
       item.onpointerdown = (e) => e.stopPropagation()
       item.onclick = () => ctx.convertAuto(zone)
     }

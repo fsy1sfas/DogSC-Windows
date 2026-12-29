@@ -1,3 +1,4 @@
+import { frameLayout, body as drawChrome, foreground } from './chrome.mjs'
 import { projection } from './geometry.mjs'
 import { clamp, position, duration } from './model.mjs'
 export const palettes = [
@@ -25,10 +26,6 @@ function resize(c, w, h) {
 function round(g, x, y, w, h, r) {
   g.beginPath()
   g.roundRect(x, y, Math.max(1, w), Math.max(1, h), Math.max(0, r))
-}
-function fit(sw, sh, w, h) {
-  const k = Math.min(w / sw, h / sh)
-  return [sw * k, sh * k]
 }
 const srcSize = (i) => [
   i.videoWidth || i.naturalWidth || i.width,
@@ -224,7 +221,12 @@ export function makeRenderer() {
       a = p.assets.find((x) => x.name === seq.c.asset)
     const active = p.overlays.filter((o) => t >= o.start && t < o.end)
     const src = override || media.get(a.name)?.el
-    const bg = (media.get('@wallpaper') || media.get(s.background))?.el
+    const wallpaper = media.get('@wallpaper')
+    const bg = (
+      wallpaper && (!wallpaper.owner || wallpaper.owner === s.background)
+        ? wallpaper
+        : media.get(s.background)
+    )?.el
     g.save()
     g.fillStyle = s.color
     g.fillRect(0, 0, w, h)
@@ -281,19 +283,10 @@ export function makeRenderer() {
       dy = r?.[i + 2] || 0
     const push = active.find((o) => o.type === '推进')
     if (push) z *= 1 + (push.scale - 1) * ease((t - push.start) / (push.end - push.start))
-    const co = s.chrome,
-      device = co.includes('设备'),
-      bar = co === '无' || device ? 0 : (co.includes('浏览器') ? 58 : 36) * u
-    const margin = s.padding * 0.01 * Math.min(w, h)
     const cw = clamp(s.cropW, 1, 100 - s.cropX) / 100,
       ch = clamp(s.cropH, 1, 100 - s.cropY) / 100
-    const [bw, bh] = fit(a.w * cw, a.h * ch, w - margin * 2, h - margin * 2 - bar)
-    const sw = bw * z,
-      sh = bh * z,
-      rad = (device ? (co.includes('平板') ? 24 : 40) : s.radius) * u,
-      top = bar * z
-    const sx = (w - sw) / 2 + dx * bw,
-      sy = (h - sh + top) / 2 + dy * bh
+    const card = frameLayout(s, w, h, (a.w * cw) / (a.h * ch), z, dx, dy)
+    const { sx, sy, sw, sh } = card
     const intro = (who) =>
       s.opening === '无' ? 1 : ease((t - (s.introOrder === who ? s.introDelay : 0)) / (s.introTime || 0.85))
     const opening = intro('相机优先')
@@ -301,31 +294,7 @@ export function makeRenderer() {
     l.scale(0.88 + 0.12 * opening, 0.88 + 0.12 * opening)
     l.translate(-w / 2, -h / 2)
     l.globalAlpha = opening
-    const border = (device ? (co.includes('平板') ? 24 : 15) : s.border || 0) * u
-    round(l, sx - border, sy - top - border, sw + border * 2, sh + top + border * 2, rad + border)
-    l.fillStyle = !device && s.border ? s.borderColor : device || co.includes('深色') ? '#17191b' : '#f6f6f6'
-    l.shadowColor = 'rgba(0,0,0,' + s.shadow / 100 + ')'
-    l.shadowBlur = 46 * u
-    l.shadowOffsetY = 18 * u
-    l.fill()
-    l.shadowColor = 'transparent'
-    round(l, sx, sy - top, sw, sh + top, rad)
-    l.clip()
-    if (bar) {
-      l.fillStyle = co.includes('深色') ? '#17191b' : '#f6f6f6'
-      l.fillRect(sx, sy - top, sw, top)
-      for (const [j, col] of ['#fd6459', '#f5bc42', '#36c84c'].entries()) {
-        l.fillStyle = col
-        l.beginPath()
-        l.arc(sx + (21 + j * 21) * z * u, sy - top / 2, 6 * z * u, 0, Math.PI * 2)
-        l.fill()
-      }
-      if (co.includes('浏览器')) {
-        round(l, sx + sw * 0.21, sy - top * 0.79, sw * 0.58, top * 0.58, 9 * u)
-        l.fillStyle = '#8882'
-        l.fill()
-      }
-    }
+    drawChrome(l, card, s, z)
     if (src && (src.readyState == null || src.readyState >= 2)) {
       const [iw, ih] = srcSize(src)
       l.drawImage(src, (iw * s.cropX) / 100, (ih * s.cropY) / 100, iw * cw, ih * ch, sx, sy, sw, sh)
@@ -362,6 +331,7 @@ export function makeRenderer() {
     }
     if (r && r[i + 3] >= 0 && s.cursorType !== '隐藏' && plan.visible?.[i / 8] !== 0)
       pointer(l, px(r[i + 3]), py(r[i + 4]), u * Math.min(1.5, z), s, r[i + 5], r[i + 6], r[i + 7])
+    foreground(l, card)
     l.restore()
     const spin = active.find((o) => o.type === '屏幕 3D'),
       strength = spin ? Math.min(ease((t - spin.start) / 0.55), ease((spin.end - t) / 0.55)) : 0
@@ -374,19 +344,6 @@ export function makeRenderer() {
       0,
       0,
     )
-    if (co.includes('手机') || co.includes('平板')) {
-      l.save()
-      l.fillStyle = '#080909'
-      if (co.includes('手机')) {
-        round(l, w / 2 - 46 * u, sy + 8 * u, 92 * u, 22 * u, 11 * u)
-        l.fill()
-      } else {
-        l.beginPath()
-        l.arc(w / 2, sy - 12 * u, 4 * u, 0, Math.PI * 2)
-        l.fill()
-      }
-      l.restore()
-    }
     const cam = media.get(a.camera)?.el
     function camera() {
       if (cam && (cam.readyState == null || cam.readyState >= 2) && s.cameraSize > 0) {

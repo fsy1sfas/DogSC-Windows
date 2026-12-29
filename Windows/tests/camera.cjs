@@ -12,10 +12,19 @@ const cmd = (...a) => exec('ffmpeg', ['-v', 'error', '-xerror', '-nostdin', ...a
 async function run() {
   app = await _electron.launch({
     cwd: root,
-    args: [root, '--user-data-dir=' + path.join(dir, 'profile'), '--use-fake-device-for-media-stream'],
+    args: [
+      root,
+      ...(process.argv.includes('--silent') ? ['--test-ui-hidden', '--mute-audio'] : []),
+      '--user-data-dir=' + path.join(dir, 'profile'),
+      '--use-fake-device-for-media-stream',
+    ],
   })
   w = await app.firstWindow()
-  w.setDefaultTimeout(7000)
+  if (process.argv.includes('--silent'))
+    assert(
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().every((w) => !w.isVisible())),
+    )
+  w.setDefaultTimeout(process.argv.includes('--silent') ? 18000 : 7000)
   w.on('console', (m) => {
     if (m.type() === 'error') console.error(m.text().slice(0, 300))
   })

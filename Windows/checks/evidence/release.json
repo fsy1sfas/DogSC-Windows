@@ -1,13 +1,13 @@
 {
-  "version": "0.4.3-beta.1",
-  "release": "https://github.com/fsy1sfas/DogSC-Windows/releases/tag/windows-0.4.3-beta.1",
-  "artifact": "DogSC-Windows-0.4.3-beta.1-x64.zip",
-  "sha256": "661a277b0a678ffd1c3319a5eeabc6ef8c08bbd38ba5e228bfc2bcb84831b89a",
-  "bytes": 210922575,
+  "version": "0.4.3-beta.2",
+  "release": "https://github.com/fsy1sfas/DogSC-Windows/releases/tag/windows-0.4.3-beta.2",
+  "artifact": "DogSC-Windows-0.4.3-beta.2-x64.zip",
+  "sha256": "3f0dc9df362cbe33748fe5923fc6ecde66131d558d061237872523b39b63f98b",
+  "bytes": 210948171,
   "upstream": "https://github.com/laogou717/dogsc",
   "upstream_tag": "v0.4.3",
   "upstream_commit": "f57b46968b81fbf4bed287fe6e5ee68eb65639bc",
   "example_video": "https://www.bilibili.com/video/BV13JUWztEiQ/",
   "example_version": "0.1.0-beta.1",
-  "previous": "https://github.com/fsy1sfas/DogSC-Windows/releases/tag/windows-0.1.0-beta.2"
+  "previous": "https://github.com/fsy1sfas/DogSC-Windows/releases/tag/windows-0.4.3-beta.1"
 }

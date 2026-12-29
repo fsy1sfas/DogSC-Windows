@@ -26,6 +26,8 @@ inline int availableDevices(){
 }
 #include <audioclient.h>
 #include "clocks.h"
+#include "pcm.h"
+#include <filesystem>
 #include <ksmedia.h>
 #include <audioclientactivationparams.h>
 #include <wrl.h>
@@ -75,9 +77,16 @@ class Stem {
     winrt::com_ptr<IAudioClient> client;
     winrt::com_ptr<IAudioCaptureClient> input;
     std::ofstream file;
-    uint32_t rate=0, channels=0, depth=0;
+    uint32_t rate=0;
+    CapturePcm format;
+    AudioClockFollower follower;
+    const char* path=nullptr;
     uint64_t written=0;
-    bool floating=false;
+    void openFile(bool mic){
+        path=mic?"mic.wav":"system.wav";
+        file.exceptions(std::ios::badbit|std::ios::failbit);
+        file.open(path,std::ios::binary);header();
+    }
     void header() {
         uint32_t size=uint32_t(written*4);
         uint32_t h[]={0x46464952,36+size,0x45564157,0x20746d66,16,0x00020001,rate,rate*4,0x00100004,0x61746164,size};
@@ -94,32 +103,50 @@ public:
     void application(HWND window){
         using namespace winrt;
         client=ProcessAudio::forWindow(window);
-        rate=48000;channels=2;depth=16;
+        rate=48000;format=CapturePcm::format(2,16,false);
         WAVEFORMATEX fmt={WAVE_FORMAT_PCM,2,48000,192000,4,16,0};
         check_hresult(client->Initialize(AUDCLNT_SHAREMODE_SHARED,AUDCLNT_STREAMFLAGS_LOOPBACK|AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,2000000,0,&fmt,nullptr));
         check_hresult(client->GetService(__uuidof(IAudioCaptureClient),input.put_void()));
-        file.exceptions(std::ios::badbit|std::ios::failbit);
-        file.open("system.wav",std::ios::binary);header();
+        openFile(false);
         check_hresult(client->Start());
     }
-    void open(bool mic,const wchar_t* selected) {
+    static winrt::com_ptr<IMMDevice> endpoint(bool mic,const wchar_t* selected) {
         using namespace winrt;
         auto en=create_instance<IMMDeviceEnumerator>(__uuidof(MMDeviceEnumerator));
         com_ptr<IMMDevice> dev;
         if(selected && *selected)check_hresult(en->GetDevice(selected,dev.put()));
         else check_hresult(en->GetDefaultAudioEndpoint(mic?eCapture:eRender,eConsole,dev.put()));
+        EDataFlow actual=eAll;
+        check_hresult(dev.as<IMMEndpoint>()->GetDataFlow(&actual));
+        DWORD state=0;
+        check_hresult(dev->GetState(&state));
+        if(actual!=(mic?eCapture:eRender)||!(state&DEVICE_STATE_ACTIVE))
+            throw hresult_error(AUDCLNT_E_DEVICE_INVALIDATED,L"Unavailable audio endpoint");
+        return dev;
+    }
+#ifdef DOGSC_AUDIO_FIXTURE
+    void openTest(bool mic,unsigned hz,CapturePcm fmt,winrt::com_ptr<IAudioCaptureClient> mock) {
+        rate=hz;format=fmt;input=std::move(mock);openFile(mic);
+    }
+#endif
+    void open(bool mic,const wchar_t* selected) {
+        using namespace winrt;
+        auto dev=endpoint(mic,selected);
         check_hresult(dev->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,client.put_void()));
         WAVEFORMATEX *fmt=nullptr;
         check_hresult(client->GetMixFormat(&fmt));
-        rate=fmt->nSamplesPerSec; channels=fmt->nChannels; depth=fmt->wBitsPerSample;
-        floating=fmt->wFormatTag==WAVE_FORMAT_IEEE_FLOAT || (fmt->wFormatTag==WAVE_FORMAT_EXTENSIBLE &&
-            reinterpret_cast<WAVEFORMATEXTENSIBLE*>(fmt)->SubFormat==KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
-        auto hr=client->Initialize(AUDCLNT_SHAREMODE_SHARED,mic?0:AUDCLNT_STREAMFLAGS_LOOPBACK,2000000,0,fmt,nullptr);
-        CoTaskMemFree(fmt); check_hresult(hr);
-        if (!((floating && depth==32) || (!floating && depth==16))) throw hresult_error(E_NOTIMPL,L"Unsupported audio format");
+        std::unique_ptr<WAVEFORMATEX,decltype(&CoTaskMemFree)> cleanup(fmt,&CoTaskMemFree);
+        rate=fmt->nSamplesPerSec;
+        const auto* ext=fmt->wFormatTag==WAVE_FORMAT_EXTENSIBLE && fmt->cbSize>=22
+            ? reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(fmt):nullptr;
+        const bool fp=fmt->wFormatTag==WAVE_FORMAT_IEEE_FLOAT || (ext&&ext->SubFormat==KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+        const bool pcm=fmt->wFormatTag==WAVE_FORMAT_PCM || (ext&&ext->SubFormat==KSDATAFORMAT_SUBTYPE_PCM);
+        if(!rate||(!fp&&!pcm)||fmt->nBlockAlign!=fmt->nChannels*(fmt->wBitsPerSample/8))
+            throw hresult_error(E_NOTIMPL,L"Unsupported audio format");
+        format=CapturePcm::format(fmt->nChannels,fmt->wBitsPerSample,fp,ext?ext->dwChannelMask:0);
+        check_hresult(client->Initialize(AUDCLNT_SHAREMODE_SHARED,mic?0:AUDCLNT_STREAMFLAGS_LOOPBACK,2000000,0,fmt,nullptr));
         check_hresult(client->GetService(__uuidof(IAudioCaptureClient),input.put_void()));
-        file.exceptions(std::ios::badbit|std::ios::failbit);
-        file.open(mic?"mic.wav":"system.wav",std::ios::binary); header();
+        openFile(mic);
         check_hresult(client->Start());
     }
     void pull(double time, bool paused, bool muted=false) {
@@ -131,18 +158,13 @@ public:
         while(available) {
             BYTE *data=nullptr; UINT32 n=0; DWORD flags=0;
             check_hresult(input->GetBuffer(&data,&n,&flags,nullptr,nullptr));
-            if(!paused) for(uint32_t i=0;i<n;i++) for(int c=0;c<2;c++) {
-                auto j=i*channels+(channels==1?0:c);
-                short value=0;
-                if(!muted && !(flags&AUDCLNT_BUFFERFLAGS_SILENT))
-                    value=floating?short(std::clamp(((float*)data)[j],-1.f,1.f)*32767):((short*)data)[j];
-                packets.push_back(value);
-            }
+            if(!paused)format.append(packets,data,n,muted||bool(flags&AUDCLNT_BUFFERFLAGS_SILENT));
             check_hresult(input->ReleaseBuffer(n));
             check_hresult(input->GetNextPacketSize(&available));
         }
+        if(paused)follower.drift=0;
         if(!packets.empty()) {
-            const auto dest=placeAudio(written,static_cast<uint32_t>(packets.size()/2),rate,time,paused);
+            const auto dest=follower.place(written,static_cast<uint32_t>(packets.size()/2),rate,time,paused);
             if(dest.silence)pad(written+dest.silence);
             if(dest.frames!=packets.size()/2)packets=stretchStereo(packets,dest.frames);
             file.write((char*)packets.data(),packets.size()*2);
@@ -151,11 +173,19 @@ public:
         if(written>1073000000ULL) throw hresult_error(E_BOUNDS,L"WAV limit");
     }
     void checkpoint(){
-        if(!client)return;
+        if(!file.is_open())return;
         header();file.seekp(0,std::ios::end);file.flush();
     }
     void finish(double t) {
-        if(!client)return;
-        client->Stop(); pad(uint64_t(t*rate)); header(); file.close();
+        if(!file.is_open())return;
+        if(client)client->Stop();
+        const uint64_t target=uint64_t(std::llround(t*rate));
+        if(target>1073000000ULL)throw winrt::hresult_error(E_BOUNDS,L"WAV limit");
+        const bool trim=written>target;
+        if(!trim)pad(target);
+        written=target;
+        header();file.close();
+        if(trim)std::filesystem::resize_file(path,44+written*4);
+
     }
 };

@@ -253,7 +253,30 @@ async function run() {
   s.pattern = '圆点'
   draw()
   assert(grid !== hash(), 'pattern')
-  console.log('VIS-14 Windows 界面外框差异已核，仍待 Mac 实测')
+  for (const [w, h] of [
+    [360, 780],
+    [780, 360],
+  ]) {
+    const sample = canvas(w, h),
+      frame = canvas(w, h)
+    const source = sample.getContext('2d')
+    source.fillStyle = '#fafafa'
+    source.fillRect(0, 0, w, h)
+    const q = m.project()
+    q.settings.padding = 10
+    q.settings.chrome = '手机设备'
+    q.assets = [{ name: 'frame', w, h, duration: 1, kind: 'video' }]
+    q.clips = [m.newClip(q.assets[0])]
+    const { frameLayout } = await import('./chrome.mjs')
+    const box = frameLayout(q.settings, w, h, w / h)
+    render(frame, q, 0.5, new Map([['frame', { el: sample }]]), null)
+    const px = (x, y) => frame.getContext('2d').getImageData(x, y, 1, 1).data[0]
+    assert(px(w / 2, h / 2) > 220, 'device source')
+    const pos = 0.07 * Math.min(box.sw, box.sh)
+    assert((w > h ? px(box.sx + pos, h / 2) : px(w / 2, box.sy + pos)) < 60, 'device sensor in foreground')
+    assert(px(box.sx - box.bezel / 2, h / 2) < 60, 'black bezel')
+  }
+  pass('VIS-14', '核对横竖屏手机传感器和边框像素，窗口、浏览器、手机、平板画面有差别')
   s.pattern = '无'
   s.chrome = '无'
   s.preset = 1

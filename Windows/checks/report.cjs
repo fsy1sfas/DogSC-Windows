@@ -7,7 +7,16 @@ const run = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : nu
 if (run) assert.equal(run.baseline, baseline)
 const rows = cases.map((row) => {
   const auto = run?.results[row.id]
-  if (!auto) return row
+  if (!auto) {
+    const simulations = run?.supporting?.lines?.filter((x) => x.startsWith('SIM ' + row.id + ' ')) || []
+    if (!simulations.length) return row
+    const label = row.status === '待测' ? '部分' : row.status
+    return {
+      ...row,
+      status: label,
+      note: [row.note, '有离屏或模拟记录，保留实机验收。'].filter(Boolean).join(' '),
+    }
+  }
   return { ...row, status: auto.pass ? '通过' : '失败', note: auto.detail }
 })
 const groups = [...new Set(rows.map((r) => r.group))]
@@ -140,3 +149,5 @@ const html =
 fs.mkdirSync(path.join(root, 'build'), { recursive: true })
 fs.writeFileSync(path.join(root, 'build', '验收清单.html'), html)
 console.log(desc + '\n' + stats)
+
+require('./followup.cjs')(rows,run)

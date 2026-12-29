@@ -33,6 +33,9 @@ export function project() {
       shadow: 35,
       preset: 1,
       chrome: '无',
+      frameScale: 1,
+      frameTitle: '',
+      browserAddress: '',
       opening: '无',
       color: '#263647',
       cursor: '平滑',
@@ -119,7 +122,7 @@ export function position(p, t) {
 export function split(p, t) {
   const { c, i, start, end } = position(p, t)
   if (t - start < 0.04 || end - t < 0.04) return
-  let next = { ...c, id: uid() }
+  let next = { ...structuredClone(c), id: uid() }
   if (c.freeze) {
     c.freeze = t - start
     next.freeze = end - t
@@ -260,7 +263,7 @@ export function freeze(p, t, hold = 1) {
   const { c, i, source, end } = position(p, t)
   const splitOff = split(p, t)
   const index = splitOff ? i + 1 : end - t < 0.04 ? i + 1 : i
-  const still = { ...c, id: uid(), start: source, length: 0, freeze: hold }
+  const still = { ...structuredClone(c), id: uid(), start: source, length: 0, freeze: hold }
   ripple(
     p,
     splitOff ? t : index === i + 1 ? end : layout(p)[i].start,

@@ -1,3 +1,4 @@
+import { audioDeviceConstraints } from './devices.mjs'
 import { duration, uid, time, clamp, layout } from './model.mjs'
 import { cropStudio } from './crop.mjs'
 import { prefs } from './settings.mjs'
@@ -39,7 +40,7 @@ export function quickControls(ctx, home, back) {
       .join('') +
     '</div></div>'
   root.innerHTML =
-    '<div class="row"><h2>录制设置</h2><button id="qClose">' +
+    '<div class="row"><h2>录制设置</h2><button id="qClose" title="关闭录制设置">' +
     icon('x') +
     '</button></div><button id="qFile">' +
     icon('folder') +
@@ -72,7 +73,7 @@ export function quickControls(ctx, home, back) {
     ) +
     toggle('qPointer', '显示鼠标与点击', s.pointer !== false) +
     toggle('qDirect', '录完直接进入剪辑台', !s.card) +
-    '<hr><div class="row"><button id="qTheme">' +
+    '<hr><div class="row"><button id="qTheme" title="切换外观">' +
     icon('sun') +
     '</button><button id="qHome">' +
     icon('chevron-left') +
@@ -165,6 +166,12 @@ export function installTools(ctx, play, panel, toggle) {
     $('preset').open = true
     $('preset').scrollIntoView()
   }
+  $('title').onkeydown = (e) => {
+    if (e.key === 'Enter' || e.key === 'F2') {
+      e.preventDefault()
+      $('title').ondblclick()
+    }
+  }
   $('title').ondblclick = () => {
     if ($('editor').hidden) return
     ctx.popup(
@@ -235,7 +242,11 @@ export function installTools(ctx, play, panel, toggle) {
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         video: false,
-        audio: { echoCancellation: true, noiseSuppression: true },
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          ...(await audioDeviceConstraints($('micDevice'))),
+        },
       })
       if (ctx.p !== p || ctx.busy || $('editor').hidden) {
         stream.getTracks().forEach((t) => t.stop())

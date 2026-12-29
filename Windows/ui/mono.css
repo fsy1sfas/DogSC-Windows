@@ -1011,8 +1011,7 @@ dialog:has(#cropFrame) {
   font: 13px Consolas;
 }
 @media (max-width: 1060px) {
-  .playbar #monitor,
-  .playbar #add {
+  .playbar #monitor {
     display: none;
   }
 }
@@ -1048,4 +1047,134 @@ dialog:has(#cropFrame) {
 }
 #assistantProgress {
   color: var(--accent);
+}
+
+/* Timeline measurements must not change when the last lane adds a scrollbar. */
+#timeline {
+  scrollbar-gutter: stable;
+}
+.sash:focus-visible {
+  background: var(--active);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+#lanes .clip:focus-visible {
+  outline-offset: -3px;
+  box-shadow: inset 0 0 0 2px var(--raised);
+}
+.reduce .clip.dragging {
+  transform: none !important;
+}
+
+/* Text and focus dimensions for translated controls. */
+html[lang='en'] #tabs {
+  flex-wrap: nowrap;
+  overflow-y: auto;
+}
+html[lang='en'] #tabs button {
+  padding-inline: 1px;
+  font-size: 10px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#inspector summary::after {
+  display: inline-flex;
+  width: 12px;
+  justify-content: center;
+  flex: none;
+  transform-origin: center;
+}
+#inspector details[open] summary::after {
+  transform: none;
+  content: '⌄';
+}
+#inspector summary {
+  padding-inline-end: 3px;
+}
+.settingsForm .path button:first-of-type {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.4;
+}
+.settingsForm .row:has(#cacheInfo) {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+#cacheInfo {
+  width: 100%;
+  flex: none;
+}
+html[lang='en'] #items .card .row button {
+  white-space: normal;
+  padding: 4px;
+  font-size: 11px;
+}
+html[lang='en'] #items .row > button {
+  white-space: normal;
+}
+html[lang='en'] .settingsForm label.row > span {
+  max-width: 66%;
+  white-space: normal;
+}
+html[lang='en'] #headerEdit {
+  gap: 2px;
+}
+:is(button, summary, [role='button'], input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.reduce button:active {
+  scale: 1 !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::after,
+  *::before {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+#inputSelect select[aria-invalid='true'] {
+  color: var(--red);
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+
+main {
+  container-type: inline-size;
+  container-name: monitor;
+}
+@container monitor (max-width:555px) {
+  .playbar button {
+    padding-inline: 5px;
+  }
+  .playbar #add,
+  .playbar #aspect {
+    display: inline-flex;
+    font-size: 0;
+    gap: 0;
+  }
+  .playbar #monitorLevel {
+    display: none;
+  }
+  .playbar #position {
+    font-size: 11px;
+    letter-spacing: -0.2px;
+    padding-right: 2px;
+  }
+}
+@container monitor (max-width:395px) {
+  .playbar #loop,
+  .playbar #monitor {
+    display: none;
+  }
+  .playbar button {
+    padding-inline: 4px;
+  }
+  .playbar #position {
+    font-size: 10px;
+  }
 }

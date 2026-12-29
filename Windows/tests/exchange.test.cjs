@@ -15,6 +15,15 @@ test('schema 28 Swift validation and round trip of cuts, subtitle, marker, point
   p.markers.push(2.2)
   p.notes.push({ id: model.uid(), start: 0.25, end: 2.75, name: '标题' })
   p.settings.optics = { focusOn: true, depth: 0.45, texture: '棱镜', vignetteOn: true, vignette: 0.22 }
+  Object.assign(p.settings, {
+    chrome: '深色浏览器',
+    frameScale: 1.3,
+    toolbarScale: 0.78,
+    frameTitle: '标题',
+    browserAddress: 'example.test',
+    outerRadius: 19,
+    contentRadius: 5,
+  })
   p.settings.clickVoice = 'Trackpad'
   p.settings.clickVolume = 0.75
   p.overlays.push({ id: model.uid(), type: '缩放', start: 0.4, end: 1.6, x: 0.25, y: 0.33, scale: 1.8 })
@@ -35,6 +44,16 @@ test('schema 28 Swift validation and round trip of cuts, subtitle, marker, point
   )
   assert.equal(result.settings.optics.texture, '棱镜')
   assert.equal(result.settings.optics.depth, 0.45)
+  for (const k of [
+    'chrome',
+    'frameScale',
+    'toolbarScale',
+    'frameTitle',
+    'browserAddress',
+    'outerRadius',
+    'contentRadius',
+  ])
+    assert.equal(result.settings[k], p.settings[k])
   assert.equal(result.settings.clickVoice, 'Trackpad')
   assert.equal(result.settings.clickVolume, 0.75)
   assert.equal(result.overlays[0].scale, 1.8)

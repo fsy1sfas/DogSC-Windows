@@ -9,6 +9,10 @@ const dir = process.env.PACKAGE_PATH,
   base = path.join(app, 'Windows')
 const digest = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')
 const source = path.join(__dirname, '..')
+assert.equal(require(path.join(app, 'package.json')).version, require('../package.json').version)
+for (const fixture of ['visual-fixture.exe', 'audio-test.exe', 'clock-test.exe']) {
+  assert(!fs.existsSync(path.join(base, 'bin', fixture)), fixture + ' should be test-only')
+}
 for (const filename of [
   'DogSC-Windows.exe',
   'DogSC-LICENSE.txt',

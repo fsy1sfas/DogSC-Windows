@@ -46,7 +46,7 @@ function response(provider, raw) {
   }
   return raw
 }
-async function propose(provider, request, model) {
+function prepareRequest(provider, request, model) {
   const spec = {
     agy: ['--input-format', 'stream-json', '--output-format', 'stream-json'],
     codex: [
@@ -69,14 +69,26 @@ async function propose(provider, request, model) {
     if (provider === 'codex') spec.codex.splice(-1, 0, '--model', model)
     else spec[provider].push('--model', model)
   }
-  const exe = executable(provider)
-  if (!exe) throw Error('没有找到 ' + provider + '.exe，请先安装并登录对应 CLI')
   const prompt = instruction + '\n' + JSON.stringify(request)
   if (prompt.length > 100000) throw Error('字幕过长，请缩短后再试')
+  return { args: spec[provider], input: payload(provider, prompt) }
+}
+function parseProposal(provider, raw) {
+  const text = response(provider, raw)
+  if (typeof text !== 'string' || text.length > 2000000) throw Error('无法识别回复，未修改工程')
+  const result = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))
+  if (typeof result.summary !== 'string' || !Array.isArray(result.actions) || result.actions.length > 2000)
+    throw Error('助手返回的提案无效')
+  return result
+}
+async function propose(provider, request, model) {
+  const { args, input } = prepareRequest(provider, request, model)
+  const exe = executable(provider)
+  if (!exe) throw Error('没有找到 ' + provider + '.exe，请先安装并登录对应 CLI')
   const cwd = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'dogsc-request-'))
   try {
     return await new Promise((resolve, reject) => {
-      const c = spawn(exe, spec[provider], { cwd, windowsHide: true, timeout: 180000, stdio: 'pipe' })
+      const c = spawn(exe, args, { cwd, windowsHide: true, timeout: 180000, stdio: 'pipe' })
       let text = ''
       c.stdout.setEncoding('utf8').on('data', (chunk) => {
         text += chunk
@@ -85,14 +97,11 @@ async function propose(provider, request, model) {
       c.stderr.resume()
       c.stdin.on('error', () => {})
       c.on('error', reject)
-      c.stdin.end(payload(provider, prompt))
+      c.stdin.end(input)
       c.on('close', (code) => {
         if (code !== 0) return reject(Error('助手没有返回结果，请检查本机 CLI 版本、登录和额度'))
         try {
-          text = response(provider, text)
-          const result = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))
-          if (typeof result.summary !== 'string' || !Array.isArray(result.actions)) throw Error()
-          resolve(result)
+          resolve(parseProposal(provider, text))
         } catch (e) {
           reject(Error('无法识别回复，未修改工程'))
         }
@@ -102,4 +111,4 @@ async function propose(provider, request, model) {
     await fs.promises.rmdir(cwd).catch(() => {})
   }
 }
-module.exports = { propose, executable, payload, response }
+module.exports = { propose, executable, payload, response, prepareRequest, parseProposal }
