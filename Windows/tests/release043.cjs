@@ -204,6 +204,8 @@ async function features() {
   key('f')
   const hotkeys =
     states.join(',') === 'blade,hand,select' && s.p.settings.snap === snap && +$('zoom').value === 1
+  const { waitForVisuals } = await import('./media.mjs')
+  await waitForVisuals(s.p, s.media, s.t)
   const { textures } = await import('./optics.mjs')
   const saved = s.p.settings.optics
   const views = new Set()

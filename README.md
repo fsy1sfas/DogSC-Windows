@@ -2,7 +2,7 @@
 
 录一遍操作，让镜头跟着鼠标点击放大细节。录完可以调节缩放、剪掉停顿、加字幕，最后导出 MP4。
 
-**[下载 0.4.3 Beta 2 · Windows x64 ZIP](https://github.com/fsy1sfas/DogSC-Windows/releases/download/windows-0.4.3-beta.2/DogSC-Windows-0.4.3-beta.2-x64.zip)**　·　[看早期版本实测](https://www.bilibili.com/video/BV13JUWztEiQ/)　·　[版本记录与校验文件](https://github.com/fsy1sfas/DogSC-Windows/releases)
+**[下载 0.4.3 Beta 3 · Windows x64 ZIP](https://github.com/fsy1sfas/DogSC-Windows/releases/download/windows-0.4.3-beta.3/DogSC-Windows-0.4.3-beta.3-x64.zip)**　·　[看早期版本实测](https://www.bilibili.com/video/BV13JUWztEiQ/)　·　[版本记录与校验文件](https://github.com/fsy1sfas/DogSC-Windows/releases)
 
 神烦老狗 [DogSC](https://github.com/laogou717/dogsc) 的非官方 Windows 移植版，由 [fsy1sfas](https://github.com/fsy1sfas) 使用 AI 辅助开发和维护。仍在测试中，与 macOS 原版有[功能差异](Windows/PORTING.md)。
 
@@ -10,9 +10,20 @@
 
 *先看右上角的「星夜」，再看左下角的声音开关。演示来自 Windows 0.1.0 Beta 1，自制[海风日历](Windows/tests/showcase.html)用脚本模拟点击，录制和运镜由软件完成。*
 
-## 本次更新
+## 0.4.3 Beta 3 · H.264 录制与预览
 
-[40 项补验记录](Windows/checks/FOLLOWUP.md) · [226 项完整清单](Windows/CHECKLIST.md)。本轮在上一版的 186 项基础上新增通过 24 项，合计 210 项。其余 16 项保留实际设备、可见窗口或服务授权条件。78 项自动化单元测试均通过，按功能清单和单测分别计数。
+感谢 [Auth3r 在 Issue #1 中的排查和临时补丁验证](https://github.com/fsy1sfas/DogSC-Windows/issues/1)。
+
+- 录制时请求每秒一个关键帧和可变码率，降低部分硬件编码器产生超长关键帧间隔、大量填充数据的风险。若录屏文件仍异常大，可到设置的「新录制」里开启「H.264 兼容模式（软件编码）」，先试录 30 FPS。
+- 拖动时间线时，等目标帧就绪再替换上一次合成画面。短暂显示「正在定位」时，画面仍属于前一位置。剪辑和遮挡检查请等定位完成。不会重写旧录屏，也不会把预览占位帧写入导出。
+- 录制时减少一次整帧内存复制，补齐短时拥堵下的输出时钟。持续过载时提前结束，提示降低帧率。
+- 本机使用 3840 × 2088、60 fps 合成画面录制 38.68 秒，最长关键帧间隔 1 秒，未检出 H.264 填充数据。另用人为构造的单关键帧文件测试预览，160 次跳转未见灰屏。反馈人的 RX 9070 仍待实机验证。
+- 82 项单元测试通过。上一版已通过的 210 项均重新通过，仍有 16 项受限于真实设备、窗口或外部服务。
+- [专项实测与适用范围](Windows/checks/ISSUE-1.md) · [上一版 0.4.3 Beta 2](https://github.com/fsy1sfas/DogSC-Windows/releases/tag/windows-0.4.3-beta.2)
+
+## 0.4.3 Beta 2 更新回顾
+
+[40 项补验记录](Windows/checks/FOLLOWUP.md) · [226 项完整清单](Windows/CHECKLIST.md)。Beta 2 在上一版的 186 项基础上新增通过 24 项，合计 210 项。其余 16 项保留实际设备、可见窗口或服务授权条件。Beta 2 的 78 项自动化单元测试均通过，按功能清单和单测分别计数。
 
 
 - 录制窗口消失时给出原因。暂停后忽略队列里早于恢复时间的画面。选择隐藏任务栏时直接按显示器物理像素裁切，录制条收起时保持排除捕获。
@@ -50,7 +61,7 @@
 
 **使用边界**　Windows 版采用独立的桌面界面、采集和渲染实现。无法保证与 macOS 原版逐帧一致。键盘提示默认关闭，以系统输入光标活动估计打字，支持六种 Ctrl 组合，不记录正文。不同应用会有漏报和误报。预览、导出缓存和原始工程可能包含未遮挡的画面。重要操作先试录，分享前核对成片。
 
-[本次版本说明](Windows/RELEASE-0.4.3.md)　·　[上一版 0.4.3 Beta 1](https://github.com/fsy1sfas/DogSC-Windows/releases/tag/windows-0.4.3-beta.1)　·　[0.1.0 Beta 2](https://github.com/fsy1sfas/DogSC-Windows/releases/tag/windows-0.1.0-beta.2)　·　[0.1.0 Beta 1](https://github.com/fsy1sfas/DogSC-Windows/releases/tag/windows-0.1.0-beta.1)
+[本次版本说明](Windows/RELEASE-0.4.3.md)　·　[0.4.3 Beta 1](https://github.com/fsy1sfas/DogSC-Windows/releases/tag/windows-0.4.3-beta.1)　·　[0.1.0 Beta 2](https://github.com/fsy1sfas/DogSC-Windows/releases/tag/windows-0.1.0-beta.2)　·　[0.1.0 Beta 1](https://github.com/fsy1sfas/DogSC-Windows/releases/tag/windows-0.1.0-beta.1)
 
 [使用与构建](Windows/README.md)　·　[逐项验收](Windows/CHECKLIST.md)　·　[已知限制](Windows/PORTING.md)　·　[反馈 Windows 问题](https://github.com/fsy1sfas/DogSC-Windows/issues)
 
@@ -60,4 +71,4 @@
 
 [上游 MIT 许可](LICENSE)　·　[字体许可](Resources/Fonts/README.md)　·　[macOS 原版文档](README.macOS.md)　·　[下载 Mac 版](https://github.com/laogou717/dogsc/releases)　·　[测试记录](Windows/checks/README.md)
 
-**English** · An unofficial Windows port of DogSC. Record a window, follow clicks with automatic zoom, edit the timeline and export MP4. [Download the unsigned x64 beta](https://github.com/fsy1sfas/DogSC-Windows/releases/download/windows-0.4.3-beta.2/DogSC-Windows-0.4.3-beta.2-x64.zip), extract the entire archive and run `DogSC-Windows.exe`.
+**English** · An unofficial Windows port of DogSC. Record a window, follow clicks with automatic zoom, edit the timeline and export MP4. [Download the unsigned x64 beta](https://github.com/fsy1sfas/DogSC-Windows/releases/download/windows-0.4.3-beta.3/DogSC-Windows-0.4.3-beta.3-x64.zip), extract the entire archive and run `DogSC-Windows.exe`.

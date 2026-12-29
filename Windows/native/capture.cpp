@@ -6,6 +6,10 @@
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <icodecapi.h>
+#include <codecapi.h>
+#pragma comment(lib, "strmiids.lib")
+#pragma comment(lib, "oleaut32.lib")
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Capture.h>
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
@@ -37,14 +41,63 @@ struct Movie {
     com_ptr<IMFSinkWriter> sink;
     com_ptr<IMFMediaSink> fragments;
     com_ptr<IMFByteStream> file;
+    com_ptr<ICodecAPI> encoder;
+    bool requestIDR=false;
+    UINT32 targetRate=0;
     DWORD stream=0;
+    bool set(const GUID& property,UINT32 n) const {
+        if(!encoder)return false;
+        VARIANT v{};v.vt=VT_UI4;v.ulVal=n;
+        return encoder->SetValue(&property,&v)==S_OK;
+    }
+    int read(const GUID& key) const {
+        VARIANT v{};int result=-1;
+        if(encoder&&SUCCEEDED(encoder->GetValue(&key,&v))&&v.vt==VT_UI4)result=int(v.ulVal);
+        VariantClear(&v);
+        return result;
+    }
+    void configureAVC(IMFMediaType* input){
+        // Request these when the MFT negotiates its input. Some drivers
+        // lock their rate-control mode as soon as streaming starts.
+        com_ptr<IMFAttributes> attrs;
+        check_hresult(MFCreateAttributes(attrs.put(),4));
+        check_hresult(attrs->SetUINT32(CODECAPI_AVEncCommonRateControlMode,eAVEncCommonRateControlMode_UnconstrainedVBR));
+        check_hresult(attrs->SetUINT32(CODECAPI_AVEncCommonMeanBitRate,targetRate));
+        check_hresult(attrs->SetUINT32(CODECAPI_AVEncMPVGOPSize,fps));
+        check_hresult(attrs->SetUINT32(CODECAPI_AVEncMPVDefaultBPictureCount,0));
+        if(FAILED(sink->SetInputMediaType(stream,input,attrs.get())))
+            check_hresult(sink->SetInputMediaType(stream,input,nullptr));
+        if(FAILED(sink->GetServiceForStream(stream,GUID_NULL,__uuidof(ICodecAPI),encoder.put_void()))){
+            if(auto ex=sink.try_as<IMFSinkWriterEx>()){
+                for(DWORD index=0;index<16&&!encoder;++index){
+                    GUID category{};com_ptr<IMFTransform> stage;
+                    if(FAILED(ex->GetTransformForStream(stream,index,&category,stage.put())))break;
+                    if(stage&&category==MFT_CATEGORY_VIDEO_ENCODER)encoder=stage.try_as<ICodecAPI>();
+                }
+            }
+        }
+        if(encoder){
+            if(!set(CODECAPI_AVEncCommonRateControlMode,eAVEncCommonRateControlMode_UnconstrainedVBR)
+               &&read(CODECAPI_AVEncCommonRateControlMode)!=eAVEncCommonRateControlMode_UnconstrainedVBR){
+                if(!set(CODECAPI_AVEncCommonRateControlMode,eAVEncCommonRateControlMode_PeakConstrainedVBR))
+                    set(CODECAPI_AVEncCommonRateControlMode,eAVEncCommonRateControlMode_Quality);
+                else set(CODECAPI_AVEncCommonMaxBitRate,std::min(135000000u,targetRate+targetRate/2));
+            }
+            set(CODECAPI_AVEncCommonMeanBitRate,targetRate);
+            set(CODECAPI_AVEncMPVDefaultBPictureCount,0);
+            set(CODECAPI_AVEncMPVGOPSize,fps);
+            requestIDR=encoder->IsSupported(&CODECAPI_AVEncVideoForceKeyFrame)==S_OK;
+        }
+        std::cout<<"avc "<<read(CODECAPI_AVEncMPVGOPSize)<<" "<<read(CODECAPI_AVEncCommonRateControlMode)
+                 <<" "<<read(CODECAPI_AVEncCommonMeanBitRate)<<" "<<requestIDR<<" "<<targetRate<<std::endl;
+    }
     int width, height, fps;
     uint64_t count=0;
-    void open(int w,int h,int f,bool hevc,int quality,bool compact) {
+    void open(int w,int h,int f,bool hevc,int quality,bool compact,bool software) {
         width=w; height=h; fps=f;
         com_ptr<IMFAttributes> opt;
         check_hresult(MFCreateAttributes(opt.put(),2));
-        check_hresult(opt->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,TRUE));
+        check_hresult(opt->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,software&&!hevc?FALSE:TRUE));
 
         auto media=[&](GUID subtype){
             com_ptr<IMFMediaType> m;
@@ -58,7 +111,8 @@ struct Movie {
             return m;
         };
         auto out=media(hevc?MFVideoFormat_HEVC:MFVideoFormat_H264);
-        check_hresult(out->SetUINT32(MF_MT_AVG_BITRATE,UINT32(std::clamp(w*double(h)*f*(hevc?.16:.25)*(quality==0?.65:quality==2?1.5:1.)*(compact?.65:1.),1800000.,110000000.))));
+        targetRate=UINT32(std::clamp(w*double(h)*f*(hevc?.16:.25)*(quality==0?.65:quality==2?1.5:1.)*(compact?.65:1.),1800000.,110000000.));
+        check_hresult(out->SetUINT32(MF_MT_AVG_BITRATE,targetRate));
         // fMP4 leaves completed fragments decodable after an interrupted session.
         if(hevc) {
             check_hresult(MFCreateSinkWriterFromURL(L"screen.mp4",nullptr,opt.get(),sink.put()));
@@ -75,20 +129,27 @@ struct Movie {
         }
         auto in=media(MFVideoFormat_NV12);
         check_hresult(in->SetUINT32(MF_MT_DEFAULT_STRIDE,w));
-        check_hresult(sink->SetInputMediaType(stream,in.get(),nullptr));
+        if(hevc)check_hresult(sink->SetInputMediaType(stream,in.get(),nullptr));
+        else configureAVC(in.get());
         check_hresult(sink->BeginWriting());
     }
-    void write(const std::vector<BYTE>& pixels) {
+    void write(const std::vector<BYTE>& pixels,IMFMediaBuffer* converted) {
         com_ptr<IMFMediaBuffer> buf;
+        if(converted)buf.copy_from(converted);
+        else {
         check_hresult(MFCreateMemoryBuffer((DWORD)pixels.size(),buf.put()));
         BYTE* dst; check_hresult(buf->Lock(&dst,nullptr,nullptr));
         memcpy(dst,pixels.data(),pixels.size());
         check_hresult(buf->Unlock()); check_hresult(buf->SetCurrentLength((DWORD)pixels.size()));
+        }
         com_ptr<IMFSample> s; check_hresult(MFCreateSample(s.put()));
         check_hresult(s->AddBuffer(buf.get()));
         auto pts=count*10000000/fps;
         check_hresult(s->SetSampleTime(pts));
         check_hresult(s->SetSampleDuration((count+1)*10000000/fps-pts));
+        // Do not label a raw sample as an IDR. Only the encoder can create
+        // one. Request a refresh in addition to the negotiated GOP.
+        if(requestIDR&&count&&count%fps==0&&!set(CODECAPI_AVEncVideoForceKeyFrame,1))requestIDR=false;
         check_hresult(sink->WriteSample(stream,s.get())); ++count;
     }
 };
@@ -147,7 +208,7 @@ struct Converter {
         commands->VideoProcessorSetStreamAutoProcessingMode(processor.get(),0,FALSE);
         commands->VideoProcessorSetStreamFrameFormat(processor.get(),0,D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
     }
-    void convert(Direct3D11CaptureFrame const& frame,int x,int y,int w,int h,std::vector<BYTE>& pixels) {
+    void convert(Direct3D11CaptureFrame const& frame,int x,int y,int w,int h,std::vector<BYTE>& pixels,com_ptr<IMFMediaBuffer>& converted) {
         auto surf=frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
         com_ptr<ID3D11Texture2D> captured;
         check_hresult(surf->GetInterface(__uuidof(ID3D11Texture2D),captured.put_void()));
@@ -156,10 +217,23 @@ struct Converter {
         D3D11_VIDEO_PROCESSOR_STREAM s={}; s.Enable=TRUE; s.pInputSurface=in.get();
         check_hresult(commands->VideoProcessorBlt(processor.get(),out.get(),0,1,&s));
         context->CopyResource(staging.get(),yuv.get());
+        // Read NV12 directly into Media Foundation storage. Only ProRes
+        // also needs an independently addressable CPU frame for FFmpeg.
+        com_ptr<IMFMediaBuffer> next;
+        BYTE* bytes=pixels.empty()?nullptr:pixels.data();
+        const DWORD length=DWORD(w*h*3/2);
+        if(!bytes){
+            check_hresult(MFCreateMemoryBuffer(length,next.put()));
+            check_hresult(next->Lock(&bytes,nullptr,nullptr));
+        }
         D3D11_MAPPED_SUBRESOURCE mapped={};
-        check_hresult(context->Map(staging.get(),0,D3D11_MAP_READ,0,&mapped));
-        for(int i=0;i<h*3/2;i++) memcpy(pixels.data()+i*w,(BYTE*)mapped.pData+i*mapped.RowPitch,w);
+        const auto hr=context->Map(staging.get(),0,D3D11_MAP_READ,0,&mapped);
+        if(FAILED(hr)){if(next)next->Unlock();check_hresult(hr);}
+        if(mapped.RowPitch==UINT(w))memcpy(bytes,mapped.pData,length);
+        else for(int i=0;i<h*3/2;i++)memcpy(bytes+i*w,(BYTE*)mapped.pData+i*mapped.RowPitch,w);
         context->Unmap(staging.get(),0);
+        if(next){check_hresult(next->Unlock());check_hresult(next->SetCurrentLength(length));}
+        converted=std::move(next);
     }
 };
 
@@ -225,6 +299,11 @@ static int run(int argc,wchar_t** argv) {
     }
 #endif
     phase="bounds";
+#ifdef DOGSC_VISUAL_FIXTURE
+    const bool software=argc>13&&!wcscmp(argv[13],L"software");
+#else
+    const bool software=argc>21&&arg(21)==1;
+#endif
     const bool fixedRegion=w>0||h>0;
     auto size=item.Size();
     w=(w?w:size.Width)&~1; h=(h?h:size.Height)&~1;
@@ -250,6 +329,7 @@ static int run(int argc,wchar_t** argv) {
     phase="microphone";
     if(arg(10))mic.open(true,argc>13?argv[13]:nullptr);
     std::vector<BYTE> pixels;
+    com_ptr<IMFMediaBuffer> converted;
     std::ofstream events("events.csv"); events<<std::setprecision(9);
     phase="start";
     session.StartCapture();
@@ -347,12 +427,12 @@ static int run(int argc,wchar_t** argv) {
                 phase="video-processor";
                 gpu.open(w,h,fps,w,h);
                 phase=arg(11)>0?"HEVC":"H264";
-                movie.open(w,h,fps,arg(11)>0,argc>15?arg(15):1,argc>16&&arg(16)>0);
+                movie.open(w,h,fps,arg(11)>0,argc>15?arg(15):1,argc>16&&arg(16)>0,software);
                 if(argc>17)master.start(argv[17],w,h,fps);
-                pixels.resize(w*h*3/2);
+                if(argc>17&&*argv[17])pixels.resize(w*h*3/2);
             }
             phase="convert";
-            gpu.convert(frame,x,y,w,h,pixels);
+            gpu.convert(frame,x,y,w,h,pixels,converted);
             if(!ready) {
                 ready=true; last=Clock::now();
                 std::cout<<"ready "<<w<<" "<<h<<"\n"<<std::flush;
@@ -412,13 +492,24 @@ static int run(int argc,wchar_t** argv) {
             events.flush();mic.checkpoint();system.checkpoint();
             nextFlush=t+1;
         }
-        if(t*fps-movie.count>fps*5)throw hresult_error(E_FAIL,L"Encoder overloaded");
-        if(t*fps>=movie.count){master.frame(pixels);movie.write(pixels);} else Sleep(2);
+        // Drain overdue slots using the last converted frame. Otherwise
+        // an expensive conversion shortens the movie and shifts every cue.
+        const auto due=uint64_t(t*fps)+1;
+        if(due>movie.count+fps*5){std::cout<<"overloaded"<<std::endl;break;}
+        if(movie.count>=due){Sleep(2);continue;}
+        for(int burst=0;movie.count<due&&burst<4;++burst){
+            master.frame(pixels);
+            movie.write(pixels,converted.get());
+        }
     }
     if(sourceLost.load())std::cout<<"sourceLost"<<std::endl;
     session.Close(); pool.Close();
     timeEndPeriod(1);
     if(!movie.count){phase=sourceLost?"source":"frames";throw hresult_error(E_ABORT,L"No frames");}
+    const auto finalCount=uint64_t(t*fps)+1;
+    if(movie.count<finalCount && finalCount<=movie.count+fps*5){
+        while(movie.count<finalCount){master.frame(pixels);movie.write(pixels,converted.get());}
+    }
     const double videoEnd=double(movie.count)/fps;
     system.finish(videoEnd);mic.finish(videoEnd);events.close();
     phase="finalize";

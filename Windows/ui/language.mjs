@@ -103,6 +103,11 @@ const en = {
   'Mac 工程': 'Mac import',
   加入音轨: 'Add audio',
   动态渐变: 'Animated gradient',
+  'H.264 兼容模式（软件编码）': 'H.264 compatibility (software)',
+  '若录屏文件异常大或拖动预览困难，可启用兼容模式后试录。此模式会增加 CPU 负载，建议先用 30 FPS。':
+    'For unusually large files or slow scrubbing, try software encoding. It uses more CPU. Start with 30 FPS.',
+  '编码器持续过载，已提前停止并保留可用画面。请降低帧率或缩小录制区域。':
+    'Encoder overload. Saved the available footage. Try a lower frame rate or a smaller region.',
   'HEVC 单窗口节省空间': 'Compact HEVC for windows',
   '原作　神烦老狗': 'Original · 神烦老狗',
   双击修改文字: 'Edit text',

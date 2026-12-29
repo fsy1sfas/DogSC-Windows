@@ -48,7 +48,7 @@ if (hiddenUI) {
 if (testing) {
   const dir = selfCheck
     ? fs.mkdtempSync(path.join(app.getPath('temp'), 'DogSC-Check-'))
-    : path.join(__dirname, 'qa', process.argv.includes('--long') ? 'long-run' : 'renderer')
+    : path.join(__dirname, 'qa', process.argv.includes('--long') ? 'long-run' : 'renderer-b3')
   fs.mkdirSync(dir, { recursive: true })
   app.setPath('userData', dir)
 }
@@ -523,7 +523,7 @@ async function startCapture(o, qaTarget) {
     args.push(backdrop.getNativeWindowHandle().readUInt32LE())
   }
   if (args.length === 17) args.push(0)
-  args.push(o.keyHints === true ? 1 : 0, display && o.hideBar ? 1 : 0)
+  args.push(o.keyHints === true ? 1 : 0, display && o.hideBar ? 1 : 0, o.softwareAVC === true ? 1 : 0)
   if (!testing) {
     setMode('record')
     if (display && (!main.isContentProtected() || (contents(note) && !note.isContentProtected()))) {
@@ -565,6 +565,18 @@ async function startCapture(o, qaTarget) {
       result.h = +b
       send('ready', [+a, +b])
     }
+    if (key === 'avc') {
+      const fields = line.split(' ').slice(1).map(Number)
+      result.avc = {
+        gop: fields[0],
+        rateMode: fields[1],
+        mean: fields[2],
+        force: !!fields[3],
+        target: fields[4] || 110000000,
+        software: !!o.softwareAVC,
+      }
+    }
+    if (key === 'overloaded') result.overloaded = true
     if (key === 'sync' && ready) (result.sync ??= []).push({ time: +a, paused: !!+b })
     if (key === 'resize' && ready) result.resized = true
     if (key === 'sourceLost') result.sourceLost = true
@@ -600,6 +612,11 @@ async function startCapture(o, qaTarget) {
         .split(/\r?\n/)
         .filter(Boolean)
         .map((l) => l.split(',').map(Number))
+      if (result.avc) {
+        result.health = await require('./recording-health.cjs')
+          .checkAVC(path.join(dest, 'screen.mp4'), result.frames / result.fps, result.avc.target)
+          .catch(() => null)
+      }
       send('finished', result)
     } catch (e) {
       send('captureError', e.message)

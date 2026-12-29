@@ -22,6 +22,7 @@ const defaults = {
   language: 'zh',
   quality: '1',
   saveSpace: false,
+  softwareAVC: false,
   cacheEnabled: true,
   cacheGB: '0',
 }
@@ -113,6 +114,8 @@ export function setup(ctx) {
           ['2', '高画质'],
         ]) +
         check('HEVC 单窗口节省空间', 'saveSpace') +
+        check('H.264 兼容模式（软件编码）', 'softwareAVC') +
+        '<p class="muted">若录屏文件异常大或拖动预览困难，可启用兼容模式后试录。此模式会增加 CPU 负载，建议先用 30 FPS。</p>' +
         check('开录前倒计时', 'countdown') +
         check('记录键盘提示（不保存输入文字）', 'keyHints') +
         check('显示鼠标与点击', 'pointer') +
@@ -179,7 +182,7 @@ export function setup(ctx) {
     })
     $('checkVersion').onclick = () => {
       $('toolInfo').textContent =
-        'DogSC Windows · 非官方移植 0.4.3-beta.2。神烦老狗原作 v0.4.3 (28)。下载更新包后需要解压。'
+        'DogSC Windows · 非官方移植 0.4.3-beta.3。神烦老狗原作 v0.4.3 (28)。下载更新包后需要解压。'
     }
     for (const k of ['projects', 'library', 'exports'])
       for (const op of ['dir', 'reset'])

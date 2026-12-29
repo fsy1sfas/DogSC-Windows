@@ -2,9 +2,9 @@
   "baseline": "f57b46968b81fbf4bed287fe6e5ee68eb65639bc",
   "supporting": {
     "artifacts": {
-      "visual-fixture.exe": "f63150caabc6bbbcdc9364c778c8cd13e46f5ad382f2f6f9dd901e989269fca2",
-      "audio-test.exe": "0340631e238de1815d0272358926f849c9c9388738df0c3e76f50634901c5a42",
-      "clock-test.exe": "15aa6f99e6b919fc24cd0bda9a4ebb35dc63d0d62aae2c122ef12ca7096dba90"
+      "visual-fixture.exe": "089320dd75bfe1746ee17525366b2b6e1269ee918a28c3f6cdc20b5a202ea825",
+      "audio-test.exe": "0f223e3782085bae9c24eccbbd106e07d71e0e5a907b96e6dbfe819bda993745",
+      "clock-test.exe": "7b36dc73d2d0e99145709f29cf761cddf17a27be7b54e6bfc06077ab12f4a1bf"
     },
     "lines": [
       "SIM REC-06 signed monitor origins, 125 and 150 percent, six crop/click mappings under .005 px",
@@ -20,7 +20,7 @@
       "sync 900 s: system -0.791667 ms, mic 0.791667 ms",
       "sync 1799.5 s: system -0.791667 ms, mic 0.791667 ms",
       "SIM AV-03 30 min x 48 kHz stereo with +/-150 ppm; worst intertrack 1.58333 ms",
-      "SIM REC-02 WGC parent view blue at source, occluded child only shows green with 29 moving target positions. No real HWND.",
+      "SIM REC-02 WGC parent view blue at source, occluded child only shows green with 30 moving target positions. No real HWND.",
       "SIM REC-19 two injected clicks, held buttons and toolbar stop excluded",
       "SIM REC-08 two WGC size changes with pause of visual updates, no blank frames, last frame yellow",
       "SIM REC-04 hidden toolbar and memo protected; compact transitions retain capture exclusion",
@@ -35,9 +35,9 @@
   "verification": "后台静默回归，WGC 私有合成画面、隐藏交互、音频包模拟、原版 Swift 与解压包；SIM 记录不折算为真机通过",
   "platform": "Windows_NT 10.0.19045 x64",
   "node": "v24.17.0",
-  "at": "2026-12-29T03:13:57.540Z",
-  "unitCount": 78,
-  "unitPassed": 78,
+  "at": "2026-12-29T15:32:03.293Z",
+  "unitCount": 82,
+  "unitPassed": 82,
   "bad": 0,
   "results": {
     "EDIT-01": {
@@ -278,7 +278,7 @@
     },
     "REC-03": {
       "pass": true,
-      "detail": "WinRT 合成面走 WGC，暂停 780 ms，录制时长偏差 12 ms，逐帧无暂停蓝色图案"
+      "detail": "WinRT 合成面走 WGC，暂停 780 ms，录制时长偏差 5 ms，逐帧无暂停蓝色图案"
     },
     "REC-10": {
       "pass": true,
@@ -290,7 +290,7 @@
     },
     "REC-14": {
       "pass": true,
-      "detail": "30 / 60 fps 两次完整解码，帧数与时间轴一致，检测到 31 / 46 个移动位置"
+      "detail": "30 / 60 fps 两次完整解码，帧数与时间轴一致，检测到 29 / 48 个移动位置"
     },
     "REC-05": {
       "pass": true,
@@ -302,7 +302,7 @@
     },
     "REC-13": {
       "pass": true,
-      "detail": "相同 960×540 30 fps 动态合成源，HEVC 正常 / 紧凑 3158801 / 2405126 bps"
+      "detail": "相同 960×540 30 fps 动态合成源，HEVC 正常 / 紧凑 3000283 / 2411972 bps"
     },
     "REC-12": {
       "pass": true,
@@ -322,7 +322,7 @@
     },
     "REC-21": {
       "pass": true,
-      "detail": "重开工程，M 标记位于 0.763 s，当时播放头 0.728 s，暂停 720 ms 被排除"
+      "detail": "重开工程，M 标记位于 0.804 s，当时播放头 0.771 s，暂停 720 ms 被排除"
     },
     "KEY-56": {
       "pass": true,
@@ -350,7 +350,7 @@
     },
     "REC-24": {
       "pass": true,
-      "detail": "现有工程分割、保存的同时，独立 WGC 进程持续录制 48 帧，两个工程目录隔离，录制完整解码"
+      "detail": "现有工程分割、保存的同时，独立 WGC 进程持续录制 49 帧，两个工程目录隔离，录制完整解码"
     },
     "VIS-13": {
       "pass": true,
@@ -571,10 +571,6 @@
     "UI-06": {
       "pass": true,
       "detail": "读取 CLI 安装状态、默认模型、权限说明和软件版本，查询未启动外部模型"
-    },
-    "OUT-08": {
-      "pass": true,
-      "detail": "30 分钟 320×180 测试片，54000 帧，完整解码，尾段可读。音视频轨长度差 0 ms，进程组工作集采样峰值 1257 MiB，导出耗时 408 s"
     },
     "AV-10": {
       "pass": true,
@@ -822,7 +818,7 @@
     },
     "VFX-02": {
       "pass": true,
-      "detail": "合成麦克风输入跟随播放头录入 0.83 秒，导出声音已解码"
+      "detail": "合成麦克风输入跟随播放头录入 0.84 秒，导出声音已解码"
     },
     "MCP-02": {
       "pass": true,
@@ -879,6 +875,10 @@
     "OUT-11": {
       "pass": true,
       "detail": "全新目录解压后静默启动，录制条、编辑、原生运镜与导出完成；仅使用合成画面"
+    },
+    "OUT-08": {
+      "pass": true,
+      "detail": "30 分钟 320×180 测试片，54000 帧，完整解码，尾段可读。音视频轨长度差 0 ms，进程组工作集采样峰值 1027 MiB，导出耗时 732 s"
     }
   }
 }

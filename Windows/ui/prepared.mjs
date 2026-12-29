@@ -1,3 +1,4 @@
+import { cancelSeek, seekMedia, waitingForFrame } from './seeking.mjs'
 import {
   BufferSource,
   BufferTarget,
@@ -100,6 +101,7 @@ export function previewStore(ctx, run) {
   function dispose(key) {
     const v = videos.get(key)
     if (v) {
+      cancelSeek(v)
       v.pause()
       URL.revokeObjectURL(v.src)
       v.removeAttribute('src')
@@ -160,10 +162,10 @@ export function previewStore(ctx, run) {
     const el = videos.get(current)
     if (!el || el.readyState < 2) return
     const target = t - row.start
-    if (Math.abs(target - el.currentTime) > (playing ? 0.09 : 0.026)) el.currentTime = target
+    if (playing) seekMedia(el, target, true)
     if (playing && el.paused) el.play().catch(() => {})
     else if (!playing && !el.paused) el.pause()
-    if (!el.seeking && playing) return el
+    if (!waitingForFrame(el) && playing && Math.abs(target - el.currentTime) < 0.12) return el
   }
   async function prepare(ranges) {
     const id = ++generation

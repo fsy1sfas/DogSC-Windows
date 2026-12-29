@@ -183,6 +183,13 @@ async function testFocus() {
   return changed && s.$('library').clientWidth === width
 }
 async function wallpaper() {
+  const { waitForVisuals } = await import('./media.mjs')
+  const settle = async (t) => {
+    s.seek(t)
+    await waitForVisuals(p, s.media, t)
+    s.draw()
+    if ($('view').dataset.waiting === 'true') throw Error('preview never settled')
+  }
   const { state: s } = qa,
     p = s.p,
     $ = s.$
@@ -197,6 +204,7 @@ async function wallpaper() {
   s.select(null)
   Object.assign(p.settings, { padding: 20, shadow: 0, resolution: '960', fps: 30, auto: false })
   await select('系统壁纸')
+  await settle(s.t)
   const wall = p.settings.background
   const color = () => Array.from($('view').getContext('2d').getImageData(4, 4, 1, 1).data)
   if (!wall || color()[1] < 75) throw Error('failed to load wallpaper ' + color())
@@ -207,9 +215,9 @@ async function wallpaper() {
     s.draw()
     return $('view').toDataURL()
   }
-  s.seek(0.03)
+  await settle(0.03)
   const frame1 = frame()
-  s.seek(1.3)
+  await settle(1.3)
   if (frame1 === frame()) throw Error('background did not animate')
   p.settings.pattern = '网格'
   const grid = frame()
@@ -218,9 +226,7 @@ async function wallpaper() {
   await select('视频')
   const animated = p.settings.background
   if (animated === wall || !animated) throw Error('missing video')
-  s.seek(0.57)
-  await sleep(240)
-  s.draw()
+  await settle(0.57)
   if (color()[2] < 155) throw Error('no blue ' + color())
   const dst = await qa.exportFilm(
     p,
@@ -229,9 +235,7 @@ async function wallpaper() {
     () => false,
   )
   p.settings.background = wall
-  s.seek(0.2)
-  await sleep(95)
-  s.draw()
+  await settle(0.2)
   if (color()[1] < 75 || s.media.has('@wallpaper')) throw Error('stale background')
   return { dst }
 }

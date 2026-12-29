@@ -592,6 +592,7 @@ async function begin() {
         mic: $('mic').checked,
         system: $('system').checked,
         hevc: $('format').value === 'HEVC',
+        softwareAVC: prefs().softwareAVC,
         prores: $('format').value === 'ProRes 422',
         systemDevice: $('systemDevice').value,
         micDevice: $('micDevice').value,
@@ -720,6 +721,7 @@ async function complete(result) {
   if (!primary) throw Error('没有录到画面')
   const a = await addFile(primary, 'video', {
     events: result.events.filter((e) => e[3] < 5),
+    ...(screen && result.avc ? { encoder: result.avc, health: result.health || null } : {}),
     ...(screen && result.frames && result.fps ? { duration: result.frames / result.fps } : {}),
     label: screen ? '屏幕录制' : '摄像头录制',
   })
@@ -793,19 +795,31 @@ async function complete(result) {
   await save(false)
   if (prefs().card && location.search !== '?qa' && !result.recovered) await completionCard(a)
   else await enter()
-  if (result.sourceLost) toast('录制窗口已关闭。已保存关闭前的画面。', 6800)
+  if (result.overloaded) toast('编码器持续过载，已提前停止并保留可用画面。请降低帧率或缩小录制区域。', 10500)
+  else if (result.health) toast(captureAdvice(a), 11000)
+  else if (result.sourceLost) toast('录制窗口已关闭。已保存关闭前的画面。', 6800)
   else if (result.masterFailed)
     toast('ProRes 编码失败，已保留 H.264 编辑副本，请检查工程中的 prores.log', 8000)
   else if (result.prores) toast('工程中已保存 screen-master.mov 母版，编辑器使用 H.264 副本', 6200)
   if (result.audioLost) toast('音频设备中断，已停止并保留此前录制内容。未切换到其他设备。', 9000)
   if (result.resized) toast('窗口尺寸发生变化，已保存变化前的片段', 6500)
 }
+function captureAdvice(asset) {
+  const h = asset.health
+  return (
+    (h.sparse ? '录屏分片稀疏，拖动可能较慢。' : '') +
+    (h.excessive ? '实测码率偏高（' + h.mbps + ' Mbps）。' : '') +
+    (asset.encoder?.software ? '建议降低录制帧率或分辨率。' : '建议在设置中启用 H.264 兼容模式后试录。')
+  )
+}
 async function completionCard(asset) {
   const thumb = media.get(asset.name)?.thumb
   popup(
     '<div class="row"><h2>录制完成</h2><button id="discardRec" title="删除录屏">' +
       icon('trash-2') +
-      '</button></div><img alt="" style="display:block;width:390px;max-width:100%;border-radius:10px" src="' +
+      '</button></div>' +
+      (asset.health ? '<p class="muted">' + esc(captureAdvice(asset)) + '</p>' : '') +
+      '<img alt="" style="display:block;width:390px;max-width:100%;border-radius:10px" src="' +
       esc(thumb || '') +
       '"><div class="row"><span>' +
       asset.w +
@@ -875,6 +889,13 @@ function clearProject() {
   multi.clear()
   stop()
   disposeMedia(media)
+  // A retained preview must never escape its owning project.
+  const view = $('view')
+  view.getContext('2d', { alpha: false }).clearRect(0, 0, view.width, view.height)
+  delete view.dataset.waiting
+  clearTimeout(holdTimer)
+  holdTimer = null
+  $('stage').classList.remove('waiting')
   p = newDefaults(project())
   selected = null
   t = 0
@@ -1028,9 +1049,16 @@ function refresh() {
   $('aspect').innerHTML = icon('rectangle-horizontal') + esc(p.settings.aspect)
   $('title').textContent = p.title + (saved === JSON.stringify(p) ? '' : '  ·')
   const [w, h] = dimensions(p, prefs().preview)
-  if ($('view').width !== w || $('view').height !== h) {
-    $('view').width = w
-    $('view').height = h
+  const view = $('view')
+  if (view.width !== w || view.height !== h) {
+    const carry = document.createElement('canvas')
+    carry.width = view.width
+    carry.height = view.height
+    if (view.width && view.height) carry.getContext('2d').drawImage(view, 0, 0)
+    view.width = w
+    view.height = h
+    if (carry.width && carry.height) view.getContext('2d', { alpha: false }).drawImage(carry, 0, 0, w, h)
+    carry.width = 0
   }
   library(state)
   inspector(state)
@@ -1047,6 +1075,7 @@ async function updatePlan() {
   timeline(state)
   paint()
 }
+let holdTimer
 function paint() {
   if (!p.clips.length || $('editor').hidden) return
   const d = duration(p)
@@ -1054,9 +1083,22 @@ function paint() {
   let map = null
   if (prepared) {
     const v = $('view')
+    delete v.dataset.waiting
     v.getContext('2d').drawImage(prepared, 0, 0, v.width, v.height)
   } else map = draw($('view'), p, t, media, plan)
   guides.show(map, playing ? null : p.overlays.find((o) => o.id === selected && t >= o.start && t < o.end))
+  const monitor = $('view')
+  if (monitor.dataset.waiting === 'true') {
+    if (!holdTimer && !$('stage').classList.contains('waiting'))
+      holdTimer = setTimeout(() => {
+        holdTimer = null
+        if (monitor.dataset.waiting === 'true') $('stage').classList.add('waiting')
+      }, 280)
+  } else {
+    clearTimeout(holdTimer)
+    holdTimer = null
+    $('stage').classList.remove('waiting')
+  }
   $('position').textContent = time(t) + ' / ' + time(d)
   $('scrub').value = t
   $('scrub').style.setProperty('--progress', (100 * t) / d + '%')
@@ -1397,21 +1439,35 @@ $('view').onlostpointercapture = () => {
   }
 }
 let hoverToken = 0,
-  hoverTimer
+  hoverTimer,
+  pendingHover = null,
+  readingHover = false
 function peek(at, x) {
   const token = ++hoverToken,
     pop = $('peek')
   clearTimeout(hoverTimer)
+  pendingHover = null
   if (at == null || playing || busy || $('editor').hidden) {
     pop.hidden = true
     return
   }
-  hoverTimer = setTimeout(async () => {
+  hoverTimer = setTimeout(() => {
+    pendingHover = { at, x, token, pop, project: p }
+    drainHover()
+  }, 115)
+}
+async function drainHover() {
+  if (readingHover) return
+  readingHover = true
+  while (pendingHover) {
+    const { at, x, token, pop, project } = pendingHover
+    pendingHover = null
+    if (project !== p || token !== hoverToken || playing || busy || $('editor').hidden) continue
     try {
       const pos = position(p, at),
         rec = media.get(pos.c.asset)
       const frame = await rec.sink.getCanvas(pos.source)
-      if (!frame || token !== hoverToken || playing || busy || $('editor').hidden) return
+      if (!frame || token !== hoverToken || project !== p || playing || busy || $('editor').hidden) continue
       const c = pop.querySelector('canvas'),
         g = c.getContext('2d')
       g.clearRect(0, 0, 192, 108)
@@ -1422,9 +1478,10 @@ function peek(at, x) {
       pop.style.top = Math.max(0, $('timeline').getBoundingClientRect().y - 146) + 'px'
       pop.hidden = false
     } catch {
-      pop.hidden = true
+      if (token === hoverToken) pop.hidden = true
     }
-  }, 115)
+  }
+  readingHover = false
 }
 const work = document.querySelector('.work')
 function widthFor(side, n) {

@@ -1,3 +1,4 @@
+import { waitingForFrame } from './seeking.mjs'
 import { frameLayout, body as drawChrome, foreground } from './chrome.mjs'
 import { projection } from './geometry.mjs'
 import { clamp, position, duration } from './model.mjs'
@@ -227,6 +228,24 @@ export function makeRenderer() {
         ? wallpaper
         : media.get(s.background)
     )?.el
+    // Retain the *composited* monitor frame, masks included. Reusing raw
+    // pixels at a different timestamp can move a privacy mask off its target.
+    // Never apply this hold to export, thumbnails, or explicit decoded frames.
+    if (out.id === 'view' && !override) {
+      const pending =
+        !src ||
+        waitingForFrame(src) ||
+        waitingForFrame(bg) ||
+        (s.cameraSize > 0 && waitingForFrame(media.get(a.camera)?.el)) ||
+        active.some(
+          (o) => o.type === '画中画' && waitingForFrame((media.get(o.id) || media.get(o.asset))?.el),
+        )
+      if (pending) {
+        out.dataset.waiting = 'true'
+        return null
+      }
+      delete out.dataset.waiting
+    }
     g.save()
     g.fillStyle = s.color
     g.fillRect(0, 0, w, h)

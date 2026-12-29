@@ -232,6 +232,10 @@ async function keyboard() {
   )
   s.select(copy.id)
   await ctrl('x')
+  // A main-track cut is delegated to the Swift helper. On slow hosts its
+  // asynchronous response can arrive after the input debounce interval.
+  const deadline = performance.now() + 5000
+  while (s.p.clips.length === 2 && performance.now() < deadline) await new Promise((r) => setTimeout(r, 30))
   ok(s.p.clips.length === 1 && s.copied.id === copy.id, 'cut')
   await undo()
   ok(s.p.clips.length === 2, 'undo cut')

@@ -1,3 +1,4 @@
+import { waitForVisuals } from './media.mjs'
 import { previewCuts, contactSheet, audioSignature, progress } from './review.mjs'
 import { duration, insertClip, uid, position, clamp } from './model.mjs'
 import { review } from './assistant.mjs'
@@ -83,19 +84,10 @@ export async function tool(ctx, name, args = {}) {
       orig = ctx.$('view')
     ctx.stop()
     ctx.seek(t)
-    await Promise.all(
-      [...ctx.media.values()]
-        .filter((m) => m.el?.seeking)
-        .map(
-          (m) =>
-            new Promise((resolve) => {
-              m.el.addEventListener('seeked', resolve, { once: true })
-              setTimeout(resolve, 1800)
-            }),
-        ),
-    )
+    await waitForVisuals(p, ctx.media, t)
     if (ctx.revision !== revision || ctx.t !== t) throw Error('播放头已变化')
     ctx.draw()
+    if (orig.dataset.waiting === 'true' || ctx.playing) throw Error('当前帧仍在解码，未共享旧帧')
     const c = document.createElement('canvas'),
       s = clamp(args.maxDimension || 900, 96, 1280) / Math.max(orig.width, orig.height)
     c.width = Math.round(s * orig.width)

@@ -29,6 +29,14 @@ module.exports = async ({
   try {
     await new Promise((r) => main.webContents.once('did-finish-load', r))
     console.log('UI ready', await js('!!window.qa'))
+    if (process.argv.includes('--issue1-preview')) {
+      calls.targets = () => []
+      calls.devices = () => []
+      await require('./issue1-preview.cjs')({ main, js, startFolder, fileInfo, videos })
+      clearTimeout(watchdog)
+      app.exit(0)
+      return
+    }
     if (process.argv.includes('--parity')) {
       await require('./parity.cjs')({
         js,

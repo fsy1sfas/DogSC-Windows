@@ -20,6 +20,8 @@ module.exports = ({ inspect, run, collect, electron, root }) => {
       .digest('hex')
   }
   const traces = []
+  const issuePreview=runHidden('seek-replay',[electron,'.','--qa','--mute-audio','--issue1-preview'])
+  assert(issuePreview.includes('ISSUE-1:'),'单关键帧预览测试未完成')
   function consoleRun(name, binary, cwd) {
     const r = cp.spawnSync(path.join(root, 'build', binary), [], {
       cwd,

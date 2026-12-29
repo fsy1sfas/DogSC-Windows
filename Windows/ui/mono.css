@@ -1178,3 +1178,19 @@ main {
     font-size: 10px;
   }
 }
+
+#stage.waiting::after {
+  content: '正在定位…';
+  position: absolute;
+  bottom: 9px;
+  right: 9px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: #121820c7;
+  color: white;
+  font-size: 11px;
+  pointer-events: none;
+}
+html[lang='en'] #stage.waiting::after {
+  content: 'Seeking…';
+}

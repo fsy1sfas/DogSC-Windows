@@ -115,11 +115,6 @@ if (process.argv.includes('--silent')) {
       collect(log)
     }
   }
-  if (process.argv.includes('--session-long')) {
-    const log = fs.readFileSync('qa/last-filmlong.log', 'utf8')
-    if (!log.includes('CHECK OUT-08') || log.includes('AssertionError')) throw Error('缺少完成的长片记录')
-    collect(log, ['OUT-08'])
-  }
   for (const flag of ['audio', 'composite', 'workflow', 'visual', 'film', 'v043', 'offline-editor'])
     collect(quiet(flag))
   if (process.env.PACKAGE_PATH) {
@@ -193,6 +188,11 @@ if (process.argv.includes('--extended')) {
     'REC-11',
     'REC-14',
   ])
+}
+if (process.argv.includes('--session-long')) {
+  const log = fs.readFileSync('qa/last-filmlong.log', 'utf8')
+  if (!log.includes('CHECK OUT-08') || log.includes('AssertionError')) throw Error('缺少完成的长片记录')
+  collect(log, ['OUT-08'])
 }
 if (process.argv.includes('--long'))
   collect(inspect('long-test', run([electron, '.', '--qa', '--film', '--long'])), ['OUT-08'])

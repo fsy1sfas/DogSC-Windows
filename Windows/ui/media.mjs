@@ -1,3 +1,4 @@
+import { cancelSeek, seekMedia, ensureFrame } from './seeking.mjs'
 import { cues, mixCues } from './foley.mjs'
 import { prefs } from './settings.mjs'
 import { slices, prepareKeys, encodeSlice, remuxSlice } from './prepared.mjs'
@@ -108,6 +109,8 @@ export function disposeMedia(media) {
   for (const m of media.values()) {
     m.gainNode?.disconnect()
     m.sourceNode?.disconnect()
+    cancelSeek(m.el)
+    m.el.onseeked = m.el.onloadeddata = null
     m.el.pause?.()
     m.el.removeAttribute('src')
     m.el.load?.()
@@ -142,13 +145,15 @@ function companions(p, t) {
   return list
 }
 export function sync(p, media, t, playing, force = false, tempo = 1) {
-  const { c, source: srcT } = position(p, t),
+  const { c } = position(p, t),
     a = p.assets.find((x) => x.name === c.asset)
   const live = new Set(),
     items = companions(p, t)
   const bg = media.get(p.settings.background)
   if (bg?.tag !== 'video' && media.get('@wallpaper')?.owner) {
     const clone = media.get('@wallpaper').el
+    cancelSeek(clone)
+    clone.onloadeddata = clone.onseeked = null
     clone.pause()
     clone.removeAttribute('src')
     clone.load()
@@ -164,7 +169,14 @@ export function sync(p, media, t, playing, force = false, tempo = 1) {
   }
   for (const [source, offset, rate, gain, instance] of items) {
     if (instance && media.has(instance) && media.get(instance).owner !== source) {
-      media.get(instance).el.pause()
+      cancelSeek(media.get(instance).el)
+      const stale = media.get(instance)
+      stale.el.onloadeddata = stale.el.onseeked = null
+      stale.el.pause()
+      stale.el.removeAttribute('src')
+      stale.el.load()
+      stale.sourceNode?.disconnect()
+      stale.gainNode?.disconnect()
       media.delete(instance)
     }
     const key = instance || source
@@ -190,18 +202,37 @@ export function sync(p, media, t, playing, force = false, tempo = 1) {
     previewGain(rec, vol * Number(document.getElementById('monitorLevel')?.value ?? 1))
     el.muted = !gain || !rate || rate > 16
     const effective = clamp(rate * tempo, 0.25, 16)
-    if (el.playbackRate !== effective) {
-      el.playbackRate = effective
-      el.currentTime = clamp(offset, 0, rec.duration)
-    }
+    const rateChange = el.playbackRate !== effective
+    if (rateChange) el.playbackRate = effective
     const target = clamp(offset, 0, Math.max(0, rec.duration - 0.003))
-    if (force || Math.abs(el.currentTime - target) > (playing && rate <= 16 ? 0.115 : 0.005))
-      el.currentTime = target
+    const discontinuity = rec.lastClip !== c.id || target + 0.001 < rec.lastTarget
+    rec.lastClip = c.id
+    rec.lastTarget = target
+    seekMedia(el, target, playing, force || rateChange || discontinuity, rate * tempo)
     if (playing && rate > 0 && rate <= 16 && offset < rec.duration) {
       if (el.paused) el.play().catch(() => {})
     } else if (!el.paused) el.pause()
   }
-  for (const [name, m] of media) if (!live.has(name) && m.el.pause && !m.el.paused) m.el.pause()
+  for (const [name, m] of media) {
+    if (live.has(name) || !m.el.pause) continue
+    if (!m.el.paused) m.el.pause()
+    if (m.lastClip != null) {
+      cancelSeek(m.el)
+      m.lastClip = null
+      m.lastTarget = null
+    }
+  }
+}
+export async function waitForVisuals(p, media, t) {
+  const items = companions(p, t)
+  if (media.get(p.settings.background)?.tag === 'video')
+    items.push([p.settings.background, 0, 0, 0, '@wallpaper'])
+  await Promise.all(
+    items.map(([source, , , , id]) => {
+      const m = media.get(id || source)
+      if (m?.tag === 'video') return ensureFrame(m.el)
+    }),
+  )
 }
 export function tracks(p, media) {
   const items = []

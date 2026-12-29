@@ -67,6 +67,18 @@ async function desktop() {
   const time = () => $('#scrub').evaluate((el) => +el.value)
   const total = () => $('#scrub').evaluate((el) => +el.max)
   const count = () => $('.clip.video').count()
+  // Timeline commands are asynchronous Swift subprocesses. Wait for
+  // the editor state, not an arbitrary number of milliseconds.
+  const waitCount = async (n) =>
+    w.waitForFunction((n) => document.querySelectorAll('.clip.video').length === n, n, {
+      polling: 40,
+      timeout: 6000,
+    })
+  const waitDuration = async (n) =>
+    w.waitForFunction((n) => Math.abs(+document.querySelector('#scrub').max - n) < 0.002, n, {
+      polling: 40,
+      timeout: 6000,
+    })
   const near = (a, b, tol = 0.002) => assert(Math.abs(a - b) < tol, a + ' != ' + b)
   const focus = () => w.evaluate(() => document.activeElement?.blur())
   await $('#wheel').click()
@@ -103,6 +115,7 @@ async function desktop() {
   assert(await $('#undo').isDisabled())
   await seek(2)
   await key('s')
+  await waitCount(2)
   assert.equal(await count(), 2)
   await key('s')
   assert.equal(await count(), 2)
@@ -115,7 +128,7 @@ async function desktop() {
   mark('KEY-20', '重做分割，1 段恢复 2 段')
   await $('.seam').first().hover()
   await $('.seam').first().click()
-  await w.waitForTimeout(330)
+  await waitCount(1)
   assert.equal(await count(), 1)
   mark('KEY-13', '点击切缝合并相邻同源片段')
   await $('#add').click()
@@ -137,12 +150,14 @@ async function desktop() {
   assert.equal(await $('.clip.fx').count(), 0)
   await seek(2)
   await key('q')
+  await waitDuration(4)
   near(await total(), 4)
   await key('Control+z')
   near(await total(), 6)
   mark('KEY-08', 'Q 裁前段，撤销还原')
   await seek(4)
   await key('w')
+  await waitDuration(4)
   near(await total(), 4)
   await key('Control+z')
   near(await total(), 6)
@@ -151,7 +166,7 @@ async function desktop() {
   await w.keyboard.down('Alt')
   await w.mouse.click(bar.x + bar.width / 2, bar.y + 16)
   await w.keyboard.up('Alt')
-  await w.waitForTimeout(250)
+  await waitCount(2)
   assert.equal(await count(), 2)
   mark('KEY-12', 'Alt 点击主轨中点分割')
   await $('#showCuts').click()
@@ -178,12 +193,14 @@ async function desktop() {
   mark('KEY-23', 'Alt X 只导出所选约 3 秒片段')
   await focus()
   await key('d')
+  await waitCount(1)
   assert.equal(await count(), 1)
   await key('Control+z')
   assert.equal(await count(), 2)
   await $('.clip.video').last().click()
   await focus()
   await key('Delete')
+  await waitCount(1)
   assert.equal(await count(), 1)
   await key('Control+z')
   mark('KEY-10', 'D 和 Delete 删除后均可撤销')
@@ -324,6 +341,7 @@ async function desktop() {
   mark('KEY-21', 'Ctrl O 选取已保存工程，两个主片段重开并复位播放头')
   await focus()
   await key('Control+Alt+i')
+  await waitCount(4)
   await w.waitForTimeout(550)
   assert.equal(await count(), 4)
   near(await total(), 12)

@@ -24,14 +24,31 @@ async function take(
     master = false,
     scenario = '',
     run,
+    software = false,
+    binary = exe,
     delay = 1900,
   } = {},
 ) {
   const dest = path.join(dir, name + '.dogscwin')
   fs.mkdirSync(dest)
   const encoder = master ? command('where.exe', ['ffmpeg.exe']).toString().split(/\r?\n/)[0] : ''
-  const args = [0, 0, 0, ...region, fps, 0, 0, +hevc, scenario, '', 0, 1, +compact, encoder].map(String)
-  const child = spawn(exe, args, { cwd: dest, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+  const args = [
+    0,
+    0,
+    0,
+    ...region,
+    fps,
+    0,
+    0,
+    +hevc,
+    scenario,
+    software ? 'software' : '',
+    0,
+    1,
+    +compact,
+    encoder,
+  ].map(String)
+  const child = spawn(binary, args, { cwd: dest, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
   let log = '',
     at = 0
   child.stdout.on('data', (b) => {

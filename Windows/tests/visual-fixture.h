@@ -31,6 +31,18 @@ struct CaptureFixture {
         winrt::check_hresult(CreateDispatcherQueueController(opt,reinterpret_cast<PDISPATCHERQUEUECONTROLLER*>(winrt::put_abi(queue))));
         compositor=winrt::Windows::UI::Composition::Compositor();
         root=compositor.CreateContainerVisual(); root.Size({960,540});
+        if(option==L"issue1-4k"){
+            root.Size({3840,2088});
+            layer(0,0,3840,2088,{255,20,35,55});
+            layer(260,180,3320,1728,{255,221,232,245});
+            body=layer(260,180,780,1728,{255,42,65,90});
+            for(int i=0;i<19;i++){
+                layer(1100,235+82*i,float(1200+(i*257)%1100),38,{255,75,122,168});
+                layer(365,235+82*i,441,32,{255,109,192,185});
+            }
+            dot=layer(360,180,208,102,{255,244,138,18});
+            return winrt::Windows::Graphics::Capture::GraphicsCaptureItem::CreateFromVisual(root);
+        }
         layer(0,0,960,540,{255,240,0,230});
         body=layer(100,60,760,420,{255,12,194,63});
         dot=layer(135,180,54,42,{255,244,138,18});
@@ -84,7 +96,8 @@ struct CaptureFixture {
             body.Brush(compositor.CreateColorBrush(pause?winrt::Windows::UI::Color{255,0,0,240}:winrt::Windows::UI::Color{255,12,194,63}));
         }
         if(t>=last+.008){
-            dot.Offset({float((step==1?320:434)+(step==1?240:290)*std::sin(t*3)),180,0});
+            if(scenario==L"issue1-4k")dot.Offset({float(1570+1160*std::sin(t*2)),float(850+575*std::cos(t*3)),0});
+            else dot.Offset({float((step==1?320:434)+(step==1?240:290)*std::sin(t*3)),180,0});
             if(texture)texture.Offset({-float(int(2450*t)%916),0,0});
             last=t;
         }

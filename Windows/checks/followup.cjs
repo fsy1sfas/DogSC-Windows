@@ -17,9 +17,9 @@ module.exports = function followup(rows, run) {
   const pending = change.filter((row) => row.status !== '通过')
   const regressions = previous.filter((row) => row.status !== '通过')
   const summary =
-    '前一版通过 ' +
+    '0.4.3 Beta 1 通过 ' +
     previous.length +
-    ' 项。本轮核对剩余 ' +
+    ' 项。本表核对剩余 ' +
     change.length +
     ' 项，新增通过 ' +
     passed.length +
@@ -32,7 +32,7 @@ module.exports = function followup(rows, run) {
     '。'
   const boundary =
     '录制使用独立 WinRT 合成画面，经 Windows Graphics Capture 帧池、显卡转换和编码器输出。模拟端点、遮挡、按键、设备变化和助手回复单列，不能代替真实设备或第三方服务。通过数只统计清单条目。'
-  const heading = 'DogSC Windows · 从 0.4.3 Beta 1 到 Beta 2'
+  const heading = 'DogSC Windows · 从 0.4.3 Beta 1 到 Beta 3'
   const groups = [
     ['仍需实机或授权', pending],
     ['本轮新增通过', passed],

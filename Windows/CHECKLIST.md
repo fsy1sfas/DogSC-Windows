@@ -4,7 +4,7 @@
 
 **失败 0 · 待测 0 · 部分 7 · 缺失 0 · 待设备 7 · 待授权 2 · 通过 210**
 
-测试时间 2026-12-29 03:13:57 UTC · Windows_NT 10.0.19045 x64 · Node v24.17.0 · 单元测试 78/78 · 后台静默回归，WGC 私有合成画面、隐藏交互、音频包模拟、原版 Swift 与解压包；SIM 记录不折算为真机通过
+测试时间 2026-12-29 15:32:03 UTC · Windows_NT 10.0.19045 x64 · Node v24.17.0 · 单元测试 82/82 · 后台静默回归，WGC 私有合成画面、隐藏交互、音频包模拟、原版 Swift 与解压包；SIM 记录不折算为真机通过
 
 本表只评估 Windows 桌面版。原 REC-18 外接 iPhone / iPad 直连已移出范围，未计作通过。Mac 工程验证采用同源 Swift 模型与合成媒体，真机差异另记。「通过」仅表示这一行的条件与断言通过。项目拆分的粒度不同，各行可能覆盖同一操作，不把行数折算为移植完成率。未测项不推断为正常。
 
@@ -73,7 +73,7 @@ P0 优先排查录制丢失、隐私、工程损坏、音画和导出错误。P1
 |---|---|---|---|---|---|
 | [REC-01](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 启动紧凑录制条，点按和滚轮切换来源 | 来源、图标、设备状态一致 | 隐藏窗口检查点按、滚轮切回屏幕，录音和摄像头默认关闭 |
 | [REC-02](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P0 | 部分 | 将带图案窗口盖在目标窗口上，再录制目标 | 视频包含目标动态画面，不含遮挡窗口像素 | WGC 选择被蓝色父级覆盖的子画面，动态画面清晰且无蓝色遮挡。仍需实测普通桌面窗口。 有离屏或模拟记录，保留实机验收。 |
-| [REC-03](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P0 | 通过 | 固定测试窗口录制、暂停、继续、停止 | 成片只含录制时间，暂停期间的图案不出现 | WinRT 合成面走 WGC，暂停 780 ms，录制时长偏差 12 ms，逐帧无暂停蓝色图案 |
+| [REC-03](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P0 | 通过 | 固定测试窗口录制、暂停、继续、停止 | 成片只含录制时间，暂停期间的图案不出现 | WinRT 合成面走 WGC，暂停 780 ms，录制时长偏差 5 ms，逐帧无暂停蓝色图案 |
 | [REC-04](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P0 | 部分 | 在测试屏四角放标尺，整屏录制 | 四角完整、录制条与备忘录不入镜 | 已核对合成画面四角及录制条、极简条、提词器排除捕获标志，无真实桌面采集。 有离屏或模拟记录，保留实机验收。 |
 | [REC-05](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P0 | 通过 | 框选标尺中部偶数区域并导出 | 尺寸准确，不捕获边界外内容 | WGC 私有画面 GPU 裁切 640×180 绿色选区，解码逐像素核对，没有外部品红色或橙色 |
 | [REC-06](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P0 | 待设备 | 双屏负坐标、125% 与 150% 混合缩放，选副屏 | 录制、指针与点击都在同一区域 | 负坐标和 125% / 150% 输入的 6 组裁切与指针几何已核对。需要真实双屏。 有离屏或模拟记录，保留实机验收。 |
@@ -83,17 +83,17 @@ P0 优先排查录制丢失、隐私、工程损坏、音画和导出错误。P1
 | [REC-10](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 启用 H.264 录制并解码 | 输出确为 H.264，画面无黑边 | WGC 采集独立动态合成面，原生 H.264 录制 74 帧，完整解码且四角无黑边 |
 | [REC-11](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 选择 HEVC 录制并解码 | 输出确为 HEVC，不支持时提示 | 原生 HEVC 动态测试图全部解码通过 |
 | [REC-12](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 选择 ProRes 录制 | 可得到原版对应的高质量素材 | NV12 采集分送 ProRes 422 MOV 和 H.264 编辑副本，58 帧，逐帧解码，源保留 8 位 4:2:0 限制 |
-| [REC-13](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | HEVC 单窗口开启节省空间，对照关闭时结果 | 分辨率和帧率不变，码率按策略下降 | 相同 960×540 30 fps 动态合成源，HEVC 正常 / 紧凑 3158801 / 2405126 bps |
-| [REC-14](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 同一运动图分别以 30 和 60 FPS 录制 | 解码帧率、实际运动帧与时间戳正确 | 30 / 60 fps 两次完整解码，帧数与时间轴一致，检测到 31 / 46 个移动位置 |
+| [REC-13](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | HEVC 单窗口开启节省空间，对照关闭时结果 | 分辨率和帧率不变，码率按策略下降 | 相同 960×540 30 fps 动态合成源，HEVC 正常 / 紧凑 3000283 / 2411972 bps |
+| [REC-14](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 同一运动图分别以 30 和 60 FPS 录制 | 解码帧率、实际运动帧与时间戳正确 | 30 / 60 fps 两次完整解码，帧数与时间轴一致，检测到 29 / 48 个移动位置 |
 | [REC-15](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 调整画质、分辨率和帧率 | 每分钟预计空间随配置改变 | 录制配置 30、60 帧与高画质对应三种空间估值。窗口使用 1080p 参考尺寸 |
 | [REC-16](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 部分 | 切换隐藏桌面文件、任务栏再退出 | 仅录制期间生效，退出恢复原状态 | 已验证四边任务栏工作区裁切与复位。桌面遮挡层仅在录制中存在，不改用户 Explorer 设置。 有离屏或模拟记录，保留实机验收。 |
 | [REC-17](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 录制完成后按 Esc、回车和删除再撤销 | 结果卡保存、进入编辑、5 秒内撤销删除 | 完成卡 Esc 保留后能重开，回车和 5 秒内撤销删除见独立包测试 |
 | [REC-19](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P0 | 部分 | 实点区域内两个按钮后按录制条停止 | 只记录两个按钮，最后一次有效点击未被删 | 指针脚本经原生事件路径记录两次点击，排除长按重复和停止按键。未注入桌面鼠标，需真实点击。 有离屏或模拟记录，保留实机验收。 |
 | [REC-20](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 开悬浮备忘录并滚动、改字号、重开 | 文稿保留，录制中不入镜 | 提词器滚动、调大字号、关闭和重开文稿，合成视频的左右色块不受影响 |
-| [REC-21](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 录制中 Ctrl Alt M 打标记并重开工程 | 标记位于当时录制时间，不包含暂停时长 | 重开工程，M 标记位于 0.763 s，当时播放头 0.728 s，暂停 720 ms 被排除 |
+| [REC-21](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 录制中 Ctrl Alt M 打标记并重开工程 | 标记位于当时录制时间，不包含暂停时长 | 重开工程，M 标记位于 0.804 s，当时播放头 0.771 s，暂停 720 ms 被排除 |
 | [REC-22](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P0 | 通过 | 关闭系统音、麦克风、相机录制 | 无对应音轨、文件及设备占用 | 录制中设备均关闭，目录仅含屏幕与事件记录，FFprobe 仅识别视频流 |
 | [REC-23](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 选择自定义保存位置及命名规则后重启 | 新录制按设置存放，重名不覆盖 | 重启后两工程保留命名前缀与目录，名称不冲突 |
-| [REC-24](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 同时编辑旧工程和录新窗口 | 录制不被阻塞，两个工程内容独立 | 现有工程分割、保存的同时，独立 WGC 进程持续录制 48 帧，两个工程目录隔离，录制完整解码 |
+| [REC-24](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | P1 | 通过 | 同时编辑旧工程和录新窗口 | 录制不被阻塞，两个工程内容独立 | 现有工程分割、保存的同时，独立 WGC 进程持续录制 49 帧，两个工程目录隔离，录制完整解码 |
 
 ## 音频与摄像头
 
@@ -169,7 +169,7 @@ P0 优先排查录制丢失、隐私、工程损坏、音画和导出错误。P1
 | [OUT-05](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L58) | P1 | 通过 | 使用 4K 60 FPS 导出动态测试片 | 3840×2160、60 FPS，帧数和音轨符合工程 | 测试图放大合成到 3840×2160，60 FPS，解码 240 帧及 AAC |
 | [OUT-06](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L58) | P0 | 通过 | 导出期间取消后重新导出 | 临时文件已清，无死锁，第二次正常 | 中途取消后临时文件清空，重试导出 120 帧可完整解码 |
 | [OUT-07](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L58) | P0 | 通过 | 解码字幕边界前后帧，比较预览与导出 | 无提前、滞后或越界，文字内容一致 | 底部字幕像素在预览和导出均仅出现于第 12–26 帧，逐帧对照 60 帧 |
-| [OUT-08](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L58) | P1 | 通过 | 长片运行到 30 分钟并定位结束帧 | 记录内存峰值、编码错误及音画漂移 | 30 分钟 320×180 测试片，54000 帧，完整解码，尾段可读。音视频轨长度差 0 ms，进程组工作集采样峰值 1257 MiB，导出耗时 408 s |
+| [OUT-08](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L58) | P1 | 通过 | 长片运行到 30 分钟并定位结束帧 | 记录内存峰值、编码错误及音画漂移 | 30 分钟 320×180 测试片，54000 帧，完整解码，尾段可读。音视频轨长度差 0 ms，进程组工作集采样峰值 1027 MiB，导出耗时 732 s |
 | [OUT-09](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L58) | P0 | 通过 | 模拟写满磁盘后重试到可写目录 | 旧文件未受损，已生成部分可清理，重试成功 | simulated ENOSPC on promotion discards staging and permits retry |
 | [OUT-10](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L58) | P1 | 待设备 | Windows 11 与其他 GPU 解压运行 | 启动、录制、重开和导出均能完成 | 当前 Windows 10 19045 x64，未取得独立 Windows 11 和其他 GPU 设备。 |
 | [OUT-11](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L58) | P0 | 通过 | 全新路径解压发布包，不依赖源码目录运行 | 录制条、主程序、Swift 规划器和导出可独立工作 | 全新目录解压后静默启动，录制条、编辑、原生运镜与导出完成；仅使用合成画面 |
@@ -196,7 +196,7 @@ P0 优先排查录制丢失、隐私、工程损坏、音画和导出错误。P1
 | 编号及原版出处 | 级别 | 状态 | 操作 | 验收条件 | 证据或差异 |
 |---|---|---|---|---|---|
 | [VFX-01](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/docs/design-system.md) | P1 | 通过 | 对同一画面依次切换六种镜头质感与关闭 | 截图七种结果不同 | 6 种镜头质感与关闭共 7 种图像 |
-| [VFX-02](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/docs/design-system.md) | P1 | 通过 | 在播放头录制合成旁白并导出 | 起点准确，音轨可解码且非静音 | 合成麦克风输入跟随播放头录入 0.83 秒，导出声音已解码 |
+| [VFX-02](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/docs/design-system.md) | P1 | 通过 | 在播放头录制合成旁白并导出 | 起点准确，音轨可解码且非静音 | 合成麦克风输入跟随播放头录入 0.84 秒，导出声音已解码 |
 
 ## 快捷键与手势
 
