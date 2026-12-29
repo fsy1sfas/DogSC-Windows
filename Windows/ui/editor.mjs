@@ -1,3 +1,8 @@
+import { lensControls } from './optics.mjs'
+import { soundControls } from './foley.mjs'
+import { cropStudio } from './crop.mjs'
+import { sourcePicker } from './studio.mjs'
+import { targets, decorateRuler, noteDialog, timelineMenu, pastePicker } from './annotations.mjs'
 import {
   magneticTime,
   clamp,
@@ -17,6 +22,7 @@ export function library(ctx) {
   const { $, p, media, esc, icon, page, edit, guard, addAsset, addEffect, seek, select } = ctx
   for (const b of document.querySelectorAll('[data-page]'))
     b.classList.toggle('active', b.dataset.page === page)
+  $('shelfTitle').textContent = page === 'AI' ? '助手' : page
   const list = $('items')
   list.replaceChildren()
   const stack = document.createElement('div')
@@ -35,7 +41,42 @@ export function library(ctx) {
     box.append(el)
     return el
   }
-  if (page === '素材') {
+  if (page === '标题') {
+    button(stack, '在播放头添加标题', () => addEffect('文字'), 'plus')
+    button(stack, 'HTML 动效', () => ctx.motion(), 'sparkles')
+    for (const o of p.overlays.filter((o) => o.type === '文字'))
+      button(stack, time(o.start) + ' ' + o.text, () => {
+        seek(o.start)
+        select(o.id)
+      })
+  } else if (page === '配乐') {
+    button(stack, '导入音频', () => addAsset('music'), 'plus')
+    button(stack, '录制旁白', () => $('dub').click(), 'mic')
+    button(
+      stack,
+      '交互音效',
+      () => {
+        select(null)
+        $('sound').open = true
+        $('sound').scrollIntoView()
+      },
+      'audio-lines',
+    )
+    for (const a of p.assets.filter((a) => a.kind === 'music')) {
+      const card = row(stack, 'card')
+      button(card, a.label || a.name, () => addEffect('声音', a), 'plus')
+      sourcePicker(ctx, a, card, button)
+    }
+  } else if (page === '素材') {
+    const search = document.createElement('input')
+    search.id = 'assetSearch'
+    search.type = 'search'
+    search.placeholder = '搜索素材　Ctrl F'
+    search.oninput = () => {
+      for (const c of stack.querySelectorAll('.card'))
+        c.hidden = !c.textContent.toLowerCase().includes(search.value.trim().toLowerCase())
+    }
+    stack.append(search)
     const top = row(stack)
     for (const [kind, name] of [
       ['video', '视频'],
@@ -126,6 +167,7 @@ export function library(ctx) {
         },
         'star',
       ).title = '收藏素材'
+      sourcePicker(ctx, a, card, button)
       if (a.kind === 'image') {
         button(tools, '贴图', () => addEffect('贴图', a), 'plus')
         button(tools, '设为背景', () => addEffect('背景', a))
@@ -137,19 +179,20 @@ export function library(ctx) {
     }
   } else if (page === '字幕') {
     const controls = row(stack)
-    button(controls, '添加', () => addEffect('字幕'), 'plus')
+    button(controls, '在播放头添加', () => addEffect('字幕'), 'plus')
     button(controls, '导入', ctx.importSrt)
     button(controls, '导出', ctx.exportSrt)
     button(stack, '本机语音识别', ctx.transcribe, 'audio-lines')
     button(stack, '检测停顿', ctx.trimGaps, 'scissors')
     for (const c of [...p.captions].sort((a, b) => a.start - b.start)) {
-      const card = row(stack, 'card')
-      button(card, time(c.start) + ' – ' + time(c.end), () => {
+      const card = row(stack, 'cue' + (ctx.selected === c.id ? ' current' : ''))
+      button(card, time(c.start), () => {
         seek(c.start)
         select(c.id)
       })
       const txt = document.createElement('textarea')
       txt.value = c.text
+      txt.title = c.text
       card.append(txt)
       txt.onfocus = () => {
         ctx.stop()
@@ -169,7 +212,18 @@ export function library(ctx) {
     p.markers.forEach((t, i) => {
       const controls = row(stack)
       button(controls, time(t), () => seek(t), 'flag')
+      button(controls, '', () => noteDialog(ctx, { start: t, end: t, name: '' }, i), 'pencil')
       button(controls, '', () => edit(() => p.markers.splice(i, 1), false), 'x')
+    })
+    ;(p.notes || []).forEach((n) => {
+      const controls = row(stack)
+      button(
+        controls,
+        (n.name || '标记') + ' ' + time(n.start) + (n.end > n.start ? ' – ' + time(n.end) : ''),
+        () => seek(n.start),
+        'bookmark',
+      )
+      button(controls, '', () => noteDialog(ctx, n), 'pencil')
     })
   }
 }
@@ -178,7 +232,8 @@ export function inspector(ctx) {
     s = p.settings,
     box = $('inspector')
   const opened = new Set([...box.querySelectorAll('details[open]')].map((e) => e.id))
-  const pos = box.scrollTop
+  const pos = box.dataset.selection === String(selected) ? box.scrollTop : 0
+  box.dataset.selection = String(selected)
   box.replaceChildren()
   const el = (tag, root, cls, text) => {
     const n = document.createElement(tag)
@@ -230,11 +285,17 @@ export function inspector(ctx) {
           : ['range', 'number'].includes(type)
             ? clamp(+node.value, +a, +b)
             : node.value
+      if (ctx.multi?.size > 1 && seg?.c.scene === obj)
+        for (const c of p.clips) if (ctx.multi.has(c.id) && c.scene) c.scene[k] = obj[k]
+      if (ctx.multi?.size > 1 && obj.id && !['start', 'end', 'text', 'offset', 'asset'].includes(k))
+        for (const other of targets(ctx))
+          if (other.type === obj.type && other.id !== obj.id) other[k] = obj[k]
       if (label) label.textContent = (+obj[k]).toFixed(step >= 1 ? 0 : 2)
       draw()
     }
     node.onchange = guard(async () => {
       started = false
+      if (k === 'cursorType') localStorage.lastCursor = obj[k]
       refresh()
       if (plans.includes(k)) await updatePlan()
     })
@@ -251,8 +312,66 @@ export function inspector(ctx) {
     const close = el('button', heading, '', '全片设置')
     close.onclick = () => ctx.select(null)
     const controls = el('div', box, 'stack')
+    if (ctx.multi?.size > 1) {
+      el('p', controls, 'muted', '已选择 ' + ctx.multi.size + ' 段 · 同类属性同步修改')
+      if (ctx.copied)
+        el('button', controls, '', '粘贴属性…').onclick = guard(() => pastePicker(ctx, ctx.copied))
+    }
+    if (seg || ['缩放', '画面效果', '屏幕 3D', '推进'].includes(o?.type))
+      lensControls(ctx, controls, seg?.c || o, el, field)
     if (seg) {
       const c = seg.c
+      const editCrop = el('div', controls, 'row')
+      el('button', editCrop, '', '裁切片段…').onclick = guard(() => cropStudio(ctx, c))
+      if (c.crop)
+        el('button', editCrop, '', '跟随全片裁切').onclick = () =>
+          edit(() => {
+            delete c.crop
+          }, false)
+      const sceneBlock = el('div', controls, 'row')
+      const sceneOptions = el('select', sceneBlock)
+      const localStyles = ['跟随全片', '本段独立画布']
+      for (const label of localStyles) sceneOptions.add(new Option(label, label))
+      sceneOptions.value = localStyles[+!!c.scene]
+      sceneOptions.onchange = () =>
+        edit(() => {
+          for (const item of p.clips)
+            if (item === c || ctx.multi?.has(item.id)) {
+              if (sceneOptions.selectedIndex)
+                item.scene = {
+                  padding: s.padding,
+                  radius: s.radius,
+                  shadow: s.shadow,
+                  preset: s.preset,
+                  chrome: s.chrome,
+                  color: s.color,
+                }
+              else delete item.scene
+            }
+        }, false)
+      if (c.scene) {
+        el('button', sceneBlock, '', '应用至全片').onclick = () =>
+          edit(() => {
+            Object.assign(s, c.scene)
+            for (const item of p.clips) delete item.scene
+          }, false)
+        for (const [k, n, max] of [
+          ['padding', '边距', 30],
+          ['radius', '圆角', 90],
+          ['shadow', '阴影', 100],
+          ['preset', '渐变', palettes.length - 1],
+        ])
+          field(controls, c.scene, k, n, 'range', 0, max, 1)
+        field(controls, c.scene, 'chrome', '样机', [
+          '无',
+          '浅色窗口',
+          '深色窗口',
+          '浅色浏览器',
+          '深色浏览器',
+          '手机设备',
+          '平板设备',
+        ])
+      }
       el('p', controls, 'muted', time(seg.start) + ' – ' + time(seg.end))
       if (!c.freeze) {
         const row = el('label', controls, 'row', '播放速度')
@@ -269,6 +388,13 @@ export function inspector(ctx) {
             c.id,
           ),
         )
+        if (ctx.multi?.size > 1)
+          input.onchange = guard(() =>
+            edit(() => {
+              for (const item of targets(ctx).reverse())
+                if (!item.type && !item.freeze) speed(p, item.id, +input.value)
+            }),
+          )
         const a = p.assets.find((a) => a.name === c.asset)
         for (const [name, key, value] of [
           ['素材入点', 'in', c.start],
@@ -312,8 +438,30 @@ export function inspector(ctx) {
     } else {
       field(controls, o, 'start', '开始', 'number', 0, o.end - 0.01)
       field(controls, o, 'end', '结束', 'number', o.start + 0.01, duration(p))
-      if (['字幕', '文字'].includes(o.type)) field(controls, o, 'text', '内容', 'textarea')
-      if (!['字幕', '声音', '屏幕 3D', '推进'].includes(o.type)) {
+      if (['文字', '按键'].includes(o.type)) field(controls, o, 'text', '内容', 'textarea')
+      if (o.type === '按键') {
+        field(controls, o, 'size', '字号', 'range', 2, 8, 0.1)
+        field(controls, o, 'opacity', '不透明度', 'range', 0, 1, 0.01)
+        field(controls, o, 'hidden', '隐藏提示', 'checkbox')
+        field(controls, o, 'muted', '静音', 'checkbox')
+      }
+      if (o.type === '字幕') {
+        const parts = o.text.split('\n')
+        const lines = { text: parts.shift(), second: parts.join('\n') }
+        for (const [k, label] of [
+          ['text', '文字'],
+          ['second', '第二语言'],
+        ]) {
+          const input = field(controls, lines, k, label, 'textarea')
+          const update = input.oninput
+          input.oninput = () => {
+            update()
+            o.text = lines.text + (lines.second ? '\n' + lines.second : '')
+            draw()
+          }
+        }
+      }
+      if (!['字幕', '声音', '屏幕 3D', '推进', '画面效果'].includes(o.type)) {
         field(controls, o, 'x', '水平位置', 'range', 0, 1)
         field(controls, o, 'y', '垂直位置', 'range', 0, 1)
       }
@@ -325,6 +473,7 @@ export function inspector(ctx) {
         const template = p.assets.find((a) => a.name === o.asset)?.motion
         if (template)
           el('button', controls, '', '修改 HTML 动效参数').onclick = guard(async () => {
+            if (ctx.baking) throw Error('请先等待当前动效准备完成')
             if (!(await ctx.call('templateConsent'))) return
             const config = await ctx.call('motionPrepare', template.source)
             return ctx.motion({ ...config, ...template, replace: o.id })
@@ -358,7 +507,8 @@ export function inspector(ctx) {
       if (['柔化', '聚光', '马赛克', '画中画', '贴图'].includes(o.type))
         field(controls, o, 'w', '宽度', 'range', 0.02, 1)
       if (['柔化', '聚光', '马赛克'].includes(o.type)) field(controls, o, 'h', '高度', 'range', 0.02, 1)
-      if (['柔化', '马赛克', '聚光'].includes(o.type)) field(controls, o, 'strength', '强度', 'range', 5, 80, 1)
+      if (['柔化', '马赛克', '聚光'].includes(o.type))
+        field(controls, o, 'strength', '强度', 'range', 5, 80, 1)
       if (o.type === '文字') {
         field(controls, o, 'animate', '标题动效', 'checkbox')
         field(controls, o, 'size', '字号', 'range', 1, 20, 0.1)
@@ -384,8 +534,7 @@ export function inspector(ctx) {
     el('div', box, 'muted', '')
     el('h3', box, '', '全片设置')
   } else {
-    el('h2', box, '', '全片设置')
-    el('p', box, 'muted', '应用于所有主轨片段')
+    el('div', box, 'insTitle', '画布')
   }
   const presets = section('preset', '场景预设', 'layers')
   const styleKeys = [
@@ -524,7 +673,10 @@ export function inspector(ctx) {
     '手机设备',
     '平板设备',
   ])
+  const lens = section('lens', '画面效果', 'aperture')
+  lensControls(ctx, lens, s, el, field)
   const crop = section('crop', '裁切', 'crop')
+  el('button', crop, '', '在画面上裁切…').onclick = guard(() => cropStudio(ctx))
   for (const [k, n, b] of [
     ['cropX', '左侧', 95],
     ['cropY', '上方', 95],
@@ -574,6 +726,7 @@ export function inspector(ctx) {
     range(audio, key, name, 0, 2, 0.05)
   check(audio, 'normal', '音频响度均衡')
   check(audio, 'duck', '导出时人声压低背景音')
+  soundControls(ctx, audio, el, field)
   const motion = section('motion', '开场与运镜', 'move-3d')
   choice(motion, 'opening', '开场', ['无', '上浮', '渐入'])
   check(motion, 'auto', '自动聚焦点击')
@@ -598,12 +751,20 @@ export function inspector(ctx) {
   ])
     range(tilt, k, n, -50, 50)
   range(tilt, 'perspective', '透视', 0, 2, 0.05)
-  const sub = section('subs', '字幕', 'captions')
+  const sub = section('subs', o?.type === '字幕' ? '全部字幕的样式' : '字幕', 'captions')
   choice(sub, 'font', '字体', ['PuHui', 'Microsoft YaHei UI', 'SimSun', 'KaiTi', 'Consolas', 'Arial'])
   range(sub, 'capSize', '字号', 2, 12, 0.1)
   range(sub, 'capHeight', '位置', 5, 95)
   range(sub, 'capBG', '底色', 0, 100)
   field(sub, s, 'capColor', '颜色', 'color')
+  choice(sub, 'captionAnimation', '动画', ['无', '淡入', '上浮', '弹出', '打字'])
+  check(sub, 'showSecondary', '显示第二语言')
+  check(sub, 'captionBold', '粗体')
+  if (o?.type === '字幕') {
+    const details = sub.parentElement
+    details.open = true
+    box.insertBefore(details, box.querySelector('h3'))
+  }
   box.scrollTop = pos
 }
 export function timeline(ctx) {
@@ -613,12 +774,14 @@ export function timeline(ctx) {
   if (!d) return
   box.replaceChildren()
   box.style.width = +$('zoom').value * 100 + '%'
+  $('overviewScroll').style.setProperty('--coverage', 100 / +$('zoom').value + '%')
   const width = box.clientWidth - 112,
     k = width / d,
     boundaries = [
       0,
       d,
       ...p.markers,
+      ...(p.notes || []).flatMap((n) => [n.start, n.end]),
       ...layout(p).map((o) => o.start),
       ...[...p.captions, ...p.overlays].flatMap((o) => [o.start, o.end]),
     ]
@@ -678,8 +841,9 @@ export function timeline(ctx) {
       }
     }
   }
-  const ruler = lane('', '', 'ruler'),
-    tick = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 3600].find((x) => x * k > 67) || 7200
+  const ruler = lane('轨道', 'layers', 'ruler'),
+    tick =
+      [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 3600].find((x) => x * k > 67) || 7200
   for (let v = 0; v < d; v += tick) {
     const mark = document.createElement('span')
     mark.className = 'tick'
@@ -687,13 +851,8 @@ export function timeline(ctx) {
     mark.textContent = time(v).slice(0, tick < 1 ? 8 : 5)
     ruler.append(mark)
   }
-  for (const m of p.markers) {
-    const flag = document.createElement('span')
-    flag.className = 'flag'
-    flag.innerHTML = icon('flag')
-    flag.style.left = m * k - 5 + 'px'
-    ruler.append(flag)
-  }
+  decorateRuler(ctx, ruler, k, atPointer)
+  ctx.preview?.decorate()
   function block(rail, start, end, id, cls, name, obj) {
     const el = document.createElement('div')
     el.className = 'clip ' + cls + (id && (ctx.selected === id || ctx.multi?.has(id)) ? ' selected' : '')
@@ -702,6 +861,14 @@ export function timeline(ctx) {
       el.style.width = 'calc(' + ((b - a) / d) * 100 + '% - 1px)'
     }
     paint(start, end)
+    if (id) {
+      el.dataset.clip = id
+      el.oncontextmenu = (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        timelineMenu(ctx, { id })
+      }
+    }
     el.title = name
     el.textContent = name
     rail.append(el)
@@ -719,17 +886,36 @@ export function timeline(ctx) {
       e.stopPropagation()
       stop()
       ctx.peek?.(null)
-      if (cls === 'video' && e.altKey) {
+      if (e.button !== 0) return
+      if (ctx.tool === 'blade' && cls !== 'video' && id) {
+        ctx.selectQuiet(id)
+        guard(() => ctx.blade(atPointer(e)))()
+        return
+      }
+      if (cls === 'video' && (e.altKey || ctx.tool === 'blade')) {
         guard(() => ctx.cut('split', atPointer(e)))()
         return
       }
-      if (cls === 'video' && (e.ctrlKey || e.shiftKey)) {
+      if (id && (e.ctrlKey || e.shiftKey)) {
         ctx.selectMore(id, e.shiftKey)
         return
       }
       const edge = e.target.classList.contains('handle') ? e.target.classList[1] : 'move'
       const held = e.clientX
+      const prior = el.style.transform
+      const tag = document.createElement('span')
+      tag.className = 'dragTime'
+      const clean = () => {
+        tag.remove()
+        el.style.transform = prior
+        el.classList.remove('dragging')
+      }
+      el.onlostpointercapture = () => {
+        clean()
+        if (el.onpointerup) ctx.cancelDrag?.()
+      }
       ctx.cancelDrag = () => {
+        clean()
         el.onpointermove = null
         el.onpointerup = null
         ctx.cancelDrag = null
@@ -738,12 +924,16 @@ export function timeline(ctx) {
       let next = start,
         last = end,
         moved = false
-      const snap = (v) => magneticTime(v, boundaries, k, p.settings.snap && !e.altKey)
+      let suspended = false
+      const snap = (v) => magneticTime(v, boundaries, k, p.settings.snap && !suspended)
       el.setPointerCapture(e.pointerId)
       el.onpointermove = (evt) => {
+        suspended = evt.altKey || evt.ctrlKey
         const delta = (evt.clientX - held) / k
         if (!moved && Math.abs(delta) * k < 4) return
         moved = true
+        el.classList.add('dragging')
+        if (edge === 'move') el.style.transform = 'translateY(-5px)'
         if (edge === 'left') next = clamp(snap(start + delta), 0, end - 0.04)
         else if (edge === 'right') last = clamp(snap(end + delta), start + 0.04, d)
         else {
@@ -751,8 +941,13 @@ export function timeline(ctx) {
           last = next + end - start
         }
         paint(next, last)
+        tag.textContent = time(edge === 'right' ? last : next) + ' · ' + (last - next).toFixed(2) + ' s'
+        tag.style.left = clamp(evt.clientX + 12, 0, innerWidth - 136) + 'px'
+        tag.style.top = Math.max(0, evt.clientY - 36) + 'px'
+        if (!tag.isConnected) document.body.append(tag)
       }
       el.onpointerup = guard(async (evt) => {
+        clean()
         ctx.cancelDrag = null
         el.onpointermove = null
         el.onpointerup = null
@@ -766,6 +961,7 @@ export function timeline(ctx) {
           ctx.runEdit &&
           !(edge === 'move' && ctx.multi?.size > 1) &&
           !p.exclusions?.length &&
+          !p.notes?.length &&
           !p.clips.some((c) => c.freeze) &&
           p.overlays.every((o) => ['柔化', '聚光', '缩放'].includes(o.type))
         ) {
@@ -822,7 +1018,7 @@ export function timeline(ctx) {
     emptyLane(rail, '字幕')
     for (const c of p.captions) block(rail, c.start, c.end, c.id, '', c.text, c)
   }
-  const main = lane('主轨', 'film')
+  const main = lane('画面', 'square-play')
   main.ondragover = (e) => {
     if (e.dataTransfer.types.includes('text/dogsc-asset')) e.preventDefault()
   }
@@ -841,7 +1037,8 @@ export function timeline(ctx) {
   for (const { c, start, end, i } of layout(p)) {
     const a = p.assets.find((a) => a.name === c.asset),
       rec = media.get(c.asset)
-    const item = block(main, start, end, c.id, 'video', '', c)
+    const item = block(main, start, end, c.id, 'video', a.label || a.name, c)
+    item.firstChild?.nodeType === 3 && item.firstChild.remove()
     if (i && p.settings.showCuts !== false) {
       const seam = document.createElement('button')
       seam.className = 'seam'
@@ -853,7 +1050,13 @@ export function timeline(ctx) {
       main.append(seam)
     }
     const l = document.createElement('b')
-    l.textContent = c.freeze ? '定格' : c.rate + '×  ' + (end - start).toFixed(1) + 's'
+    l.textContent = c.freeze ? '定格' : '第 ' + (i + 1) + ' 段' + (c.rate === 1 ? '' : ' ' + c.rate + '×')
+    if ((end - start) * k > 104) {
+      const badge = document.createElement('b')
+      badge.className = 'duration'
+      badge.textContent = (end - start).toFixed(1) + 's'
+      item.append(badge)
+    }
     if (p.settings.showThumb && rec) {
       const pic = document.createElement('div')
       pic.style.height = p.settings.showWave ? 'calc(100% - 22px)' : '100%'
@@ -873,7 +1076,8 @@ export function timeline(ctx) {
       const g = canvas.getContext('2d')
       g.fillStyle = '#8b8984'
       for (let i = 0; i < canvas.width; i += 2) {
-        const v = wave[Math.floor(((c.start + (c.length * i) / canvas.width) / a.duration) * wave.length)] || 0
+        const v =
+          wave[Math.floor(((c.start + (c.length * i) / canvas.width) / a.duration) * wave.length)] || 0
         g.fillRect(i, 12 - 11 * v, 1.6, 1 + 22 * v)
       }
       item.append(canvas)
@@ -914,7 +1118,7 @@ export function timeline(ctx) {
     plan?.zones.length &&
     p.assets.some((a) => a.events?.some((e) => e[3] === 1 || e[3] === 2))
   ) {
-    const zoom = lane('自动', 'zoom-in')
+    const zoom = lane('运镜', 'scan-search')
     const autoCount =
       plan.zones.length - p.overlays.filter((o) => o.type === '缩放' && o.target !== '叠加视频').length
     for (const zone of plan.zones.slice(0, Math.max(0, autoCount))) {

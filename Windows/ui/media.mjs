@@ -1,3 +1,7 @@
+import { cues, mixCues } from './foley.mjs'
+import { prefs } from './settings.mjs'
+import { slices, prepareKeys, encodeSlice, remuxSlice } from './prepared.mjs'
+import { EncodedVideoPacketSource } from '../node_modules/mediabunny/dist/bundles/mediabunny.min.mjs'
 import { canonicalTime } from './model.mjs'
 import { analyze, duckAt, gainAt, cameraTime, previewGain } from './audio.mjs'
 import {
@@ -37,7 +41,7 @@ const wait = (el, event, ms = 15000) =>
 export async function loadMedia(file) {
   const tag = /\.(png|jpg|jpeg|gif|webp)$/i.test(file.name)
     ? 'img'
-    : /\.(m4a|wav|ogg|mp3|flac)$/i.test(file.name)
+    : /\.(m4a|wav|ogg|mp3|flac|weba)$/i.test(file.name)
       ? 'audio'
       : 'video'
   const el = document.createElement(tag),
@@ -137,7 +141,7 @@ function companions(p, t) {
       list.push([o.asset, mediaTime(o, t), o.rate ?? 1, o.volume ?? 1, o.id])
   return list
 }
-export function sync(p, media, t, playing, force = false) {
+export function sync(p, media, t, playing, force = false, tempo = 1) {
   const { c, source: srcT } = position(p, t),
     a = p.assets.find((x) => x.name === c.asset)
   const live = new Set(),
@@ -176,9 +180,13 @@ export function sync(p, media, t, playing, force = false) {
       gain *
       (p.settings.normal ? gainAt(media.get(source), offset) : 1) *
       (source === a.mic || p.overlays.some((o) => o.id === instance && o.role === '配音') ? 1 : reduction)
-    previewGain(rec, vol)
+    previewGain(rec, vol * Number(document.getElementById('monitorLevel')?.value ?? 1))
     el.muted = !gain || !rate || rate > 16
-    el.playbackRate = clamp(rate, 0.25, 16)
+    const effective = clamp(rate * tempo, 0.25, 16)
+    if (el.playbackRate !== effective) {
+      el.playbackRate = effective
+      el.currentTime = clamp(offset, 0, rec.duration)
+    }
     const target = clamp(offset, 0, Math.max(0, rec.duration - 0.003))
     if (force || Math.abs(el.currentTime - target) > (playing && rate <= 16 ? 0.115 : 0.005))
       el.currentTime = target
@@ -275,6 +283,7 @@ export async function mix(items, s, t, dt) {
       }
     }
   }
+  mixCues(items.foley, l, r, t)
   for (let i = 0; i < n; i++) {
     l[i] = clamp(l[i], -1, 1)
     r[i] = clamp(r[i], -1, 1)
@@ -287,7 +296,10 @@ export async function exportFilm(p, media, onProgress, abort) {
     fps = s.fps,
     total = duration(p),
     stems = tracks(p, media)
-  if (only && !stems.length) throw Error('当前没有可导出的声音')
+  const config = prefs(),
+    cache = !only && config.cacheEnabled && s.codec === 'avc'
+  if (only) stems.foley = await cues(p, s.motionVoice ? await getPlan(p, fps) : null)
+  if (only && !stems.length && !stems.foley.length) throw Error('当前没有可导出的声音')
   if (!(await call('beginOutput', only ? 'm4a' : 'mp4'))) return
   let mux
   try {
@@ -296,21 +308,26 @@ export async function exportFilm(p, media, onProgress, abort) {
       { chunked: true, chunkSize: 2 ** 20 },
     )
     mux = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target })
-    let video,
+    let reused,
+      bitrate,
+      video,
       audio,
       plan,
       canvas = document.createElement('canvas')
     const render = makeRenderer()
     if (!only) {
       plan = await getPlan(p, fps)
+      stems.foley = await cues(p, plan)
       ;[canvas.width, canvas.height] = dimensions(p, s.resolution)
-      const bitrate = Math.round(
+      bitrate = Math.round(
         clamp(canvas.width * canvas.height * fps * [0.065, 0.14, 0.27][s.quality], 1200000, 120000000),
       )
-      video = new CanvasSource(canvas, { codec: s.codec, bitrate, keyFrameInterval: 2 })
+      video = cache
+        ? new EncodedVideoPacketSource(s.codec)
+        : new CanvasSource(canvas, { codec: s.codec, bitrate, keyFrameInterval: 2 })
       mux.addVideoTrack(video, { frameRate: fps })
     }
-    if (stems.length) {
+    if (stems.length || stems.foley?.length) {
       audio = new AudioBufferSource({ codec: 'aac', bitrate: 192000 })
       mux.addAudioTrack(audio)
     }
@@ -331,79 +348,142 @@ export async function exportFilm(p, media, onProgress, abort) {
         onProgress(nextAudio / total)
       }
     } else {
-      for (const { c, start, end } of layout(p)) {
-        const rec = media.get(c.asset),
-          lo = Math.ceil(canonicalTime(start, fps) * fps - 1e-7),
-          hi = Math.min(n, Math.ceil(canonicalTime(end, fps) * fps - 1e-7))
-        if (hi <= lo) continue
-        const stamps = function* (duration, offset = 0) {
-          for (let j = lo; j < hi; j++)
-            yield clamp(
-              c.start + offset + (c.freeze ? 0 : (j / fps - start) * c.rate),
-              0,
-              Math.max(0, duration - 0.001),
-            )
-        }
-        const cams = new Map()
-        const camera = p.assets.find((a) => a.name === c.asset).camera
-        const aux = p.overlays.filter((o) => o.type === '画中画' && o.end > start && o.start < end)
-        const frameMedia = new Map(media)
-        if (camera) {
-          const cm = media.get(camera)
-          const asset = p.assets.find((a) => a.name === c.asset)
-          function* cameraStamps() {
-            for (const src of stamps(rec.duration))
-              yield clamp(cameraTime(asset, src, s.camOffset || 0), 0, cm.duration - 0.001)
-          }
-          cams.set(camera, cm.sink.canvasesAtTimestamps(cameraStamps()))
-        }
-        const wall = media.get(s.background)
-        if (wall?.tag === 'video') {
-          const values = function* () {
-            for (let j = lo; j < hi; j++) yield (j / fps) % wall.duration
-          }
-          cams.set('@wallpaper', new CanvasSink(wall.track, { poolSize: 2 }).canvasesAtTimestamps(values()))
-        }
-        for (const o of aux) {
-          const cm = media.get(o.asset)
-          const stamps = function* () {
-            for (let j = lo; j < hi; j++)
-              yield clamp(mediaTime(o, j / fps), 0, Math.max(0, cm.duration - 0.001))
-          }
-          const sink = new CanvasSink(cm.track, { poolSize: 2, alpha: true })
-          cams.set(o.id, sink.canvasesAtTimestamps(stamps()))
-        }
-        let j = lo
-        try {
-          for await (const f of rec.sink.canvasesAtTimestamps(stamps(rec.duration))) {
-            if (abort()) throw Error('已取消导出')
-            const t = j / fps
-            await feed(t)
-            for (const [key, it] of cams) {
-              const frame = (await it.next()).value
-              if (frame) frameMedia.set(key, { el: frame.canvas })
-            }
-            const frame = f || (await rec.sink.getCanvas(Math.min(rec.duration - 0.001, 0.1)))
-            if (!frame) throw Error('无法解码主轨第 ' + j + ' 帧')
-            render(canvas, p, t, frameMedia, plan, frame.canvas)
-            await video.add(t, 1 / fps)
+      const keyFor = cache ? await prepareKeys(p, media, plan, canvas, 'export') : null
+      let hits = 0
+      for (const seg of slices(p, fps, n, cache ? 2 : Infinity)) {
+        if (abort()) throw Error('已取消导出')
+        const draw = (consume) => drawSegment({ p, media, canvas, plan, render, seg, abort, consume })
+        if (!cache) {
+          await draw(async (j) => {
+            await feed(j / fps)
+            await video.add(j / fps, 1 / fps)
             if (j % 5 === 0) onProgress(j / n)
-            j++
-          }
-        } finally {
-          for (const it of cams.values()) await it.return()
+          })
+          continue
         }
-        if (j !== hi) throw Error('视频帧数不完整')
+        const key = await keyFor(seg)
+        let data = await call('cacheGet', key).catch(() => null)
+        if (data) hits += seg.hi - seg.lo
+        else {
+          data = await encodeSlice(canvas, s.codec, bitrate, fps, seg, (consume) =>
+            draw(async (j) => {
+              await consume(j)
+              if (j % 5 === 0) onProgress(j / n, hits / n)
+            }),
+          )
+          await call('cachePut', key, data, +config.cacheGB).catch(() => false)
+        }
+        await remuxSlice(data, seg, fps, video, feed, abort)
+        onProgress(seg.hi / n, hits / n)
       }
+      if (cache) reused = hits / n
     }
     video?.close()
     audio?.close()
     await mux.finalize()
-    onProgress(1)
+    onProgress(1, reused)
     return await call('finishOutput', true)
   } catch (e) {
     if (mux) await mux.cancel().catch(() => {})
     await call('finishOutput', false)
     throw e
+  }
+}
+
+async function drawSegment({ p, media, canvas, plan, render, seg, abort, consume }) {
+  const { lo, hi, c, start, end } = seg,
+    rec = media.get(c.asset),
+    s = p.settings,
+    fps = plan.fps
+  const stamps = function* (duration, offset = 0) {
+    for (let j = lo; j < hi; j++)
+      yield clamp(
+        c.start + offset + (c.freeze ? 0 : (j / fps - start) * c.rate),
+        0,
+        Math.max(0, duration - 0.001),
+      )
+  }
+  const cams = new Map()
+  const camera = p.assets.find((a) => a.name === c.asset).camera
+  const aux = p.overlays.filter((o) => o.type === '画中画' && o.end > start && o.start < end)
+  const frameMedia = new Map(media)
+  if (camera) {
+    const cm = media.get(camera)
+    const asset = p.assets.find((a) => a.name === c.asset)
+    function* cameraStamps() {
+      for (const src of stamps(rec.duration))
+        yield clamp(cameraTime(asset, src, s.camOffset || 0), 0, cm.duration - 0.001)
+    }
+    cams.set(camera, cm.sink.canvasesAtTimestamps(cameraStamps()))
+  }
+  const wall = media.get(s.background)
+  if (wall?.tag === 'video') {
+    const values = function* () {
+      for (let j = lo; j < hi; j++) yield (j / fps) % wall.duration
+    }
+    cams.set('@wallpaper', new CanvasSink(wall.track, { poolSize: 2 }).canvasesAtTimestamps(values()))
+  }
+  for (const o of aux) {
+    const cm = media.get(o.asset)
+    const stamps = function* () {
+      for (let j = lo; j < hi; j++) yield clamp(mediaTime(o, j / fps), 0, Math.max(0, cm.duration - 0.001))
+    }
+    const sink = new CanvasSink(cm.track, { poolSize: 2, alpha: true })
+    cams.set(o.id, sink.canvasesAtTimestamps(stamps()))
+  }
+  let j = lo
+  try {
+    for await (const f of rec.sink.canvasesAtTimestamps(stamps(rec.duration))) {
+      if (abort()) throw Error('已取消导出')
+      const t = j / fps
+      for (const [key, it] of cams) {
+        const frame = (await it.next()).value
+        if (frame) frameMedia.set(key, { el: frame.canvas })
+      }
+      const frame = f || (await rec.sink.getCanvas(Math.min(rec.duration - 0.001, 0.1)))
+      if (!frame) throw Error('无法解码主轨第 ' + j + ' 帧')
+      render(canvas, p, t, frameMedia, plan, frame.canvas)
+      await consume(j)
+      j++
+    }
+  } finally {
+    for (const it of cams.values()) await it.return()
+  }
+  if (j !== hi) throw Error('视频帧数不完整')
+}
+export async function prepareRanges(ctx, ranges, abort, ready) {
+  const p = structuredClone(ctx.p),
+    media = ctx.media,
+    config = prefs(),
+    fps = 30
+  const plan = await getPlan(p, fps),
+    canvas = document.createElement('canvas'),
+    render = makeRenderer()
+  ;[canvas.width, canvas.height] = dimensions(p, '960')
+  const keyFor = await prepareKeys(p, media, plan, canvas, 'preview')
+  for (const seg of slices(p, fps, plan.count)) {
+    if (abort()) return
+    if (!ranges.some((r) => r.end > seg.lo / fps && r.start < seg.hi / fps)) continue
+    const key = await keyFor(seg)
+    if (!(await call('cacheGet', key))) {
+      const data = await encodeSlice(canvas, 'avc', 2900000, fps, seg, (consume) =>
+        drawSegment({
+          p,
+          media,
+          canvas,
+          plan,
+          render,
+          seg,
+          abort,
+          consume: async (j) => {
+            await consume(j)
+            if (j % 3 === 0) await new Promise((r) => setTimeout(r, ctx.playing ? 35 : 1))
+          },
+        }),
+      )
+      if (abort()) return
+      if (!(await call('cachePut', key, data, +config.cacheGB))) throw Error('磁盘可用空间不足，已停止预渲染')
+    }
+    ready({ key, start: seg.lo / fps, end: seg.hi / fps })
   }
 }

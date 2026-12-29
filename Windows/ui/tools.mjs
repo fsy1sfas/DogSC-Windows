@@ -1,3 +1,4 @@
+import { previewCuts, contactSheet, audioSignature, progress } from './review.mjs'
 import { duration, insertClip, uid, position, clamp } from './model.mjs'
 import { review } from './assistant.mjs'
 import { describe, proposal } from './operations.mjs'
@@ -50,9 +51,23 @@ export async function tool(ctx, name, args = {}) {
   const result = describe(ctx, name, args)
   if (result !== undefined) return result
   if ($('modal').open || ctx.busy) throw Error('请先完成或取消编辑器当前的操作')
-  if (args.revision && args.revision !== ctx.revision) throw Error('工程已经修改，请重新读取')
+  const audioOK = ctx.analysis && ctx.analysis.signature === audioSignature(p)
+  if (audioOK) ctx.analysis.revision = ctx.revision
+  if (
+    args.revision &&
+    args.revision !== ctx.revision &&
+    !(audioOK && args.analysisId === ctx.analysis.id && ['timeline_cut', 'audio_preview_cuts'].includes(name))
+  )
+    throw Error('工程已经修改，请重新读取')
+  if (name === 'canvas_review') return contactSheet(ctx, args)
+  if (name === 'audio_preview_cuts') return previewCuts(p, ctx.analysis, args)
+  const at = args.time ?? args.start ?? args.ranges?.[0]?.start
+  if (Number.isFinite(at)) progress(ctx, at, '正在检查')
+
   if (name === 'timeline_cut') {
-    const ranges = args.ranges || []
+    const estimate = args.analysisId ? previewCuts(p, ctx.analysis, args) : null
+    if (estimate?.blockedCuts.length) throw Error('剪切会截断单词或整段内容，请先检查 audio_preview_cuts')
+    const ranges = estimate?.ranges || args.ranges || []
     if (!ranges.length) throw Error('需要指定剪切区间')
     review(ctx, {
       summary: '来自 MCP 客户端的修改建议',
@@ -86,15 +101,39 @@ export async function tool(ctx, name, args = {}) {
     c.width = Math.round(s * orig.width)
     c.height = Math.round(s * orig.height)
     c.getContext('2d').drawImage(orig, 0, 0, c.width, c.height)
-    return { preview: c.toDataURL('image/jpeg', 0.86).split(',')[1], width: c.width, height: c.height, time: t }
+    return {
+      preview: c.toDataURL('image/jpeg', 0.86).split(',')[1],
+      width: c.width,
+      height: c.height,
+      time: t,
+    }
   }
   if (name === 'audio_transcribe' || name === 'audio_analyze_edits') {
-    if (ctx.analysis?.revision === ctx.revision && !args.refresh) return ctx.analysis
+    if (audioOK && !args.refresh) {
+      const { signature, ...publicAnalysis } = ctx.analysis
+      return publicAnalysis
+    }
     return confirm(ctx, '在本机识别语音并向本次 MCP 会话提供结果', args, async () => {
       const revision = ctx.revision
       const analysis = await speech(ctx, 'analysis')
       if (!analysis || revision !== ctx.revision) return
-      ctx.analysis = { ...analysis, id: uid(), revision }
+      const pauses = analysis.pauses.map((x, id) => ({ ...x, id }))
+      const pauseGroups = []
+      for (const gap of pauses) {
+        const prev = pauseGroups.at(-1)
+        if (prev && gap.start - prev.end <= 0.02) prev.end = gap.end
+        else pauseGroups.push({ ...gap, id: pauseGroups.length })
+      }
+      ctx.analysis = {
+        ...analysis,
+        id: uid(),
+        revision,
+        signature: audioSignature(p),
+        words: analysis.words.map((x, id) => ({ ...x, id })),
+        pauses,
+        pauseGroups,
+      }
+      ctx.analysis.analysisId = ctx.analysis.id
       ctx.toast('识别完成，再次读取即可获得时间码')
     })
   }
@@ -119,6 +158,7 @@ export async function tool(ctx, name, args = {}) {
   if (name === 'html_create' || name === 'html_update') {
     if (typeof args.html !== 'string' || !args.html.trim()) throw Error('请提供完整的离线模板代码')
     return confirm(ctx, '在独立离线窗口中打开模板并预览参数', args, async () => {
+      if (ctx.baking) throw Error('正在准备另一段动效')
       const config = await call('motionPrepare', args.html)
       const current =
         name === 'html_update' &&

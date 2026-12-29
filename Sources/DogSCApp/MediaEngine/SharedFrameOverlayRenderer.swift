@@ -54,16 +54,17 @@ enum SharedFrameOverlayRenderer {
         return result
     }
 
-    nonisolated static func renderSticker(
+    /// Independent of the footage below it. Export and preview use exactly
+    /// the same transform, border, shadow, rotation and opacity graph.
+    nonisolated static func stickerLayer(
         source: CIImage,
         scene: FrameStickerScene,
-        over background: CIImage,
         canvasRect: CGRect
-    ) -> CIImage {
-        guard scene.opacity > 0.001 else { return background }
+    ) -> CIImage? {
+        guard scene.opacity > 0.001 else { return nil }
         let normalizedSource = normalized(source)
         guard normalizedSource.extent.width > 0,
-              normalizedSource.extent.height > 0 else { return background }
+              normalizedSource.extent.height > 0 else { return nil }
         let width = max(canvasRect.width * scene.width * scene.scale, 2)
         let height = width * normalizedSource.extent.height
             / normalizedSource.extent.width
@@ -121,8 +122,17 @@ enum SharedFrameOverlayRenderer {
         var card = image
         if scene.shadowOpacity > 0.001 {
             let scale = canvasRect.width / 1_920
+            // A title casts a shadow under its glyphs, including spaces inside
+            // the line. An ordinary sticker retains its authored card shadow.
+            let silhouette = scene.shadowFollowsAlpha
+                ? CIImage(color: .white).cropped(to: target).applyingFilter(
+                    "CIBlendWithAlphaMask", parameters: [
+                        kCIInputBackgroundImageKey: CIImage(color: .black).cropped(to: target),
+                        kCIInputMaskImageKey: image,
+                    ])
+                : mask
             let shadowMask = SharedFrameRenderer.blurredShadowMask(
-                mask,
+                silhouette,
                 radius: scene.shadowRadius * scale,
                 offset: CompositionPoint(
                     x: scene.shadowOffset.x * scale,
@@ -161,7 +171,7 @@ enum SharedFrameOverlayRenderer {
                 ]
             )
         }
-        return card.composited(over: background).cropped(to: canvasRect)
+        return card
     }
 
     private nonisolated static func normalized(_ image: CIImage) -> CIImage {

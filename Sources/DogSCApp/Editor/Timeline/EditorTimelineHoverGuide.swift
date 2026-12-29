@@ -43,7 +43,7 @@ final class NativeTimelineHoverGuideNSView: NSView, EditorTimelineHoverLocationO
     private var isEnabled = false
     private let guideLayer = CAShapeLayer()
     private let badgeBackground = CAGradientLayer()
-    private let labelLayer = CATextLayer()
+    private let labelLayer = CATextLayer.timelineReadout()
     private var lastCentiseconds: Int?
 
     override var isFlipped: Bool { true }
@@ -165,7 +165,7 @@ final class NativeTimelineHoverGuideNSView: NSView, EditorTimelineHoverLocationO
         CATransaction.setDisableActions(true)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             guideLayer.strokeColor = NSColor.labelColor.withAlphaComponent(0.34).cgColor
-            badgeBackground.colors = [NSColor(EditorTheme.cardElevated).cgColor,
+            badgeBackground.colors = [NSColor(EditorTheme.panelRaised).cgColor,
                                       NSColor(EditorTheme.panelRaised).cgColor]
             badgeBackground.borderColor = NSColor.labelColor.withAlphaComponent(0.18).cgColor
             labelLayer.foregroundColor = NSColor.labelColor.withAlphaComponent(0.92).cgColor
@@ -182,7 +182,7 @@ final class NativeTimelineHoverGuideNSView: NSView, EditorTimelineHoverLocationO
             badgeBackground.isHidden = true
             return
         }
-        let visible = trackedScrollView?.documentVisibleRect ?? bounds
+        let visible = trackedScrollView?.timelineVisibleMediaRect ?? bounds
         let x = min(max(point.x + visible.minX, 0), bounds.width)
         guideLayer.isHidden = false
         badgeBackground.isHidden = false

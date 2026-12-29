@@ -1,9 +1,14 @@
 import Foundation
 import RecorderCore
 
-/// Modes available for a new recording. Saved projects may carry additional source kinds.
+/// The four pickers have an asynchronous target selection. A standalone
+/// camera uses the studio instead and must never resolve to a display.
 enum RecorderSourceMode: CaseIterable, Sendable {
     case display, window, area, device
+
+    static let preferenceKey = "recorder.capture-mode"
+
+    var allowsFraming: Bool { self == .window || self == .area }
 
     var captureSource: CaptureSource {
         switch self {
@@ -13,10 +18,30 @@ enum RecorderSourceMode: CaseIterable, Sendable {
         case .device: .device
         }
     }
+}
 
-    static func restored(from preference: String) -> Self {
-        allCases.first { $0.captureSource.rawValue == preference } ?? .display
+extension CaptureSource {
+    static func recorderChoice(_ preference: String) -> Self {
+        Self(rawValue: preference) ?? .display
     }
+
+    var pickerMode: RecorderSourceMode? {
+        switch self {
+        case .display: .display
+        case .window: .window
+        case .area: .area
+        case .device: .device
+        case .cameraOnly: nil
+        }
+    }
+
+    var offersCountdown: Bool { capturesDesktop || self == .cameraOnly }
+}
+
+/// The auxiliary button prepares a target. Only the blue record button
+/// may ask the picker to go straight into the countdown.
+enum CaptureSelectionIntent: Sendable {
+    case frame, record
 }
 
 struct CaptureSelectionToken: RawRepresentable, Equatable, Hashable, Sendable {

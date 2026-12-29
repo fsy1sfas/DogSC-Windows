@@ -1,5 +1,4 @@
 import AppKit
-import Darwin
 import os
 
 /// One nonblocking presentation path for all file and directory panels.
@@ -9,8 +8,6 @@ enum AppFilePanel {
     private static var isPreparing = false
     private static var openPanel: NSOpenPanel?
     private static var savePanel: NSSavePanel?
-    private static var buildWasReplaced = false
-    private static var buildMonitor: (any DispatchSourceFileSystemObject)?
     private static let log = Logger(subsystem: "cn.laogou.dogsc", category: "file-panel")
     private static let recordsTiming = Bundle.main.bundleIdentifier == "cn.laogou.dogsc.dev"
         && ProcessInfo.processInfo.environment["DOGSC_FILE_PANEL_TIMING"] == "1"
@@ -21,7 +18,7 @@ enum AppFilePanel {
     static func prepareOpenPanel() {
         RunLoop.main.perform(inModes: [.default]) {
             MainActor.assumeIsolated {
-                guard !isPreparing, activePanel == nil, !buildWasReplaced else { return }
+                guard !isPreparing, activePanel == nil, !RunningAppBuild.current.wasReplaced else { return }
                 _ = reusableOpenPanel()
             }
         }
@@ -58,50 +55,16 @@ enum AppFilePanel {
     }
 
     private static func presentationOwner(_ preferred: NSWindow?) -> NSWindow? {
-        var owner = preferred ?? NSApp.keyWindow ?? NSApp.mainWindow
-        // Transient child panels must not turn an editor picker into a
-        // standalone window. Prefer their stable parent document window.
-        while let parent = owner?.parent { owner = parent }
+        // A nonactivating recorder can temporarily leave the app without a
+        // key window. The visible Settings card still owns its folder picker.
+        var owner = preferred ?? NSApp.keyWindow ?? NSApp.windows.first {
+            $0.identifier == AppSettingsWindowController.windowIdentifier && $0.isVisible
+        } ?? NSApp.mainWindow
+        // Stop at Settings even when it is attached to the editor.
+        while owner?.identifier != AppSettingsWindowController.windowIdentifier,
+              let parent = owner?.parent { owner = parent }
         if owner is NSSavePanel || owner?.isVisible != true { owner = NSApp.mainWindow }
         return owner
-    }
-
-    private struct ExecutableIdentity: Equatable, Sendable {
-        let inode: UInt64
-        let size: UInt64
-        let modified: Date
-    }
-
-    /// Development builds can be replaced while running. Watch their containing
-    /// folder so picker clicks only consult a cached flag, never file metadata.
-    static func monitorDevelopmentBuild() {
-        guard Bundle.main.bundleIdentifier == "cn.laogou.dogsc.dev", buildMonitor == nil,
-              let path = Bundle.main.executableURL?.path,
-              let identity = executableIdentity(at: path) else { return }
-        let folder = Bundle.main.bundleURL.deletingLastPathComponent().path
-        let descriptor = Darwin.open(folder, O_EVTONLY)
-        guard descriptor >= 0 else { return }
-        let monitor = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor,
-            eventMask: [.write, .rename, .delete, .revoke], queue: .global(qos: .utility))
-        monitor.setEventHandler {
-            guard executableIdentity(at: path) != identity else { return }
-            Task { @MainActor in
-                buildWasReplaced = true
-                buildMonitor?.cancel()
-                buildMonitor = nil
-            }
-        }
-        monitor.setCancelHandler { Darwin.close(descriptor) }
-        buildMonitor = monitor
-        monitor.resume()
-    }
-
-    private nonisolated static func executableIdentity(at path: String) -> ExecutableIdentity? {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
-              let inode = attributes[.systemFileNumber] as? NSNumber,
-              let size = attributes[.size] as? NSNumber,
-              let modified = attributes[.modificationDate] as? Date else { return nil }
-        return ExecutableIdentity(inode: inode.uint64Value, size: size.uint64Value, modified: modified)
     }
 
     static func open(configure: @escaping @MainActor (NSOpenPanel) -> Void,
@@ -150,7 +113,7 @@ enum AppFilePanel {
         RunLoop.main.perform(inModes: [.default]) {
             MainActor.assumeIsolated {
                 timing?.mark("scheduled")
-                guard !buildWasReplaced else {
+                guard !RunningAppBuild.current.wasReplaced else {
                     isPreparing = false
                     timing?.mark("build.replaced")
                     if !AppDialogPresenter.isPresenting {
@@ -204,7 +167,8 @@ enum AppFilePanel {
                     }
                 }
                 timing?.mark("present.begin")
-                if let owner, owner.isVisible, owner.level == .normal {
+                if let owner, owner.isVisible,
+                   owner.level == .normal || owner.identifier == AppSettingsWindowController.windowIdentifier {
                     timing?.mark("present.sheet")
                     panel.animationBehavior = .default
                     panel.beginSheetModal(for: owner, completionHandler: finished)

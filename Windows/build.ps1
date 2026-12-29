@@ -1,4 +1,4 @@
-﻿param([string]$RuntimePath,[switch]$UseBuilt)
+param([string]$RuntimePath,[switch]$UseBuilt)
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath $PSScriptRoot
 if (!(Test-Path node_modules\electron\install.js)) { npm ci --no-audit --no-fund; if($LASTEXITCODE){throw "npm ci failed"} }
@@ -28,8 +28,12 @@ Rename-Item -LiteralPath (Join-Path $stage 'electron.exe') -NewName 'DogSC-Windo
 New-Item -ItemType Directory -Path $dest,"$dest\bin","$root\Resources","$dest\node_modules\lucide\dist\umd","$dest\node_modules\mediabunny\dist\bundles" | Out-Null
 Copy-Item -LiteralPath '..\LICENSE' -Destination "$root\LICENSE"
 Copy-Item -LiteralPath '..\LICENSE' -Destination "$stage\DogSC-LICENSE.txt"
+Copy-Item -LiteralPath 'RELEASE-0.4.3.md' -Destination "$stage\RELEASE-0.4.3.md"
 Copy-Item -LiteralPath 'PORTING.md' -Destination "$stage\PORTING.md"
+Copy-Item -LiteralPath '..\Resources\AppIconMaster.png' -Destination "$root\Resources"
 Copy-Item -LiteralPath '..\Resources\Fonts' -Destination "$root\Resources" -Recurse
+New-Item -Type Directory -Path "$root\Resources\Support\Soundtrack" -Force | Out-Null
+Copy-Item -LiteralPath '..\Resources\Support\Soundtrack\FeltKeys.pcm','..\Resources\Support\Soundtrack\Interaction' -Destination "$root\Resources\Support\Soundtrack" -Recurse
 Copy-Item -LiteralPath 'ui','notices','mcp-tools.json' -Destination $dest -Recurse
 Get-ChildItem -Path '*.cjs' | Copy-Item -Destination $dest
 Get-ChildItem -Path 'bin\*.exe','bin\*.dll' | Copy-Item -Destination "$dest\bin"

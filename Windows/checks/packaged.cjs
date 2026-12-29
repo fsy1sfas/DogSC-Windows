@@ -22,6 +22,15 @@ for (const filename of [
 ]) {
   assert(fs.statSync(path.join(dir, filename)).size > 0, filename)
 }
+for (const file of [
+  'AppIconMaster.png',
+  'Support/Soundtrack/FeltKeys.pcm',
+  ...fs
+    .readdirSync(path.join(source, '../Resources/Support/Soundtrack/Interaction'))
+    .map((n) => 'Support/Soundtrack/Interaction/' + n),
+]) {
+  assert.equal(digest(path.join(app, 'Resources', file)), digest(path.join(source, '../Resources', file)))
+}
 assert.equal(digest(path.join(dir, 'DogSC-LICENSE.txt')), digest(path.join(source, '../LICENSE')))
 assert(fs.readFileSync(path.join(dir, 'DogSC-LICENSE.txt'), 'utf8').includes('神烦老狗'))
 assert(fs.readFileSync(path.join(dir, 'Windows-README.md'), 'utf8').includes('非官方'))

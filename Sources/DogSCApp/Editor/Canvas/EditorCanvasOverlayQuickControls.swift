@@ -31,7 +31,6 @@ struct EditorFloatBar<Content: View>: View {
             .background(EditorTheme.panelRaised, in: shape)
             .overlay { shape.strokeBorder(EditorTheme.chrome(0.075), lineWidth: 0.5).allowsHitTesting(false) }
             .shadow(color: .black.opacity(0.16), radius: 11, y: 6)
-            .environment(\.consolePalette, EditorConsole.opening)
             .contentShape(shape)
     }
 }
@@ -68,9 +67,7 @@ struct EditorFloatBarButtonSurface<Content: View>: View {
             .frame(height: EditorFloatBarMetrics.buttonHeight)
             .background {
                 if isOn, onStyle == .thumb {
-                    shape.fill(EditorTheme.segmentThumb)
-                        .overlay(shape.strokeBorder(EditorTheme.hairline, lineWidth: 0.5))
-                        .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
+                    EditorRaisedThumb(shape: shape)
                 } else {
                     shape.fill(EditorTheme.chrome(isOn ? 0.08 : hovered && isEnabled ? 0.045 : 0))
                 }
@@ -113,6 +110,7 @@ struct EditorFloatBarSlider: View {
     let title: String
     @Binding var value: Double
     let range: ClosedRange<Double>
+    let resetValue: Double
     let formatValue: (Double) -> String
     let onEditingChanged: (Bool) -> Void
 
@@ -122,7 +120,7 @@ struct EditorFloatBarSlider: View {
                 .font(.appUI(size: 12))
                 .foregroundStyle(EditorTheme.secondaryText)
                 .fixedSize()
-            EditorSlider(value: $value, range: range, formatValue: formatValue, onEditingChanged: onEditingChanged)
+            EditorSlider(value: $value, range: range, resetValue: resetValue, formatValue: formatValue, onEditingChanged: onEditingChanged)
                 .frame(width: 72)
         }
         .padding(.horizontal, 6)
@@ -213,7 +211,7 @@ extension CanvasPreview {
             )
         case .animation, .primarySegment:
             // 动效里的元素: one element picked inside the motion.
-            guard let target = motionElementEditor.target,
+            guard !motionElementEditor.adjustingParameter, let target = motionElementEditor.target,
                   target.selection == editorStore.selection,
                   motionElementEditor.selected.count == 1,
                   let id = motionElementEditor.selected.first,
@@ -232,7 +230,7 @@ extension CanvasPreview {
             let quad = scene.screen.projectedQuad.bounds
             return FloatBarTarget(
                 key: "screenMotion", kind: .screenMotion(clip),
-                bounds: CGRect(x: quad.x, y: quad.y, width: quad.width, height: quad.height),
+                bounds: CGRect(x: quad.x, y: quad.y - 38, width: quad.width, height: quad.height + 38),
                 estimatedWidth: 260
             )
         default:
@@ -269,6 +267,7 @@ extension CanvasPreview {
                     replaceMosaic(id: clip.id, actionName: "切换区域效果") { $0.style = .spotlight }
                 }
             }
+            .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             EditorFloatBarSeparator()
             EditorFloatBarSlider(
                 title: editsSpotlight ? "暗度" : "强度",
@@ -278,6 +277,7 @@ extension CanvasPreview {
                     fallback: editsSpotlight ? clip.spotlightDimming : clip.intensity
                 ),
                 range: editsSpotlight ? 0...0.75 : 0...1,
+                resetValue: editsSpotlight ? MosaicClip.inspectorDefaults.spotlightDimming : MosaicClip.inspectorDefaults.intensity,
                 formatValue: { "\(Int(($0 * 100).rounded()))%" },
                 onEditingChanged: { editing in
                     finishQuickOverlayInteraction(
@@ -373,16 +373,12 @@ extension CanvasPreview {
                     changeMotionElement(target, id: element.id, actionName: "切换动效粗体") { $0.fontWeight = weight }
                 }
             }
-            let colorKey = element.text != nil ? edit.color ?? element.color : edit.fill ?? element.fill
             if element.kind != "image" {
-                EditorFloatBarColorButton(
-                    title: element.text != nil ? "文字颜色" : "填充颜色",
-                    value: colorKey.flatMap { HexColor($0) } ?? HexColor(rgb24: 0x161817)
-                ) { color in
-                    changeMotionElement(target, id: element.id, actionName: "修改动效颜色") {
-                        if element.text != nil { $0.color = color.hexString } else { $0.fill = color.hexString }
-                    }
-                }
+                let paint: MotionElementPaint = element.text == nil ? .fill : .text
+                MotionElementSwatch(editorStore: editorStore, target: target, id: element.id,
+                                    title: paint == .text ? "文字颜色" : "填充颜色", paint: paint,
+                                    override: paint.hex(in: edit),
+                                    original: paint == .text ? element.color : element.fill, compact: true)
             }
             EditorFloatBarButton(icon: .eye, help: "隐藏") {
                 changeMotionElement(target, id: element.id, actionName: "隐藏动效元素") { $0.hidden = true }
@@ -577,41 +573,5 @@ private struct EditorFloatBarTextButton: View {
                     .frame(width: 240)
                     .padding(10)
             }
-    }
-}
-
-/// The float bar's colour button: the swatch itself; click for the palette.
-private struct EditorFloatBarColorButton: View {
-    let title: String
-    let value: HexColor
-    let onPreview: (HexColor) -> Void
-    @State private var isPresented = false
-    @State private var commit: Task<Void, Never>?
-
-    var body: some View {
-        Button { isPresented = true } label: {
-            EditorFloatBarButtonSurface(isOn: isPresented) {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(Color(hex: value))
-                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(Color.black.opacity(0.14), lineWidth: 1))
-                    .frame(width: 14, height: 14)
-            }
-        }
-        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 7, showsHover: false))
-        .help(appLocalized(title))
-        .accessibilityLabel(appLocalized(title))
-        .accessibilityValue(value.hexString)
-        .editorPopover(isPresented: $isPresented, arrowEdge: .bottom, establishesKeyboardEntry: false) {
-            EditorColorPalette(title: title, value: value) { color in
-                // One undo step per settled colour, like the inspector row.
-                commit?.cancel()
-                commit = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(350))
-                    guard !Task.isCancelled else { return }
-                    onPreview(color)
-                }
-            }
-        }
     }
 }

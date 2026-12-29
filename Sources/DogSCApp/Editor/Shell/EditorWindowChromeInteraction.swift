@@ -34,159 +34,47 @@ final class EditorWindowChromeView: NSView {
         // Forward blank-chrome drags to the owning window explicitly.
         window.performDrag(with: event)
     }
-
 }
 
-extension Notification.Name {
-    static let dogscEditorWindowWillResize = Notification.Name("cn.laogou.dogsc.editor-window.will-resize")
-    static let dogscEditorWindowDidResize = Notification.Name("cn.laogou.dogsc.editor-window.did-resize")
-}
-
-/// Drives native AppKit `window.setFrame` at display VSync (60/120Hz ProMotion)
-/// with real 1:1 native layout (never layer-stretching UI chrome), while
-/// coordinating synchronous freeze flags so Metal, timeline, library, and
-/// inspector do zero redundant work during the glide.
-@MainActor
-private final class EditorWindowZoomAnimator: NSObject {
-    private weak var window: NSWindow?
-    private var displayLink: CADisplayLink?
-    private var startFrame: NSRect
-    private(set) var endFrame: NSRect
-    private var startTime: CFTimeInterval
-    private let duration: CFTimeInterval = 0.22
-    private var onComplete: (@MainActor () -> Void)?
-
-    init(
-        window: NSWindow,
-        targetFrame: NSRect,
-        onComplete: @escaping @MainActor () -> Void
-    ) {
-        self.window = window
-        self.startFrame = window.frame
-        self.endFrame = targetFrame
-        self.startTime = CACurrentMediaTime()
-        self.onComplete = onComplete
-        super.init()
-    }
-
-    func start() {
-        guard let view = window?.contentView else {
-            finish()
-            return
-        }
-        let link = view.displayLink(target: self, selector: #selector(step(_:)))
-        link.add(to: .main, forMode: .common)
-        displayLink = link
-    }
-
-    func retarget(to targetFrame: NSRect, onComplete: @escaping @MainActor () -> Void) {
-        if let window {
-            startFrame = window.frame
-        }
-        endFrame = targetFrame
-        startTime = CACurrentMediaTime()
-        self.onComplete = onComplete
-    }
-
-    func cancel() {
-        displayLink?.invalidate()
-        displayLink = nil
-        onComplete = nil
-    }
-
-    @objc private func step(_ link: CADisplayLink) {
-        guard let window else {
-            cancel()
-            return
-        }
-        let elapsed = CACurrentMediaTime() - startTime
-        let progress = min(max(elapsed / duration, 0), 1)
-        if progress >= 1 {
-            window.setFrame(endFrame, display: false)
-            finish()
-            return
-        }
-
-        // Smooth cubic ease-out: immediate response on frame 0, gentle settle.
-        let eased = 1 - pow(1 - progress, 3)
-        let scale = max(window.backingScaleFactor, 1)
-        func snap(_ value: CGFloat) -> CGFloat {
-            (value * scale).rounded() / scale
-        }
-
-        let currentFrame = NSRect(
-            x: snap(startFrame.origin.x + (endFrame.origin.x - startFrame.origin.x) * eased),
-            y: snap(startFrame.origin.y + (endFrame.origin.y - startFrame.origin.y) * eased),
-            width: snap(startFrame.width + (endFrame.width - startFrame.width) * eased),
-            height: snap(startFrame.height + (endFrame.height - startFrame.height) * eased)
-        )
-        window.setFrame(currentFrame, display: false)
-    }
-
-    private func finish() {
-        displayLink?.invalidate()
-        displayLink = nil
-        let completion = onComplete
-        onComplete = nil
-        completion?()
-    }
-}
-
-/// Synchronous window-zoom coordination so AppKit views (`SharedRenderedPreviewNSView`,
-/// `NativeEditorTimelineScrollView`, `EditorWindowController`) skip heavy per-tick
-/// redraws and disk writes while the window animates smoothly at 60/120Hz.
+/// AppKit drives the actual resize and emits the same live-resize events as
+/// a drag. Retain only the destination and the last user-sized rectangle.
 @MainActor
 enum EditorWindowZoomState {
-    private static var activeAnimators: [ObjectIdentifier: EditorWindowZoomAnimator] = [:]
-    private static var lastNonFilledFrames: [ObjectIdentifier: NSRect] = [:]
-
-    static func isAnimating(_ window: NSWindow?) -> Bool {
-        guard let window else { return false }
-        return activeAnimators[ObjectIdentifier(window)] != nil
-    }
+    private static let restoreFrames = NSMapTable<NSWindow, NSValue>.weakToStrongObjects()
+    private static let targets = NSMapTable<NSWindow, NSValue>.weakToStrongObjects()
 
     static func activeTargetFrame(for window: NSWindow) -> NSRect? {
-        activeAnimators[ObjectIdentifier(window)]?.endFrame
+        targets.object(forKey: window)?.rectValue
     }
 
     static func rememberNonFilledFrame(_ frame: NSRect, for window: NSWindow) {
-        lastNonFilledFrames[ObjectIdentifier(window)] = frame
+        restoreFrames.setObject(NSValue(rect: frame), forKey: window)
     }
 
     static func lastNonFilledFrame(for window: NSWindow) -> NSRect? {
-        lastNonFilledFrames[ObjectIdentifier(window)]
+        restoreFrames.object(forKey: window)?.rectValue
     }
 
-    static func animate(
-        _ window: NSWindow,
-        to targetFrame: NSRect,
-        onComplete: @escaping @MainActor () -> Void
-    ) {
-        let id = ObjectIdentifier(window)
-        if let existing = activeAnimators[id] {
-            existing.retarget(to: targetFrame) { [weak window] in
-                if let window {
-                    activeAnimators.removeValue(forKey: ObjectIdentifier(window))
-                }
-                onComplete()
-            }
+    static func resize(_ window: NSWindow, to target: NSRect) {
+        guard activeTargetFrame(for: window) == nil else { return }
+        guard window.isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            window.setFrame(target, display: true)
             return
         }
 
-        let animator = EditorWindowZoomAnimator(window: window, targetFrame: targetFrame) { [weak window] in
-            if let window {
-                activeAnimators.removeValue(forKey: ObjectIdentifier(window))
+        // setFrame(... animate: true) enters a nested event loop. It can
+        // keep the window moving while starving the editor clock and input
+        // for the entire zoom. Animate the actual frame on the normal loop.
+        targets.setObject(NSValue(rect: target), forKey: window)
+        NSAnimationContext.runAnimationGroup { animation in
+            animation.duration = 0.275
+            animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.42, 0.04, 0.34, 1)
+            window.animator().setFrame(target, display: true)
+        } completionHandler: { [weak window] in
+            MainActor.assumeIsolated {
+                if let window { targets.removeObject(forKey: window) }
             }
-            onComplete()
         }
-        activeAnimators[id] = animator
-        animator.start()
-    }
-
-    static func forget(_ window: NSWindow) {
-        let id = ObjectIdentifier(window)
-        activeAnimators.removeValue(forKey: id)?.cancel()
-        lastNonFilledFrames.removeValue(forKey: id)
     }
 }
 
@@ -207,17 +95,17 @@ enum EditorWindowTitlebarDoubleClickAction {
         }
     }
 
-    /// Runs a VSync-locked (60/120Hz) native-layout window zoom (`setFrame`)
-    /// while Metal, timeline, library, and inspector stay frozen at 0 ms per
-    /// tick and sharpen once on completion.
-    private static func performNativeZoom(on window: NSWindow) {
+    /// Keep the editor in its current Space. Use an explicit restore rect
+    /// because editors often open already filling the entire work area.
+    static func performNativeZoom(on window: NSWindow) {
         guard !window.styleMask.contains(.fullScreen) else { return }
         guard let visible = window.screen?.visibleFrame else {
             window.performZoom(nil)
             return
         }
 
-        let referenceFrame = EditorWindowZoomState.activeTargetFrame(for: window) ?? window.frame
+        guard EditorWindowZoomState.activeTargetFrame(for: window) == nil else { return }
+        let referenceFrame = window.frame
         let currentlyFilled = isFrameFilled(referenceFrame, in: visible)
         let targetFrame: NSRect
         if currentlyFilled {
@@ -228,43 +116,32 @@ enum EditorWindowTitlebarDoubleClickAction {
                 targetFrame = defaultRestoredFrame(in: visible)
             }
         } else {
-            EditorWindowZoomState.rememberNonFilledFrame(referenceFrame, for: window)
-            window.saveFrame(usingName: AppPreferences.editorWindowFrameAutosaveName)
+            // Manual moves and resizes have normally saved this already.
+            // Avoid invalidating preference observers as zoom starts.
+            if EditorWindowZoomState.lastNonFilledFrame(for: window) != referenceFrame {
+                EditorWindowZoomState.rememberNonFilledFrame(referenceFrame, for: window)
+                window.saveFrame(usingName: AppPreferences.editorWindowFrameAutosaveName)
+            }
             targetFrame = visible
         }
 
-        let finalize: @MainActor () -> Void = { [weak window] in
-            guard let window else { return }
-            NotificationCenter.default.post(name: .dogscEditorWindowDidResize, object: window)
-            let filled = window.screen.map { isFrameFilled(window.frame, in: $0.visibleFrame) } ?? false
-            AppPreferences.editorWindowPrefersFilled = filled
-            if !filled {
-                EditorWindowZoomState.rememberNonFilledFrame(window.frame, for: window)
-                window.saveFrame(usingName: AppPreferences.editorWindowFrameAutosaveName)
-            }
-        }
-
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            window.setFrame(targetFrame, display: true)
-            finalize()
-            return
-        }
-
-        let wasAnimating = EditorWindowZoomState.isAnimating(window)
-        EditorWindowZoomState.animate(window, to: targetFrame, onComplete: finalize)
-        if !wasAnimating {
-            NotificationCenter.default.post(name: .dogscEditorWindowWillResize, object: window)
+        EditorWindowZoomState.resize(window, to: targetFrame)
+        // Animated resizes persist the actual final frame in the window
+        // delegate. Reduced motion takes the direct path without a live resize.
+        if EditorWindowZoomState.activeTargetFrame(for: window) == nil {
+            let filled = isFrameFilled(window.frame, in: visible)
+            if AppPreferences.editorWindowPrefersFilled != filled { AppPreferences.editorWindowPrefersFilled = filled }
         }
     }
 
     private static func defaultRestoredFrame(in visible: NSRect) -> NSRect {
-        let w = max(EditorWorkspaceLayout.minimumWindowSize.width, (visible.width * 0.82).rounded())
-        let h = max(EditorWorkspaceLayout.minimumWindowSize.height, (visible.height * 0.84).rounded())
+        let w = min(visible.width, max(EditorWorkspaceLayout.minimumWindowSize.width, (visible.width * 0.82).rounded()))
+        let h = min(visible.height, max(EditorWorkspaceLayout.minimumWindowSize.height, (visible.height * 0.84).rounded()))
         return NSRect(
             x: (visible.midX - w / 2).rounded(),
             y: (visible.midY - h / 2).rounded(),
-            width: min(w, visible.width),
-            height: min(h, visible.height)
+            width: w,
+            height: h
         )
     }
 
@@ -313,5 +190,79 @@ private enum EditorTitlebarDoubleClickPreference {
         // AppKit's long-standing title-bar default is zoom. This fallback is
         // used only when neither the modern nor legacy preference is present.
         return .zoom
+    }
+}
+
+/// Mono's group has an 80 pt slot, independent of the system traffic-light
+/// spacing. All three actions still go through the owning editor window.
+struct EditorWindowButtons: View {
+    let window: () -> NSWindow?
+    @Environment(\.controlActiveState) private var active
+    @State private var hot = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            dot(.close, "关闭窗口") { window()?.performClose(nil) }
+            dot(.minimize, "最小化") { window()?.performMiniaturize(nil) }
+            dot(.zoom, "切换全屏") {
+                guard let window = window() else { return }
+                if NSEvent.modifierFlags.contains(.option), !window.styleMask.contains(.fullScreen) {
+                    EditorWindowTitlebarDoubleClickAction.performNativeZoom(on: window)
+                } else {
+                    window.toggleFullScreen(nil)
+                }
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hot = $0 }
+        .animation(SpringMotion.fade, value: hot)
+        .frame(width: 80, height: 32)
+    }
+
+    // Mono's window marks use a 20-unit grid, including the two split arrows.
+    private enum WindowMark: Shape {
+        case close, minimize, zoom
+
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            func stroke(_ x: CGFloat, _ y: CGFloat, _ endX: CGFloat, _ endY: CGFloat) {
+                path.move(to: CGPoint(x: x, y: y))
+                path.addLine(to: CGPoint(x: endX, y: endY))
+            }
+            switch self {
+            case .close:
+                stroke(4.3, 4.3, 15.7, 15.7)
+                stroke(15.7, 4.3, 4.3, 15.7)
+            case .minimize:
+                stroke(3.2, 10, 16.8, 10)
+            case .zoom:
+                for sign: CGFloat in [-1, 1] {
+                    let x = 10 + sign * 6.7
+                    let y = 10 + sign * 1.7
+                    stroke(x, x, y, y)
+                    stroke(x, y, x, x)
+                    path.addLine(to: CGPoint(x: y, y: x))
+                }
+            }
+            return path.applying(CGAffineTransform(scaleX: rect.width / 20, y: rect.height / 20))
+        }
+    }
+
+    private func dot(_ symbol: WindowMark, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Circle()
+                .fill(hot ? EditorTheme.accent : EditorTheme.primaryText.opacity(active == .inactive ? 0.13 : 0.255))
+                .overlay { Circle().strokeBorder(EditorTheme.hairline, lineWidth: 0.5) }
+                .frame(width: 13, height: 13)
+                .overlay {
+                    symbol.stroke(style: StrokeStyle(lineWidth: 1.075, lineCap: .round, lineJoin: .round))
+                        .frame(width: 7.4, height: 7.4)
+                        .foregroundStyle(EditorTheme.onAccentFill).opacity(hot ? 1 : 0)
+                }
+                .frame(width: 21, height: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(appLocalized(title))
+        .accessibilityLabel(appLocalized(title))
     }
 }

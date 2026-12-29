@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension EditorTimelineView {
-var screenMotionTimelineClips: [EditorMotionTimelineClip] {
+    var screenMotionTimelineClips: [EditorMotionTimelineClip] {
         derivedPresentationCache.screenMotionClips(
             clips: displayedEffectTimeline.screenMotionClips,
             duration: timelineDuration
@@ -24,10 +24,11 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
         width: CGFloat,
         duration: TimeInterval
     ) -> some View {
+        let viewport = clampedTimelineVisibleDocumentRange(width: width)
         let visibleTimeRange = EditorTimelineViewportPresentation.bufferedTimeRange(
             documentWidth: width,
             duration: duration,
-            visibleRange: clampedTimelineVisibleDocumentRange(width: width)
+            visibleRange: viewport
         )
         let visibleClipIndices = EditorTimelineViewportPresentation.visibleIntervalIndices(
             in: clips,
@@ -36,22 +37,36 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
             endTime: { $0.timing.endTime },
             retainingIndices: motionRetainedClipIndices(for: track)
         )
+        let window = TimelineLaneWindow(documentWidth: width, viewport: viewport, scale: width / max(0.001, duration))
+        let compact = clips.count >= 12 && recordingDropPreview.gap == nil && primaryReorderDraft == nil
+        let marks = visibleClipIndices.compactMap { i -> TimelineEffectDrawing.Item? in
+            let clip = clips[i]
+            guard compact, !isMotionClipSelected(clip), !isMotionClipEditing(clip) else { return nil }
+            let start = min(max(clip.timing.startTime, 0), duration)
+            let end = min(max(clip.timing.endTime, start), duration)
+            let frame = window.frame(start: start, duration: end - start, minimum: 7, height: motionClipHeight)
+            let joined = i > 0 && clips[i - 1].timing.endTime >= start - ZoomInterpolator.adjacencyTolerance
+            return .init(index: i, mark: .motion(clip, joined: joined), frame: frame)
+        }
+        let drawn = Set(marks.map(\.index))
         return ZStack(alignment: .leading) {
             timelineLaneSurface(
-                isFocused: focusedTimelineLane == (track == .screen ? .screenMotion : .cameraMotion)
+                isFocused: selectedCameraSyncAnchorID == nil && (track == .screen
+                    ? editorStore.timelineFocus.screenMotion != nil : selectedCameraMotionID != nil)
             )
 
-
-            ForEach(visibleClipIndices.map { (index: $0, clip: clips[$0]) }, id: \.clip.id) { item in
+            if !marks.isEmpty {
+                effectBand(.init(window: window, items: marks), height: motionClipHeight, track: track)
+            }
+            ForEach(visibleClipIndices.filter { !drawn.contains($0) }.map { (index: $0, clip: clips[$0]) }, id: \.clip.id) { item in
                 let index = item.index
                 let clip = item.clip
                 let visibleStart = min(max(clip.timing.startTime, 0), duration)
                 let visibleEnd = min(max(clip.timing.endTime, visibleStart), duration)
-                let startX = CGFloat(visibleStart / max(duration, 0.001)) * width
-                let clipWidth = max(
-                    CGFloat((visibleEnd - visibleStart) / max(duration, 0.001)) * width,
-                    7
-                )
+                let placement = TimelineProjectedClip(start: visibleStart, end: visibleEnd,
+                    scale: width / max(duration, 0.001), minimum: 7, gap: recordingDropPreview.gap)
+                let startX = placement.x
+                let clipWidth = placement.width
                 let selected = isMotionClipSelected(clip)
                 let hovered = hoveredMotionClip?.id == clip.id
                     && hoveredMotionClip?.track == clip.track
@@ -70,35 +85,23 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
                     Rectangle()
                         .fill(EditorTheme.panelSurface)
                         .frame(width: 1.5, height: motionClipHeight * 0.66)
-                        .offset(x: startX - 0.75)
+                        .timelineSlotOffset(x: startX - 0.75, reordering: primaryReorderDraft != nil)
                         .allowsHitTesting(false)
                 }
 
                 let hue: EditorTimelineHue = track == .screen ? .motion3D : .cameraMotion
-                ZStack(alignment: .leading) {
-                    if clipWidth > 56 {
-                        HStack(spacing: 6) {
-                            if clipWidth > 120 {
-                                EditorSymbol(track == .screen ? "move.3d" : "video.badge.ellipsis", size: 12)
-                                    .opacity(0.8)
-                            }
-                            Text(String(format: appLocalized(track == .screen ? "3D %lld" : "运镜 %lld"), Int64(index + 1)))
-                            if clipWidth > 150 {
-                                Text(timelineTimestamp(clip.timing.duration))
-                            }
-                        }
-                        .font(.appUI(size: 12, weight: .medium))
-                        .foregroundStyle(hue.clipInk)
-                        .lineLimit(1)
-                        .padding(.horizontal, 8)
-                    }
-                }
+                let label = clip.trackLabel(index: index)
+                TimelineMotionMark(hue: hue, label: label, width: clipWidth,
+                                   labelWindow: placement.labelWindow(in: viewport), emphasis: emphasis)
                 .frame(width: clipWidth, height: motionClipHeight, alignment: .leading)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .editorTimelineHueClip(hue, emphasis: emphasis, width: clipWidth)
                 .frame(width: clipWidth, height: motionClipHeight)
-                .editorClipDragFeedback(motionTrackDrag == .move(clip.id) && motionGestureOrigin?.clip.track == clip.track)
-                .offset(x: startX)
+                .editorClipDragFeedback(motionTrackDrag == .move(clip.id) && motionGestureOrigin?.clip.track == clip.track
+                                        && liftedEffectID != clip.id)
+                .opacity(motionTrackDrag == .move(clip.id) && liftedEffectID == clip.id ? 0 : 1)
+                .projectingSplit(placement)
+                .timelineSlotOffset(x: startX, reordering: primaryReorderDraft != nil)
                 .transition(.identity)
                 .zIndex(emphasis == .editing ? 4 : selected ? 3 : hovered ? 1 : 0)
                 .contentShape(Rectangle())
@@ -106,7 +109,7 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
                     clipClipboardMenu(for: track == .screen ? .screenMotion(clip.id) : .cameraMotion(clip.id))
                     Divider()
                     Button(role: .destructive) {
-                        removeMotionClip(clip)
+                        removeTimelineTarget(clip.track == .screen ? .screenMotion(clip.id) : .cameraMotion(clip.id))
                     } label: {
                         EditorSymbolLabel("删除动画", systemImage: "trash")
                     }
@@ -144,6 +147,8 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
             // 悬浮空白处显示创建起点：拖动形成区间，单击添加默认长度片段。
             EditorTimelineCreateIndicator(
                 hover: laneHover,
+                ownership: gestureOwnership,
+                suspended: timelineMediaDragActive || cameraSyncAnchorDrag != nil,
                 x: { motionCreateIndicatorX(location: $0.motion[track], track: track, clips: clips,
                                             width: width, duration: duration) },
                 fill: (track == .screen ? EditorTimelineHue.motion3D : .cameraMotion).solid,
@@ -156,12 +161,7 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
                 let end = max(drag.start, drag.end)
                 let startX = CGFloat(start / max(duration, 0.001)) * width
                 let rangeWidth = max(CGFloat((end - start) / max(duration, 0.001)) * width, 4)
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill((track == .screen ? EditorTimelineHue.motion3D : .cameraMotion).solid.opacity(0.14))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder((track == .screen ? EditorTimelineHue.motion3D : .cameraMotion).solid, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-                    )
+                TimelineRangePreview(hue: track == .screen ? .motion3D : .cameraMotion)
                     .frame(width: rangeWidth, height: motionClipHeight)
                     .offset(x: startX)
                     .allowsHitTesting(false)
@@ -183,7 +183,7 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
     }
 
     /// Motion clips scale with their lane like every other clip.
-    var motionClipHeight: CGFloat { max(motionTimelineHeight - 8 * trackScale, 12) }
+    var motionClipHeight: CGFloat { motionTimelineHeight - 2 * TimelineRowMetrics.inset(for: motionTimelineHeight) }
 
     private func motionRetainedClipIndices(
         for track: EditorMotionTimelineTrack
@@ -234,6 +234,42 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
         var end: TimeInterval
     }
 
+    private func updateMotionPointer(_ value: DragGesture.Value, track: EditorMotionTimelineTrack, width: CGFloat, duration: TimeInterval) {
+        switch motionTrackDrag {
+        case .create:
+            guard gestureOwnership.activeIntent == .motionCreate(track),
+                  var drag = motionCreateDrag else { return }
+            drag.end = magneticTime(EditorTimelineMath.clampedTime(
+                atX: Double(value.location.x), width: Double(width), duration: duration
+            ), width: width, duration: duration)
+            motionCreateDrag = drag
+            if EditorTimelineRangeCreationPolicy.shouldCommit(
+                horizontalTranslation: value.translation.width
+            ) {
+                playbackController.pause()
+            }
+        case .move, .resize:
+            guard let origin = motionGestureOrigin, origin.clip.track == track else { return }
+            let id = origin.clip.id, mode = origin.mode, original = origin.clip.timing
+            guard gestureOwnership.activeIntent == .motion(track, id, mode) else { return }
+            let raw = value.translation.width / max(width, 1) * duration
+            let delta = magneticDelta(raw, start: original.startTime, end: original.endTime,
+                                      mode: mode, width: width, duration: duration)
+            let timing = EditorMotionTimelinePresentation.adjustedTiming(original: original, mode: mode,
+                delta: delta, bounds: origin.bounds, timelineDuration: duration)
+            timelineSnap.validate(edges: mode.movingEdges(start: timing.startTime, end: timing.endTime))
+            presentEffectDrag(value, selection: track == .screen ? .screenMotion(id) : .cameraMotion(id),
+                id: id, mode: mode, original: original.startTime...original.endTime,
+                result: timing.startTime...timing.endTime, width: width, duration: duration,
+                hue: track == .screen ? .motion3D : .cameraMotion) {
+                updateMotionTimingDraft(clip: origin.clip, timing: timing,
+                    partnerOrigins: origin.partnerOrigins, timelineDuration: duration)
+            }
+        case nil:
+            break
+        }
+    }
+
     func motionTrackGesture(
         track: EditorMotionTimelineTrack,
         width: CGFloat,
@@ -241,7 +277,6 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
     ) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
-                EditorDragFrameCoalescer.shared.submit {
                 if motionTrackDrag == nil {
                     beginMotionTrackDrag(
                         at: value.startLocation,
@@ -250,78 +285,18 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
                         duration: duration
                     )
                 }
-                switch motionTrackDrag {
-                case .create:
-                    guard gestureOwnership.activeIntent == .motionCreate(track),
-                          var drag = motionCreateDrag else { return }
-                    drag.end = magneticTime(EditorTimelineMath.clampedTime(
-                        atX: Double(value.location.x), width: Double(width), duration: duration
-                    ), width: width, duration: duration)
-                    motionCreateDrag = drag
-                    if EditorTimelineRangeCreationPolicy.shouldCommit(
-                        horizontalTranslation: value.translation.width
-                    ) {
-                        playbackController.pause()
-                    }
-                case let .move(id):
-                    let intent = EditorTimelineGestureIntent.motion(
-                        track, id, EditorMotionTimelineEditMode.move
-                    )
-                    guard gestureOwnership.activeIntent == intent,
-                          let origin = motionGestureOrigin else { return }
-                    let rawDelta = TimeInterval(value.translation.width / max(width, 1)) * duration
-                    let delta = magneticDelta(rawDelta, start: origin.clip.timing.startTime,
-                        end: origin.clip.timing.endTime, mode: .move, width: width, duration: duration)
-                    let timing = EditorMotionTimelinePresentation.adjustedTiming(
-                        original: origin.clip.timing,
-                        mode: .move,
-                        delta: delta,
-                        bounds: origin.bounds,
-                        timelineDuration: duration
-                    )
-                    timelineSnap.validate(edges: [timing.startTime, timing.endTime])
-                    updateMotionTimingDraft(
-                        clip: origin.clip,
-                        timing: timing,
-                        partnerOrigins: origin.partnerOrigins,
-                        timelineDuration: duration
-                    )
-                case let .resize(id, leading):
-                    let mode: EditorMotionTimelineEditMode = leading ? .leading : .trailing
-                    let intent = EditorTimelineGestureIntent.motion(track, id, mode)
-                    guard gestureOwnership.activeIntent == intent,
-                          let origin = motionGestureOrigin else { return }
-                    let rawDelta = TimeInterval(value.translation.width / max(width, 1)) * duration
-                    let delta = magneticDelta(rawDelta, start: origin.clip.timing.startTime,
-                        end: origin.clip.timing.endTime, mode: mode, width: width, duration: duration)
-                    let timing = EditorMotionTimelinePresentation.adjustedTiming(
-                        original: origin.clip.timing,
-                        mode: mode,
-                        delta: delta,
-                        bounds: origin.bounds,
-                        timelineDuration: duration
-                    )
-                    timelineSnap.validate(edges: [leading ? timing.startTime : timing.endTime])
-                    updateMotionTimingDraft(
-                        clip: origin.clip,
-                        timing: timing,
-                        partnerOrigins: origin.partnerOrigins,
-                        timelineDuration: duration
-                    )
-                case nil:
-                    break
-                }
+                updateMotionPointer(value, track: track, width: width, duration: duration)
             }
-}
             .onEnded { value in
-                EditorDragFrameCoalescer.shared.flush()
+                updateMotionPointer(value, track: track, width: width, duration: duration)
+                endEffectDrag(value)
                 let drag = motionTrackDrag
                 let create = motionCreateDrag
                 let origin = motionGestureOrigin
                 motionTrackDrag = nil
                 motionCreateDrag = nil
                 motionGestureOrigin = nil
-                defer { effectPressSelection = nil }
+                defer { effectPressSelection = nil; effectGripClickTarget = nil }
                 switch drag {
                 case .create:
                     guard gestureOwnership.activeIntent == .motionCreate(track),
@@ -360,9 +335,9 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
                     let mode: EditorMotionTimelineEditMode = leading ? .leading : .trailing
                     let intent = EditorTimelineGestureIntent.motion(track, id, mode)
                     guard gestureOwnership.activeIntent == intent else { return }
-                    if effectPressSelection != nil, abs(value.translation.width) < 3 {
+                    if abs(value.translation.width) < 3 {
                         editorStore.cancelInteraction()
-                        finishEffectClick(track == .screen ? .screenMotion(id) : .cameraMotion(id))
+                        finishEffectClick(effectGripClickTarget ?? (track == .screen ? .screenMotion(id) : .cameraMotion(id)))
                     } else {
                         commitMotionGesture(origin: origin)
                     }
@@ -396,10 +371,11 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
             selectedID: track == .screen ? selectedScreenMotionID : selectedCameraMotionID,
             hoveredID: hoveredMotionClip?.track == track ? hoveredMotionClip?.id : nil,
             trackHeight: Double(motionTimelineHeight),
+            barHeight: Double(motionClipHeight),
             itemsAreOrdered: true
         )
         // Alt+单击快捷裁剪：切分运动片段（与主片段同一快捷逻辑），不进入拖拽。
-        if NSEvent.modifierFlags.contains(.option) {
+        if timelinePressModifiers.contains(.option) {
             switch zone {
             case let .move(id), let .resize(id, _):
                 let time = EditorTimelineMath.clampedTime(
@@ -413,7 +389,11 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
             }
             return
         }
-        switch zone {
+        let grip = motionGrip(at: point, track: track, clips: clips, width: width, duration: duration)
+        let target = effectDragTarget(hit: zone, grip: grip) { id in
+            track == .screen ? .screenMotion(id) : .cameraMotion(id)
+        }
+        switch target {
         case .empty:
             prepareEmptyTimelineClick()
             let intent = EditorTimelineGestureIntent.motionCreate(track)
@@ -485,9 +465,11 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
             selectedID: track == .screen ? selectedScreenMotionID : selectedCameraMotionID,
             hoveredID: hoveredMotionClip?.track == track ? hoveredMotionClip?.id : nil,
             trackHeight: Double(motionTimelineHeight),
+            barHeight: Double(motionClipHeight),
             itemsAreOrdered: true
         )
-        guard zone == .empty else { return nil }
+        guard zone == .empty,
+              motionGrip(at: location, track: track, clips: clips, width: width, duration: duration) == nil else { return nil }
         let time = EditorTimelineMath.clampedTime(
             atX: Double(location.x),
             width: Double(width),
@@ -527,13 +509,7 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
         do {
             switch track {
             case .screen:
-                let clip = style?.clip(timing: timing) ?? ScreenMotionClip(
-                    timing: timing,
-                    target: ScreenMotionState(
-                        position: NormalizedPoint(x: 0.5, y: 0.5),
-                        scale: 1.2
-                    )
-                )
+                let clip = MotionInspectorLogic.screenClip(timing: timing, style: style, canvas: editorStore.sceneEditingProject.canvas)
                 try editorStore.insertScreenMotion(clip, actionName: "添加屏幕 3D")
                 activateTimelineSelection(.screenMotion(clip.id))
             case .camera:
@@ -582,7 +558,7 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
             selection = .cameraMotion(clip.id)
             tool = .editCameraMotion
         }
-        editorStore.beginInteraction(tool: tool, selection: selection)
+        editorStore.beginInteraction(tool: tool, selection: selection, commandScope: .motionTiming)
         timelineInteractionID = editorStore.interaction?.id
         var partnerOrigins: [EditorMotionPartnerOrigin] = []
         if let groupID = clip.groupID {
@@ -645,13 +621,18 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
             ? editorStore.previewProject.timeline.screenMotionClips.first(where: { $0.id == clip.id })?.timing
             : editorStore.previewProject.timeline.cameraMotionClips.first(where: { $0.id == clip.id })?.timing
         guard current != timing else { return }
-        editorStore.updateTimelineInteraction { project in
+        let baseline = editorStore.project.timeline
+        editorStore.updateTimelineInteraction(updatesTimeline: liftedEffectID == nil) { project in
+            // Always derive the partner and dormant returns from the press,
+            // including when the user drags back to the original position.
+            project.timeline.screenMotionClips = baseline.screenMotionClips
+            project.timeline.cameraMotionClips = baseline.cameraMotionClips
             switch clip.track {
             case .screen:
                 guard let index = project.timeline.screenMotionClips.firstIndex(where: {
                     $0.id == clip.id
                 }) else { return }
-                project.timeline.screenMotionClips[index].timing = timing
+                project.retimeScreenMotion(at: index, to: timing)
                 // 相接关系被这次拖动改变时，同步修复结尾片段的回落时长：
                 // 不再相接（成为结尾）且没有回落时长的片段补上默认回落。
                 for patch in EditorTimelineMath.motionReturnNormalizations(
@@ -761,7 +742,7 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
                 ), let index = project.timeline.screenMotionClips.firstIndex(where: {
                     $0.id == partner.id
                 }) else { continue }
-                project.timeline.screenMotionClips[index].timing = newTiming
+                project.retimeScreenMotion(at: index, to: newTiming)
                 for patch in EditorTimelineMath.motionReturnNormalizations(
                     afterEditing: partner.id,
                     among: project.timeline.screenMotionClips,
@@ -863,14 +844,24 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
                 ),
                 motion: editorStore.sceneEditingProject.motion
             )
-            let left = ScreenMotionClip(timing: pieces.left, target: baked, groupID: clip.groupID)
-            let right = ScreenMotionClip(timing: pieces.right, target: clip.target, groupID: clip.groupID)
+            // A split keeps follow, posture, pace and optical settings. The
+            // original entrance belongs only to the piece containing it.
+            var left = clip
+            left.timing = pieces.left
+            left.target = baked
+            var right = clip
+            right.id = UUID()
+            right.timing = pieces.right
+            right.entrance = nil
+            right.lensOverride = editorStore.project.carriedLens(from: clip.timing.startTime, to: right.timing.startTime,
+                override: clip.lensOverride, texture: clip.textureOverride)
             timeline.screenMotionClips.remove(at: index)
             timeline.screenMotionClips.append(contentsOf: [left, right])
             timeline.screenMotionClips.sort { $0.timing.startTime < $1.timing.startTime }
             do {
                 try editorStore.replaceTimeline(with: timeline, actionName: "分割屏幕 3D")
                 editorStore.selection = .screenMotion(right.id)
+                showSplit(at: time, selection: .screenMotion(right.id))
             } catch {
                 onError(error.localizedDescription)
             }
@@ -916,6 +907,7 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
             do {
                 try editorStore.replaceTimeline(with: timeline, actionName: "分割摄像运动")
                 editorStore.selection = .cameraMotion(right.id)
+                showSplit(at: time, selection: .cameraMotion(right.id))
             } catch {
                 onError(error.localizedDescription)
             }
@@ -1019,7 +1011,7 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
         switch track {
         case .screen:
             guard let index = project.timeline.screenMotionClips.firstIndex(where: { $0.id == id }) else { return }
-            project.timeline.screenMotionClips[index].timing = newTiming
+            project.retimeScreenMotion(at: index, to: newTiming)
             for patch in EditorTimelineMath.motionReturnNormalizations(
                 afterEditing: id,
                 among: project.timeline.screenMotionClips,
@@ -1048,13 +1040,23 @@ var screenMotionTimelineClips: [EditorMotionTimelineClip] {
         }
 
         let actionName = edge == .left
-            ? (track == .screen ? "Q 修剪屏幕动画" : "Q 修剪摄像头动画")
-            : (track == .screen ? "W 修剪屏幕动画" : "W 修剪摄像头动画")
+            ? (track == .screen ? "修剪屏幕动画开头" : "修剪摄像头动画开头")
+            : (track == .screen ? "修剪屏幕动画结尾" : "修剪摄像头动画结尾")
         do {
             try editorStore.replaceProject(with: project, actionName: actionName)
             seekTimeline(to: edge == .left ? newTiming.startTime : newTiming.endTime)
         } catch {
             onError(error.localizedDescription)
         }
+    }
+}
+
+private extension RecorderProject {
+    mutating func retimeScreenMotion(at index: Int, to timing: TransitionTiming) {
+        let clip = timeline.screenMotionClips[index]
+        let look = carriedLens(from: clip.timing.startTime, to: timing.startTime,
+                               override: clip.lensOverride, texture: clip.textureOverride)
+        timeline.screenMotionClips[index].lensOverride = look
+        timeline.screenMotionClips[index].timing = timing
     }
 }

@@ -1,3 +1,4 @@
+import { progress } from './review.mjs'
 import { uid, clamp, duration, split, layout, ripple } from './model.mjs'
 import { tracks, mix } from './media.mjs'
 export async function speech(ctx, kind) {
@@ -20,6 +21,7 @@ export async function speech(ctx, kind) {
   }
   try {
     for (let t = 0; t < total - 0.0001; t += 45) {
+      progress(ctx, t, '正在分析声音')
       const d = Math.min(45, total - t),
         b = await mix(stems, p.settings, t, d)
       if (cancelled || !$('modal').open) return
@@ -27,7 +29,9 @@ export async function speech(ctx, kind) {
         r = b.getChannelData(1),
         pcm = new Int16Array(Math.floor(l.length / 3))
       for (let j = 0, i = 0; j < pcm.length; j++, i += 3)
-        pcm[j] = Math.round(clamp((l[i] + l[i + 1] + l[i + 2] + r[i] + r[i + 1] + r[i + 2]) / 6, -1, 1) * 32767)
+        pcm[j] = Math.round(
+          clamp((l[i] + l[i + 1] + l[i + 2] + r[i] + r[i + 1] + r[i + 2]) / 6, -1, 1) * 32767,
+        )
       if (kind === 'gaps') {
         for (let j = 0; j < pcm.length; j += 320) {
           let sum = 0

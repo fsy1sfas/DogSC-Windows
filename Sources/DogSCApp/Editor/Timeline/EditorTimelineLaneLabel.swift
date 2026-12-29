@@ -4,7 +4,7 @@ import SwiftUI
 /// slots. Different title lengths never move icons, actions or row boundaries.
 struct EditorTimelineLaneLabel: View {
     let title: String
-    let symbol: String
+    let symbol: TimelineGlyph.Kind
     var tint: Color = EditorTheme.chrome(0.48)
     var onHide: (() -> Void)?
     var horizontalInset: CGFloat = EditorTimelineLabelMetrics.inset
@@ -14,52 +14,88 @@ struct EditorTimelineLaneLabel: View {
     var count: Int? = nil
     /// The main track reads as the primary row.
     var emphasized = false
+    var fold: (() -> Void)?
+    var folded = false
+    var lock: Binding<Bool>?
+    var reservesMenu = false
+    var showsFilm: Bool?
     @State private var isHovered = false
 
     var body: some View {
-        // Mockup `.th`: a plain tertiary glyph, the name, and the count. The
-        // lane hue lives on the clips, not the header.
         HStack(spacing: EditorTimelineLabelMetrics.spacing) {
-            EditorSymbol(symbol, size: EditorTimelineLabelMetrics.icon)
-                .foregroundStyle(emphasized ? EditorTheme.secondaryText : EditorTheme.tertiaryText)
+            let locked = lock?.wrappedValue == true
+            TimelineGlyph(kind: collapsed && locked ? .locked : symbol, size: EditorTimelineLabelMetrics.icon)
+                .foregroundStyle(collapsed && locked ? EditorTheme.focus : tint)
                 .frame(width: EditorTimelineLabelMetrics.icon, height: EditorTimelineLabelMetrics.icon)
                 .accessibilityHidden(true)
             if !collapsed {
                 Text(appLocalized(title))
-                    .font(.appUI(size: 12.5, weight: emphasized ? .medium : .regular))
-                    .foregroundStyle(emphasized || isHovered ? EditorTheme.primaryText : EditorTheme.secondaryText)
+                    .font(.appUI(size: 11.5, weight: emphasized ? .semibold : .medium))
+                    .foregroundStyle(EditorTheme.primaryText)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.86)
+                    .allowsTightening(true)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .transition(.opacity.combined(with: .offset(x: -6)))
-                if let count, count > 0 {
-                    EditorTimelineLabelCount(count: count)
-                        .opacity(isHovered && onHide != nil ? 0 : 1)
+                HStack(spacing: 0) {
+                    if let lock {
+                        let label = String(format: appLocalized(locked ? "解锁“%@”" : "锁定“%@”"), appLocalized(title))
+                        Button { lock.wrappedValue.toggle() } label: {
+                            TimelineGlyph(kind: locked ? .locked : .unlocked, size: 14)
+                                .foregroundStyle(locked ? EditorTheme.focus : EditorTheme.secondaryText.opacity(isHovered ? 1 : 0.74))
+                                .frame(width: 20, height: 22)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
+                        .help(label)
+                        .accessibilityLabel(label)
+                        .accessibilityAddTraits(.isToggle)
+                        .accessibilityValue(appLocalized(locked ? "已锁定" : "未锁定"))
+                    }
+                    if let onHide {
+                        let hint = showsFilm.map { appLocalized($0 ? "隐藏画面缩略图，仅显示波形" : "显示画面缩略图与波形") }
+                            ?? String(format: appLocalized("隐藏“%@”轨道；效果仍然生效"), appLocalized(title))
+                        Button(action: onHide) {
+                            TimelineGlyph(kind: showsFilm == false ? .eyeOff : .eye, size: 15)
+                                .foregroundStyle(EditorTheme.secondaryText)
+                                .frame(width: 20, height: 22)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
+                        .help(hint)
+                        .accessibilityLabel(hint)
+                    } else if reservesMenu {
+                        Color.clear.frame(width: 20, height: 1)
+                    } else if let count, count > 0 {
+                        EditorTimelineLabelCount(count: count)
+                            .frame(minWidth: lock == nil ? 0 : 20)
+                    }
                 }
             }
         }
         .padding(.leading, collapsed ? EditorTimelineLabelMetrics.collapsedInset : horizontalInset)
-        .padding(.trailing, collapsed ? 0 : horizontalInset)
+        .padding(.trailing, collapsed ? 0 : 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .clipped()
-        // The hide action takes the count's place only under the pointer,
-        // so it never takes width from the name.
-        .overlay(alignment: .trailing) {
-            if let onHide, !collapsed {
-                Button(action: onHide) {
-                    AppLineIcon(kind: .eyeOff, size: 13)
-                        .foregroundStyle(EditorTheme.tertiaryText)
-                        .frame(width: 22, height: 22)
+        .overlay(alignment: .leading) {
+            if let fold {
+                Button(action: fold) {
+                    TimelineGlyph(kind: .down, size: 10)
+                        .rotationEffect(.degrees(folded ? -90 : 0))
+                        .foregroundStyle(isHovered ? EditorTheme.primaryText : EditorTheme.tertiaryText)
+                        .padding(.leading, 2)
+                        .frame(width: folded ? nil : (collapsed ? 52 : horizontalInset),
+                               height: 24, alignment: .leading)
+                        .frame(maxWidth: folded ? .infinity : nil, alignment: .leading)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
-                .opacity(isHovered ? 1 : 0)
-                .padding(.trailing, horizontalInset - 5)
-                .help(String(format: appLocalized("隐藏“%@”轨道；效果仍然生效"), appLocalized(title)))
-                .accessibilityLabel(String(format: appLocalized("隐藏“%@”轨道"), appLocalized(title)))
+                .buttonStyle(.plain)
+                .help(appLocalized(folded ? "展开这一组" : "折叠这一组"))
+                .accessibilityLabel(appLocalized(folded ? "展开这一组" : "折叠这一组"))
             }
         }
-        .help(collapsed ? appLocalized(title) : "")
+        .help(appLocalized(title))
         .onHover { isHovered = $0 }
     }
 }
@@ -69,7 +105,7 @@ struct EditorTimelineLaneLabel: View {
 enum EditorTimelineLabelMetrics {
     static let inset: CGFloat = 12
     static let icon: CGFloat = 15
-    static let spacing: CGFloat = 8
+    static let spacing: CGFloat = 4
     /// Where names start: sub-rows (layer numbers) indent to this column.
     static var nameColumn: CGFloat { inset + icon + spacing }
     /// Centres a 15 pt glyph in the 52 pt icon-only column.
@@ -92,24 +128,51 @@ struct EditorTimelineLabelCount: View {
 
 extension EditorTimelineView {
     func timelineRowGrid(labelWidth: CGFloat) -> some View {
-        // Row lines are drawn by the rows themselves (timelineRowDivider), so
-        // they move with a lane that is being shown or hidden instead of
-        // jumping to their final place while the lanes are still animating.
-        return Canvas { context, size in
-            context.fill(
-                Path(CGRect(x: 0, y: 0, width: labelWidth, height: size.height)),
-                with: .color(EditorTheme.chromeBar)
-            )
-            var labelDivider = Path()
-            labelDivider.move(to: CGPoint(x: labelWidth - 0.5, y: 0))
-            labelDivider.addLine(to: CGPoint(x: labelWidth - 0.5, y: size.height))
-            context.stroke(labelDivider, with: .color(EditorTheme.chrome(0.07)), lineWidth: 0.5)
+        // Only the visible viewport spans these rows. Keep guides as simple
+        // rectangles so resizing can stretch them without allocating a new
+        // viewport-sized render target on each frame.
+        var guides: [CGFloat] = []
+        var top = timelineRulerHeight
+        func append(_ height: CGFloat) {
+            top += height
+            guides.append(top)
+        }
+        func post(_ lanes: [TimelineLane]) {
+            for lane in lanes {
+                let count = lane.holdsClips ? max(1, laneRows(lane).count) : 1
+                let pitch = rowPitch(for: lane)
+                for _ in 0..<count { append(pitch) }
+            }
+        }
+        post(upperLanes)
+        let pictureY = top
+        let pictureHeight = primaryTimelineHeight
+        append(pictureHeight)
+        if showsCameraSyncTimeline { append(cameraSyncTimelineHeight) }
+        if showsZoomTimeline || motionGroupFolded { append(zoomTimelineHeight) }
+        if showsScreenMotionTimeline { append(motionTimelineHeight) }
+        if showsCameraMotionTimeline { append(motionTimelineHeight) }
+        post(lowerLanes)
+        return ZStack(alignment: .topLeading) {
+            Rectangle().fill(EditorTheme.chrome(0.026))
+                .frame(height: pictureHeight)
+                .padding(.leading, labelWidth)
+                .offset(y: pictureY)
+            ForEach(guides.indices, id: \.self) { index in
+                Rectangle().fill(EditorTheme.chrome(0.085))
+                    .frame(height: 0.5)
+                    .offset(y: guides[index] - 0.5)
+            }
+            Rectangle().fill(EditorTheme.chrome(0.07))
+                .frame(width: 0.5)
+                .offset(x: labelWidth - 0.5)
         }
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
-/// SwiftUI frames, Canvas and native playhead layers must all see the same
+/// SwiftUI frames, lane dividers and native playhead layers must all see the same
 /// interpolated width. Animating only a frame leaves the latter two at the
 /// final position immediately, because time-bound geometry rejects implicit
 /// animation. Keep that protection and interpolate its input instead.

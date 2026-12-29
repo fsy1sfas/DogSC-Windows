@@ -5,6 +5,7 @@ import RecorderCore
 import SwiftUI
 
 enum AppSettingsSection: String, CaseIterable, Identifiable {
+    case overview
     case general
     case editor
     case recording
@@ -13,10 +14,14 @@ enum AppSettingsSection: String, CaseIterable, Identifiable {
     case permissions
     case about
 
+    static let shortcutsBar: [Self] = [.recording, .editor, .shortcuts]
+    static let more: [Self] = [.general, .ai, .permissions, .about]
+
     var id: Self { self }
 
     var label: String {
         switch self {
+        case .overview: appLocalized("体验设置")
         case .general: appLocalized("通用")
         case .editor: appLocalized("编辑与导出")
         case .recording: appLocalized("录制")
@@ -27,13 +32,13 @@ enum AppSettingsSection: String, CaseIterable, Identifiable {
         }
     }
 
-    var icon: AppLineIcon.Kind? {
+    var icon: AppLineIcon.Kind {
         switch self {
-        case .general: .settings
+        case .overview, .general: .settings
         case .editor: .editorLayout
         case .recording: .record
         case .ai: .sparkle
-        case .shortcuts: nil
+        case .shortcuts: .keyboard
         case .permissions: .shield
         case .about: .info
         }
@@ -42,28 +47,17 @@ enum AppSettingsSection: String, CaseIterable, Identifiable {
 
 @MainActor
 final class AppSettingsNavigation: ObservableObject {
-    private(set) var entryEdge = Edge.bottom
-    @Published var selectedSection = AppSettingsSection.general {
-        didSet {
-            guard oldValue != selectedSection else { return }
-            entryEdge = editorSwapEdge(from: oldValue, to: selectedSection, in: AppSettingsSection.allCases, vertical: true)
-        }
-    }
+    @Published var selectedSection = AppSettingsSection.overview
 }
 
-/// The settings window: categories on the left, one setting per row on the
-/// right, the same controls as the editor.
 struct AppSettingsView: View {
     @ObservedObject private var languageSettings = AppLanguageSettings.shared
-    @ObservedObject private var updateController = AppUpdateController.shared
-    /// The tallest the window may become on this screen.
-    var contentHeight: CGFloat = AppSettingsWindowController.contentHeight
     @ObservedObject var navigation = AppSettingsNavigation()
-    /// The window reports the content height it needs.
-    var onPreferredHeightChange: (CGFloat) -> Void = { _ in }
+    var close: () -> Void = { NSApp.keyWindow?.performClose(nil) }
 
     @AppStorage(AppPreferences.exportCompletionSoundEnabledKey)
     private var exportCompletionSoundEnabled = true
+    @AppStorage(AppPreferences.recordsKeyboardHintsKey) private var recordsKeyboardHints = false
     @AppStorage(AppPreferences.audioLoudnessNormalizationEnabledKey)
     private var audioLoudnessNormalizationEnabled = true
     @AppStorage(AppPreferences.previewResolutionModeKey)
@@ -81,7 +75,7 @@ struct AppSettingsView: View {
     @AppStorage(AppPreferences.recordingHidesDesktopIconsKey)
     private var recordingHidesDesktopIcons = false
     @State private var scrollPositions = AppScrollPositionMemory<AppSettingsSection>()
-    @AppStorage(RecorderCountdown.preference) private var recordingCountdown = false
+    @AppStorage(RecorderCountdown.openEditor) private var opensEditorAfterTake = false
     @AppStorage(AppPreferences.recordingHidesDockKey)
     private var recordingHidesDock = false
     @AppStorage(AppPreferences.appearancePreferenceKey)
@@ -100,6 +94,7 @@ struct AppSettingsView: View {
     @State private var libraryFolder = AssetLibrary.shared.folder
     @State private var exportFolder = AppPreferences.exportDirectoryURL
     @State private var fileLocationError: String?
+    @State private var privacyLaunchFailed = false
 
     @State private var hasScreenRecordingPermission = CGPreflightScreenCaptureAccess()
     @State private var hasAccessibilityPermission = AXIsProcessTrusted()
@@ -115,29 +110,41 @@ struct AppSettingsView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar
-            Rectangle().fill(EditorTheme.chrome(0.075)).frame(width: 1)
-            let section = navigation.selectedSection
-            AppPageSwap(id: section, from: navigation.entryEdge) {
-                AppKeyboardFocusScrollView(savedPosition: scrollPositions.position(for: section)) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        pageContent(for: section)
+        let section = navigation.selectedSection
+        VStack(spacing: 0) {
+            header(section)
+            rule.padding(.horizontal, 23)
+            AppPageSwap(id: section, from: section == .overview ? .leading : .trailing) {
+                if section == .overview {
+                    SettingsOverview(
+                        previewResolution: $previewResolutionMode,
+                        opensEditor: $opensEditorAfterTake,
+                        snapping: $timelineSnappingEnabled,
+                        missingPermissions: !requiredPermissionsReady,
+                        open: { navigation.selectedSection = $0 },
+                        close: close
+                    )
+                } else {
+                    AppKeyboardFocusScrollView(savedPosition: scrollPositions.position(for: section)) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            pageContent(for: section)
+                        }
+                        .frame(maxWidth: 710, alignment: .leading)
+                        .padding(.horizontal, 23)
+                        .padding(.top, 6)
+                        .padding(.bottom, 24)
+                        .frame(maxWidth: .infinity)
                     }
-                    .padding(.horizontal, 34)
-                    .padding(.top, 28)
-                    .padding(.bottom, 30)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .scrollIndicators(.automatic)
                 }
-                .scrollIndicators(.automatic)
             }
-            .background(EditorTheme.panelSurface)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: AppSettingsWindowController.contentWidth, height: contentHeight)
-        .background(EditorTheme.panelSurface)
+        .frame(idealWidth: AppSettingsWindowController.preferredSize.width,
+               idealHeight: AppSettingsWindowController.preferredSize.height)
+        .background(EditorTheme.toolSurface)
         .ignoresSafeArea(.container, edges: .top)
         .appControlFocusAppearance()
-        .onAppear { onPreferredHeightChange(AppSettingsWindowController.contentHeight) }
         .onChange(of: appearancePreference) { _, _ in
             AppPreferences.applyAppearancePreferenceToOpenWindows()
         }
@@ -161,7 +168,7 @@ struct AppSettingsView: View {
         .onAppear {
             languageSettings.refreshFromPreferences()
             refreshPermissionStates()
-            updateController.startIfEligible()
+            AppUpdateController.shared.startIfEligible()
         }
         .onChange(of: navigation.selectedSection) { _, section in
             if section == .permissions { refreshPermissionStates() }
@@ -174,37 +181,44 @@ struct AppSettingsView: View {
         }
     }
 
-    // MARK: - Sidebar
-
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Color.clear.frame(height: 44) // traffic lights
-            ForEach(AppSettingsSection.allCases.filter { $0 != .about }) { section in
-                sidebarItem(section)
-            }
-            Spacer(minLength: 0)
-            sidebarItem(.about)
-        }
-        .appSelectionIndicator(navigation.selectedSection) {
-            EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: EditorInterfaceRadius.row, style: .continuous))
-        }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 12)
-        .frame(width: 200)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(EditorTheme.backgroundDeep)
+    private var rule: some View {
+        Rectangle().fill(EditorTheme.chrome(0.10)).frame(height: 0.5)
     }
 
-    private func sidebarItem(_ section: AppSettingsSection) -> some View {
-        SettingsSidebarRow(
-            section: section,
-            selected: navigation.selectedSection == section,
-            showsAlertDot: section == .permissions && !requiredPermissionsReady
-        ) {
-            if navigation.selectedSection != section {
-                navigation.selectedSection = section
+    private func header(_ section: AppSettingsSection) -> some View {
+        HStack(spacing: 12) {
+            if section != .overview {
+                headerButton(.arrowLeft, label: "返回", id: "back") {
+                    navigation.selectedSection = .overview
+                }
             }
+            Text(section.label)
+                .font(.appUI(size: 19, weight: .semibold))
+                .foregroundStyle(EditorTheme.primaryText)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            EditorAppearanceToggleButton()
+            headerButton(.close, label: "关闭", id: "close", action: close)
         }
+        .frame(height: 61)
+        .padding(.horizontal, 23)
+    }
+
+    private func headerButton(_ icon: AppLineIcon.Kind, label: String, id: String,
+                              action: @escaping () -> Void) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return Button(action: action) {
+            AppLineIcon(kind: icon, size: 14)
+                .foregroundStyle(EditorTheme.primaryText)
+                .frame(width: 29, height: 29)
+                .background(EditorTheme.chrome(0.045), in: shape)
+                .contentShape(shape)
+        }
+        .buttonStyle(EditorToolbarPressButtonStyle())
+        .accessibilityLabel(appLocalized(label))
+        .accessibilityIdentifier("settings.\(id)")
+        .help(appLocalized(label))
     }
 
     // MARK: - Pages
@@ -212,6 +226,7 @@ struct AppSettingsView: View {
     @ViewBuilder
     private func pageContent(for section: AppSettingsSection) -> some View {
         switch section {
+        case .overview: EmptyView()
         case .general: generalPage
         case .editor: editorPage
         case .recording: recordingPage
@@ -224,15 +239,13 @@ struct AppSettingsView: View {
 
     @ViewBuilder
     private var generalPage: some View {
-        SettingsPageHeader(title: "通用", lead: "语言、外观和文件放在哪里")
         SettingsGroup {
             SettingsRow("语言") { SettingsLanguageMenu() }
             SettingsRow("外观", last: true) {
-                AppSegmentedChoice(options: [.system, .light, .dark], selection: $appearancePreference,
-                                   label: { $0.label }, optionMinWidth: 64)
+                AppearanceChoices(preference: $appearancePreference)
             }
         }
-        SettingsGroup("文件") {
+        SettingsGroup("文件", icon: .folder) {
             SettingsRow("项目保存在", detail: "新录制自动存到这里") {
                 SettingsPathControl(url: projectsFolder, action: chooseProjectsFolder)
             }
@@ -245,8 +258,7 @@ struct AppSettingsView: View {
 
     @ViewBuilder
     private var editorPage: some View {
-        SettingsPageHeader(title: "编辑与导出", lead: "编辑器的默认行为和导出位置")
-        SettingsGroup("编辑") {
+        SettingsGroup("编辑", icon: .scissors) {
             SettingsRow("默认预览画质", detail: "编辑器里也可以随时切换") {
                 AppSegmentedChoice(options: [.low, .full], selection: $previewResolutionMode,
                                    label: { $0.label }, optionMinWidth: 64)
@@ -264,7 +276,7 @@ struct AppSettingsView: View {
                 .disabled(didResetWindowState)
             }
         }
-        SettingsGroup("导出") {
+        SettingsGroup("导出", icon: .export) {
             SettingsRow("导出到") {
                 SettingsPathControl(url: exportFolder, action: chooseExportFolder)
             }
@@ -293,6 +305,7 @@ struct AppSettingsView: View {
                     .accessibilityLabel(appLocalized("导出完成提示音"))
             }
         }
+        ExportCacheSettings()
         fileLocationErrorText
     }
 
@@ -302,8 +315,8 @@ struct AppSettingsView: View {
 
     @ViewBuilder
     private var recordingPage: some View {
-        SettingsPageHeader(title: "录制", lead: "新录制默认带上哪些声音和画面")
-        SettingsGroup {
+        SettingsPageLead(text: "下次开始录制时使用这些设置")
+        SettingsGroup("声音与镜头", icon: .waveform) {
             SettingsRow("录制系统声音", detail: "电脑播放的声音") {
                 EditorToggle(isOn: $recordsSystemAudioByDefault)
                     .accessibilityLabel(appLocalized("录制系统声音"))
@@ -333,14 +346,23 @@ struct AppSettingsView: View {
                     .accessibilityLabel(appLocalized("摄像头悬浮窗"))
             }
         }
-        SettingsGroup("画面") {
+        SettingsGroup("录制选项", icon: .record) {
             SettingsRow("录制帧率", detail: "30 帧节省空间，60 帧适合快速运动") {
                 AppSegmentedChoice(options: [OutputFrameRate.fps30.rawValue, OutputFrameRate.fps60.rawValue],
                                    selection: $recordingFrameRate, label: { "\($0)" }, optionMinWidth: 64)
             }
-            SettingsRow("开录前倒计时 3 秒") {
-                EditorToggle(isOn: $recordingCountdown)
-                    .accessibilityLabel(appLocalized("开录前倒计时 3 秒"))
+            SettingsRow("倒计时") { CountdownChoice() }
+            SettingsRow("记录键盘提示", detail: "仅在录制时记录常用 ⌘ 快捷键和可编辑区域的敲击时间。跳过安全输入，不保存文字。录完可在「全片 → 按键」管理。") {
+                EditorToggle(isOn: $recordsKeyboardHints).accessibilityLabel(appLocalized("记录键盘提示"))
+            }
+            SettingsRow("录完直接进入剪辑台", last: true) {
+                EditorToggle(isOn: $opensEditorAfterTake)
+                    .accessibilityLabel(appLocalized("录完直接进入剪辑台"))
+            }
+        }
+        SettingsGroup("桌面与指针", icon: .display) {
+            SettingsRow("显示鼠标与点击", detail: "仍保留指针轨迹，可在剪辑台更改显示方式。") {
+                RecordingPointerChoice()
             }
             SettingsRow("隐藏桌面图标", detail: "录制时自动隐藏") {
                 EditorToggle(isOn: $recordingHidesDesktopIcons)
@@ -359,12 +381,22 @@ struct AppSettingsView: View {
 
     @ViewBuilder
     private var permissionsPage: some View {
-        SettingsPageHeader(title: "权限", lead: "录屏需要两项权限，其余按需开启")
+        SettingsPageLead(text: "录屏需要两项权限，其余按需开启")
         let items = permissionItems
-        ForEach(items) { item in
-            SettingsPermissionRow(item: item, last: item.id == items.last?.id) {
-                openPrivacySettings(item.pane)
+        ForEach([true, false], id: \.self) { required in
+            let rows = items.filter { $0.required == required }
+            SettingsGroup(required ? "必需" : "可选", icon: required ? .shield : .sliders) {
+                ForEach(rows) { item in
+                    SettingsPermissionRow(item: item, last: item.id == rows.last?.id) {
+                        privacyLaunchFailed = !AppSettingsWindowController.shared.openPrivacySettings(item.pane)
+                    }
+                }
             }
+        }
+        if privacyLaunchFailed {
+            Text(appLocalized("未能打开系统设置。请前往「隐私与安全性」手动开启权限。"))
+                .font(.appUI(size: 12.5))
+                .foregroundStyle(EditorTheme.destructiveText)
         }
     }
 
@@ -383,7 +415,7 @@ struct AppSettingsView: View {
             SettingsPermissionItem(title: "屏幕录制", detail: "录下屏幕画面", icon: .display, required: true,
                                    status: hasScreenRecordingPermission ? .granted : .missing,
                                    pane: "Privacy_ScreenCapture"),
-            SettingsPermissionItem(title: "辅助功能", detail: "记录鼠标点击，用来自动缩放", icon: .cursor, required: true,
+            SettingsPermissionItem(title: "辅助功能", detail: "记录点击以自动缩放，开启按键提示后识别输入框", icon: .cursor, required: true,
                                    status: hasAccessibilityPermission ? .granted : .missing,
                                    pane: "Privacy_Accessibility"),
             SettingsPermissionItem(title: "摄像头", detail: "录制时拍摄自己", icon: .lens, required: false,
@@ -422,13 +454,6 @@ struct AppSettingsView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             isPlayingSoundPreview = false
         }
-    }
-
-    private func openPrivacySettings(_ section: String) {
-        guard let url = URL(
-            string: "x-apple.systempreferences:com.apple.preference.security?\(section)"
-        ) else { return }
-        NSWorkspace.shared.open(url)
     }
 
     private func refreshPermissionStates() {
@@ -490,50 +515,74 @@ struct AppSettingsView: View {
     }
 }
 
-/// Isolated sidebar item so hover transitions never rebuild the active Settings page.
-private struct SettingsSidebarRow: View {
-    let section: AppSettingsSection
-    let selected: Bool
-    let showsAlertDot: Bool
-    let action: () -> Void
-    @State private var isHovered = false
+/// Miniature working surfaces use the editor inks. The split sample belongs
+/// to Follow System and stays distinct regardless of the current scheme.
+private struct AppearanceChoices: View {
+    @Binding var preference: AppAppearancePreference
 
     var body: some View {
-        let hovered = isHovered && !selected
-        let shape = RoundedRectangle(cornerRadius: EditorInterfaceRadius.row, style: .continuous)
-        Button(action: action) {
-            HStack(spacing: 9) {
-                Group {
-                    if let icon = section.icon {
-                        AppLineIcon(kind: icon, size: 16)
-                    } else {
-                        EditorSymbol("keyboard", size: 16).font(.system(size: 13))
+        HStack(spacing: 8) {
+            ForEach(AppAppearancePreference.allCases) { option in
+                let selected = preference == option
+                Button { preference = option } label: {
+                    VStack(spacing: 6) {
+                        ZStack {
+                            illustration.environment(\.colorScheme, option == .dark ? .dark : .light)
+                            if option == .system {
+                                illustration.environment(\.colorScheme, .dark)
+                                    .mask(alignment: .trailing) { Rectangle().frame(width: 37) }
+                            }
+                        }
+                        .frame(width: 74, height: 44)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(EditorTheme.hairline, lineWidth: 1)
+                        }
+                        .appSelectionAnchor(selected)
+                        Text(option.label)
+                            .lineLimit(1)
+                            .font(.appUI(size: 12, weight: .medium))
+                            .foregroundStyle(selected ? EditorTheme.focus : EditorTheme.bodyText)
                     }
+                    .padding(4)
                 }
-                .frame(width: 16, height: 16)
-                Text(section.label)
-                    .font(.appUI(size: 13.5, weight: .medium))
-                Spacer(minLength: 0)
-                if showsAlertDot {
-                    Circle().fill(EditorTheme.destructiveText).frame(width: 6, height: 6)
-                        .accessibilityLabel(appLocalized("有权限未开启"))
-                }
+                .buttonStyle(.editorToolbarPress)
+                .accessibilityLabel(option.label)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
-            .foregroundStyle(selected || hovered ? EditorTheme.primaryText : EditorTheme.secondaryText)
-            .padding(.horizontal, 9)
-            .frame(height: 32)
-            .background {
-                shape.fill(EditorTheme.chrome(hovered ? EditorStateWash.hover : 0))
-                    .animation(SpringMotion.micro, value: hovered)
-            }
-            .contentShape(shape)
         }
-        .buttonStyle(.plain)
-        .appSelectionAnchor(selected)
-        .appButtonKeyboardFocus(in: shape)
-        .onHover { isHovered = $0 }
-        .accessibilityLabel(section.label)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("settings.section.\(section.rawValue)")
+        .appSelectionIndicator(preference) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .inset(by: -3)
+                .stroke(EditorTheme.accent, lineWidth: 2)
+        }
+    }
+
+    private var illustration: some View {
+        VStack(spacing: 3) {
+            HStack(spacing: 2) {
+                ForEach(0..<3, id: \.self) { _ in
+                    Circle().fill(EditorTheme.chrome(0.28)).frame(width: 3, height: 3)
+                }
+                Spacer()
+                Capsule().fill(EditorTheme.accent).frame(width: 12, height: 4)
+            }
+            HStack(spacing: 4) {
+                VStack(spacing: 3) {
+                    ForEach(0..<3, id: \.self) { index in
+                        Capsule().fill(index == 0 ? EditorTheme.accent : EditorTheme.chrome(0.16))
+                            .frame(width: 12, height: 3)
+                    }
+                    Spacer(minLength: 0)
+                }
+                RoundedRectangle(cornerRadius: 3).fill(EditorTheme.chrome(0.1))
+                RoundedRectangle(cornerRadius: 2).fill(EditorTheme.chrome(0.08)).frame(width: 12)
+            }
+            Capsule().fill(EditorTheme.chrome(0.15)).frame(height: 4)
+        }
+        .padding(5)
+        .background(EditorTheme.panelSurface)
+        .accessibilityHidden(true)
     }
 }

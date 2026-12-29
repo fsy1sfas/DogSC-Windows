@@ -3,7 +3,7 @@ const fs = require('node:fs'),
   assert = require('node:assert/strict')
 const root = path.resolve(__dirname, '..')
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8')
-const baseline = '532241918aa390b93f94ccc7608ec8f4ce234999'
+const baseline = 'f57b46968b81fbf4bed287fe6e5ee68eb65639bc'
 const repo = 'https://github.com/laogou717/dogsc/blob/' + baseline + '/'
 const refs = {
   D: 'docs/design-system.md',
@@ -35,12 +35,59 @@ for (const line of read('checks/cases.txt').split(/\r?\n/)) {
   if (line && !line.startsWith('#')) put(...line.split('|'))
 }
 group = '快捷键与手势'
-let count = 0
+const stable = require('./stable-ids.json')
+const commands = [
+  'play',
+  'previousFrame',
+  'backFive',
+  null,
+  null,
+  null,
+  'split',
+  'trimBefore',
+  'trimAfter',
+  'remove',
+  null,
+  null,
+  null,
+  'copy',
+  'pasteAttributes',
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  'exportSelection',
+]
+const shortcuts = read('../Sources/DogSCApp/Editor/Shell/EditorShortcuts.swift').split(/\r?\n/)
+const rows = read('../' + refs.KEY).split(/\r?\n/)
+const used = new Set()
+function keyCase(n, key, title, line) {
+  put(
+    'KEY-' + String(n).padStart(2, '0'),
+    1,
+    'KEY:' + line,
+    '待测',
+    '聚焦编辑器，操作 ' + key.replaceAll('⌘', 'Ctrl+').replaceAll('⌥', 'Alt+').replaceAll('⇧', 'Shift+'),
+    title,
+    '同时在文本输入框内复测，不能误触时间线',
+  )
+}
+for (const [i, [key, title]] of stable.keys.entries()) {
+  const tag = commands[i] ? 'Entry(.' + commands[i] + ')' : 'keys: "' + key + '"'
+  const n = rows.findIndex((s) => s.includes(tag))
+  if (n < 0) throw Error('请核对快捷键 ' + key)
+  used.add(n)
+  keyCase(i + 1, key, title, n + 1)
+}
+let count = stable.keys.length
 read('../' + refs.KEY)
   .split(/\r?\n/)
   .forEach((line, i) => {
     const m = line.match(/Entry\(keys: "([^"]+)", action: "([^"]+)"/)
-    if (!m) return
+    if (!m || used.has(i)) return
     const n = ++count
     const status = '待测'
     put(
@@ -53,7 +100,12 @@ read('../' + refs.KEY)
       '同时在文本输入框内复测，不能误触时间线',
     )
   })
-assert.equal(count, 31, 'Review the updated Mac shortcuts')
+for (const [i, line] of rows.entries())
+  for (const [, cmd] of line.matchAll(/Entry\(\.(\w+)\)/g)) {
+    if (commands.includes(cmd)) continue
+    const title = shortcuts.find((x) => x.includes('case .' + cmd + ': "'))?.split('"')[1]
+    if (title) keyCase(++count, title, title, i + 1)
+  }
 group = 'MCP 工具'
 const names = new Set(require('../mcp.cjs').tools.map((x) => x.name))
 const notes = {
@@ -87,6 +139,9 @@ const notes = {
   settings_get: '对照画布、音频、光标和输出设置',
   settings_set: '批量修改偏好，越界值拒绝',
   app_help: '回答可用的 Windows 操作路径，不虚构命令',
+  marker_add: '添加带名称的标记或范围并检查撤销',
+  canvas_review: '授权后检查有序帧与还原播放头',
+  audio_preview_cuts: '检查口播剪切建议，不改动时间线',
   canvas_snapshot: '核对指定时间的图片及像素尺寸',
   audio_transcribe: '本地测试音生成带时间码听写',
   audio_analyze_edits: '检测受控录音中的已知停顿',
@@ -102,8 +157,10 @@ read('../' + refs.MCP)
     if (!m) return
     const key = m[1]
     assert(notes[key], key)
+    assert(stable.tools.includes(key))
+    tools++
     put(
-      'MCP-' + String(++tools).padStart(2, '0'),
+      'MCP-' + String(1 + stable.tools.indexOf(key)).padStart(2, '0'),
       1,
       'MCP:' + (i + 1),
       names.has(key) ? '待测' : '缺失',
@@ -112,5 +169,5 @@ read('../' + refs.MCP)
       names.has(key) ? '已注册，尚未逐项对照参数与返回值' : 'Windows 未注册此接口',
     )
   })
-assert.equal(tools, 36)
+assert.equal(tools, 39)
 module.exports = { cases, baseline, root }

@@ -317,12 +317,19 @@ extension CanvasPreview {
                                 if overlayDragSelection != selection {
                                     onCanvasFocused()
                                     overlayDragSelection = selection
-                                    overlayDragOrigin = NormalizedPoint(x: 0, y: editorStore.project.timeline.subtitleStyle.bottomMargin)
+                                    overlayDragOrigin = NormalizedPoint(x: 0, y: subtitle.style.bottomMargin)
                                     editorStore.beginInteraction(tool: .select, selection: selection)
                                 }
                                 guard let origin = overlayDragOrigin else { return }
                                 let margin = min(max(origin.y - value.translation.height / max(canvasSize.height, 1), 0.01), 0.9)
-                                editorStore.updateInteraction { $0.timeline.subtitleStyle.bottomMargin = margin }
+                                let ids = Set(editorStore.groupSelection.compactMap { item -> UUID? in
+                                    if case let .subtitle(id) = item { return id }; return nil
+                                })
+                                editorStore.updateInteraction {
+                                    $0.timeline.updateSubtitleStyle(ids: ids.contains(subtitle.cueID) ? ids : [subtitle.cueID]) {
+                                        $0.bottomMargin = margin
+                                    }
+                                }
                             }
                         }
                         .onEnded { value in
@@ -810,33 +817,13 @@ extension CanvasPreview {
                         .first(where: { $0.id == id })?.rotationDegrees else {
                         return
                     }
-                    stickerRotationOrigin = StickerRotationGestureOrigin(
-                        id: id,
-                        rotationDegrees: degrees,
-                        center: center,
-                        handle: handle,
-                        handleAngle: atan2(
-                            handle.y - center.y,
-                            handle.x - center.x
-                        )
-                    )
+                    stickerRotationOrigin = CanvasRotationOrigin(
+                        id: id, rotationDegrees: degrees, center: center, handle: handle)
                     editorStore.beginInteraction(tool: .select, selection: selection)
                 }
                 guard let origin = stickerRotationOrigin,
                       origin.id == id else { return }
-                let pointer = CGPoint(
-                    x: origin.handle.x + value.translation.width,
-                    y: origin.handle.y + value.translation.height
-                )
-                let pointerAngle = atan2(
-                    pointer.y - origin.center.y,
-                    pointer.x - origin.center.x
-                )
-                let angleDelta = normalizedStickerRotationRadians(
-                    pointerAngle - origin.handleAngle
-                )
-                let proposed = origin.rotationDegrees + angleDelta * 180 / .pi
-                let degrees = snappedStickerRotationDegrees(proposed)
+                let degrees = origin.degrees(for: value.translation)
                 editorStore.updateInteraction { project in
                     guard let index = project.timeline.stickerClips.firstIndex(
                         where: { $0.id == id }
@@ -855,26 +842,6 @@ extension CanvasPreview {
                     onError(error.localizedDescription)
                 }
             }
-    }
-
-    func normalizedStickerRotationRadians(_ radians: Double) -> Double {
-        var value = radians.truncatingRemainder(dividingBy: 2 * .pi)
-        if value > .pi { value -= 2 * .pi }
-        if value < -.pi { value += 2 * .pi }
-        return value
-    }
-
-    func snappedStickerRotationDegrees(_ proposed: Double) -> Double {
-        var normalized = proposed.truncatingRemainder(dividingBy: 360)
-        if normalized > 180 { normalized -= 360 }
-        if normalized < -180 { normalized += 360 }
-        let anchors = [-180.0, -90, 0, 90, 180]
-        if let nearest = anchors.min(by: {
-            abs(normalized - $0) < abs(normalized - $1)
-        }), abs(normalized - nearest) <= 3 {
-            return nearest
-        }
-        return normalized
     }
 
     func mosaicSourceDelta(

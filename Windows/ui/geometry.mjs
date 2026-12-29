@@ -151,7 +151,7 @@ export function createGuides(ctx) {
     if (o.type === '缩放') {
       const [x, y] = view.at(o.x, o.y)
       body +=
-        '<circle cx="' + x * w + '" cy="' + y * h + '" r="9" stroke="#ff9060" fill="none" stroke-width="2"/>'
+        '<circle cx="' + x * w + '" cy="' + y * h + '" r="9" stroke="#2876da" fill="none" stroke-width="2"/>'
     }
     for (const [axis, values] of Object.entries(guides))
       for (const v of values) {
@@ -178,12 +178,16 @@ export function createGuides(ctx) {
   function grab(o, ev) {
     const r = $('view').getBoundingClientRect()
     const corner = handles(o, mapping).find(
-      ({ pt: [x, y] }) => Math.hypot(x * r.width + r.left - ev.clientX, y * r.height + r.top - ev.clientY) < 13,
+      ({ pt: [x, y] }) =>
+        Math.hypot(x * r.width + r.left - ev.clientX, y * r.height + r.top - ev.clientY) < 13,
     )
     const point = local(ev, o)
     if (!point) return
     const offset = point.map((p, i) => (i ? p - o.y : p - o.x))
-    if (o.type === '缩放' || Math.abs(offset[0]) > (o.w || 0.5) / 2 || Math.abs(offset[1]) > (o.h || 0.25) / 2)
+    if (
+      o.type !== '缩放' &&
+      (Math.abs(offset[0]) > (o.w || 0.5) / 2 || Math.abs(offset[1]) > (o.h || 0.25) / 2)
+    )
       offset.fill(0)
     return {
       o,

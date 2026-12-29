@@ -10,8 +10,9 @@ import UniformTypeIdentifiers
 
 /// One undoable edit of the timeline from an inspector control.
 @MainActor
-func commitTimelineEdit(_ store: EditorStore, action: String, _ body: @escaping (inout ProjectTimeline) -> Void) {
-    _ = store.beginContinuousInteraction(commandScope: .selection)
+func commitTimelineEdit(_ store: EditorStore, action: String, scope: EditorInteractionCommandScope = .selection,
+                        _ body: @escaping (inout ProjectTimeline) -> Void) {
+    _ = store.beginContinuousInteraction(commandScope: scope)
     store.updateInteraction { project in body(&project.timeline) }
     do { _ = try store.commitInteraction(actionName: action) }
     catch {
@@ -20,27 +21,60 @@ func commitTimelineEdit(_ store: EditorStore, action: String, _ body: @escaping 
     }
 }
 
+/// Use the same settings for insertion and slider reset. A short
+/// excerpt reserves part of its duration at full level between the two fades.
+struct EditorAudioClipDefaults {
+    let volume: Double
+    let fadeIn: TimeInterval
+    let fadeOut: TimeInterval
+
+    init(kind: AudioClipKind, scoreDuration: TimeInterval = .infinity) {
+        if kind == .voiceover {
+            volume = 0.9
+            fadeIn = 0.015
+            fadeOut = 0.04
+            return
+        }
+        let music = kind == .music
+        volume = music ? 0.4 : 0.9
+        fadeIn = music ? min(0.8, scoreDuration / 4) : 0
+        fadeOut = music ? min(1.5, scoreDuration / 3) : 0
+    }
+
+    init(_ clip: AudioClip) {
+        self.init(kind: clip.kind, scoreDuration: clip.timing.duration)
+    }
+}
+
 extension EditorStore {
     /// EDT-054: music or effect at the playhead, as long as the file allows.
     func addAudioClip(sourcePath: String, kind: AudioClipKind, at time: TimeInterval, outputDuration: TimeInterval,
-                      sourceRange: ClosedRange<TimeInterval>? = nil) throws -> UUID {
-        let start = min(max(time, 0), max(outputDuration - 0.25, 0))
+                      sourceRange: ClosedRange<TimeInterval>? = nil, lane: Int? = nil) throws -> UUID {
         let fileDuration = Self.mediaFileDurationSeconds(at: ProjectFiles.url(sourcePath))
-        let whole = fileDuration.isFinite && fileDuration > 0 ? fileDuration : 10
-        let wanted = sourceRange.map { max($0.upperBound - $0.lowerBound, 0.05) } ?? whole
-        let length = max(min(wanted, outputDuration - start), 0.25)
-        let clip = AudioClip(
-            timing: OverlayTiming(startTime: start, duration: length),
+        let whole = fileDuration.isFinite && fileDuration > 0 ? fileDuration : sourceRange?.upperBound ?? 10
+        let range = try AudioDropPlacement.sourceSpan(sourceRange, duration: whole)
+        let wanted = range.upperBound - range.lowerBound
+        let timing = AudioDropPlacement.timing(at: time, length: wanted, duration: outputDuration)
+        let defaults = EditorAudioClipDefaults(kind: kind, scoreDuration: timing.duration)
+        var clip = AudioClip(
+            timing: timing,
             sourcePath: sourcePath,
-            sourceStart: max(sourceRange?.lowerBound ?? 0, 0),
-            volume: kind == .music ? 0.4 : 0.9,
-            fadeIn: kind == .music ? 0.8 : 0,
-            fadeOut: kind == .music ? 1.5 : 0,
+            sourceStart: range.lowerBound,
+            volume: defaults.volume, fadeIn: defaults.fadeIn, fadeOut: defaults.fadeOut,
             kind: kind
         )
         var timeline = project.timeline
+        // Prefer the previewed row. Recheck overlap now that the file's
+        // exact duration is known. The store validates track locks on commit.
+        clip.lane = AudioDropPlacement.lane(for: clip.timing, preferred: lane ?? clip.lane,
+            clips: timeline.audioClips, locks: lane == nil ? [] : trackLocks.tracks)
         timeline.audioClips.append(clip)
-        try replaceTimeline(with: timeline, actionName: kind == .music ? "添加音乐" : "添加音效")
+        let title: String = switch kind {
+        case .music: "添加音乐"
+        case .voiceover: "添加旁白"
+        case .effect: "添加音效"
+        }
+        try replaceTimeline(with: timeline, actionName: title)
         selection = .audioClip(clip.id)
         return clip.id
     }
@@ -67,26 +101,38 @@ extension EditorStore {
         return asset
     }
 
-    /// Ordinary imports are references. Cross-project library placements own a local copy.
+    /// Ordinary imports and favorite videos reference the existing file.
     @discardableResult
-    func importMediaAssets(_ urls: [URL], library: AssetLibrary? = nil, keepingInProject: Bool = false) -> [MediaAsset] {
+    func importMediaAssets(_ urls: [URL], library: AssetLibrary? = nil, keepingInProject: Bool = false,
+                           into folderID: UUID? = nil) -> [MediaAsset] {
+        let recordingProjects = urls.filter { $0.pathExtension.lowercased() == "dogscproject" }
+        let files = urls.filter { $0.pathExtension.lowercased() != "dogscproject" }
         var timeline = project.timeline
+        let result = stageMediaAssets(files, in: &timeline, library: library, keepingInProject: keepingInProject)
+        if let folderID { timeline.mediaFolders.move(Set(result.map(\.id)), to: folderID) }
+        if timeline != project.timeline { try? replaceTimeline(with: timeline, actionName: "导入素材") }
+        if !recordingProjects.isEmpty { requestRecordingImports(recordingProjects, nil) }
+        return result
+    }
+
+    /// Reuse bin entries in input order. A timeline drop can commit its new
+    /// references and clips together instead of publishing a partial import.
+    func stageMediaAssets(_ urls: [URL], in timeline: inout ProjectTimeline, library: AssetLibrary? = nil,
+                          keepingInProject: Bool = false) -> [MediaAsset] {
         var result: [MediaAsset] = []
-        var recordingProjects: [URL] = []
         let local = library ?? ProjectFiles.package.map { AssetLibrary.projectAssets(in: $0) }
         for input in urls {
             var url = input
-            if url.pathExtension.lowercased() == "dogscproject" {
-                recordingProjects.append(url)
-                continue
-            }
             let isShared = AssetLibrary.isSharedMedia(input)
             guard let kind = isShared ? AssetLibrary.sharedMediaKind(input) : MediaAssetKind.kind(forExtension: input.pathExtension) else { continue }
             let external = ProjectFiles.portable(input.path).hasPrefix("/")
             let favorite = library == nil && external ? AssetLibrary.shared.entries.first {
                 $0.favorite && $0.references(input.path)
             } : nil
-            if external && (keepingInProject || isShared || favorite != nil || MotionTemplateLibrary.contains(input)) {
+            // An explicit "keep in project" request and editable HTML packages
+            // still need local ownership. Dragging an existing video does not.
+            let copyFavorite = favorite != nil && kind != .video
+            if external && (keepingInProject || isShared || copyFavorite || MotionTemplateLibrary.contains(input)) {
                 guard let local else { continue }
                 do {
                     let sharedSource = isShared ? AssetLibrary.sharedMedia.entries.first { $0.references(input.path) } : nil
@@ -118,8 +164,6 @@ extension EditorStore {
             timeline.mediaAssets.append(asset)
             result.append(asset)
         }
-        if timeline != project.timeline { try? replaceTimeline(with: timeline, actionName: "导入素材") }
-        if !recordingProjects.isEmpty { requestRecordingImports(recordingProjects, nil) }
         return result
     }
 
@@ -195,12 +239,13 @@ extension EditorStore {
 
     /// EDT-067: a black (or solid colour) card on the main track. Everything
     /// after it — subtitles, music, overlays, camera moves — moves later.
-    func insertBlackOnMainTrack(at time: TimeInterval, duration: TimeInterval = 2, sourceDurations: [UUID: TimeInterval]) async throws {
-        guard let package = ProjectFiles.package else { return }
+    @discardableResult
+    func insertBlackOnMainTrack(at time: TimeInterval, duration: TimeInterval = 2, sourceDurations: [UUID: TimeInterval]) async throws -> UUID? {
+        guard let package = ProjectFiles.package else { return nil }
         let file = try await StillVideoMaker.makeSolid(color: CGColor(gray: 0, alpha: 1),
                                                        into: package.appendingPathComponent("Inserted", isDirectory: true),
                                                        duration: StillVideoMaker.fileDuration)
-        try insertMedia(InsertedMedia(path: ProjectFiles.portable(file.path), fileDuration: StillVideoMaker.fileDuration,
+        return try insertMedia(InsertedMedia(path: ProjectFiles.portable(file.path), fileDuration: StillVideoMaker.fileDuration,
                                       name: appLocalized("黑场")),
                         at: time, duration: duration, sourceDurations: sourceDurations, actionName: "插入黑场")
     }
@@ -212,14 +257,29 @@ extension EditorStore {
     func insertHTMLMotionOnMainTrack(path: String, name: String, at time: TimeInterval, duration: TimeInterval,
                                      usesFrameStyle: Bool, sound: URL?, sourceDurations: [UUID: TimeInterval],
                                      sourceStart: Double = 0, fileDuration: Double? = nil) async throws -> UUID {
+        let (media, file) = try await prepareHTMLMedia(path: path, name: name, duration: duration,
+            usesFrameStyle: usesFrameStyle, sound: sound, sourceStart: sourceStart, fileDuration: fileDuration)
+        do {
+            return try insertMedia(media, at: time, duration: duration, sourceDurations: sourceDurations,
+                                   actionName: "插入开场", sourceStart: sourceStart)
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
+    }
+
+    func prepareHTMLMedia(path: String, name: String, duration: TimeInterval, usesFrameStyle: Bool,
+                          sound: URL?, sourceStart: Double, fileDuration: Double?) async throws -> (InsertedMedia, URL) {
         guard let package = ProjectFiles.package else { throw CocoaError(.fileNoSuchFile) }
         let folder = package.appendingPathComponent("Inserted", isDirectory: true)
         let fullDuration = max(fileDuration ?? duration, sourceStart + duration)
         let soundtrack = try HTMLMotion.placementSound(at: path, override: sound)
         let standIn = try await StillVideoMaker.makeSolid(color: CGColor(gray: 0, alpha: 1), into: folder,
                                                           duration: max(fullDuration, 0.2) + 0.1)
-        do { try Task.checkCancellation() }
-        catch {
+        do {
+            try Task.checkCancellation()
+            guard package == ProjectFiles.package else { throw RecordingImportError.changed }
+        } catch {
             try? FileManager.default.removeItem(at: standIn)
             throw error
         }
@@ -227,8 +287,7 @@ extension EditorStore {
             name: name, usesFrameStyle: usesFrameStyle, motionPath: ProjectFiles.portable(path), soundPath: soundtrack?.path)
         media.transferSound = soundtrack
         media.cameraSlot = HTMLMotion.cameraSlot(at: path)
-        return try insertMedia(media, at: time, duration: duration, sourceDurations: sourceDurations,
-                               actionName: "插入开场", sourceStart: sourceStart)
+        return (media, standIn)
     }
 
     /// EDT-071: one field of a main-track HTML motion (nil restores the
@@ -368,7 +427,7 @@ extension EditorStore {
 }
 
 struct EditorAudioClipInspector: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let clipID: UUID
 
     private var clip: AudioClip? {
@@ -376,9 +435,9 @@ struct EditorAudioClipInspector: View {
     }
 
     private func audioSlider(_ title: String, _ keyPath: WritableKeyPath<AudioClip, Double>,
-                             _ range: ClosedRange<Double>, _ format: EditorSliderValueFormat) -> some View {
+                             _ range: ClosedRange<Double>, _ format: EditorSliderValueFormat, resetValue: Double) -> some View {
         let id = clipID
-        return timelineSlider(editorStore, title, range, format: format,
+        return timelineSlider(editorStore, title, range, resetValue: resetValue, format: format,
             get: { $0.audioClips.first { $0.id == id }?[keyPath: keyPath] ?? 0 },
             set: { timeline, value in
                 guard let i = timeline.audioClips.firstIndex(where: { $0.id == id }) else { return }
@@ -389,26 +448,29 @@ struct EditorAudioClipInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
             if let clip {
-                Text(URL(fileURLWithPath: clip.sourcePath).lastPathComponent)
+                let defaults = EditorAudioClipDefaults(clip)
+                Text(verbatim: editorStore.previewProject.timeline.mediaAssets.first { $0.path == clip.sourcePath }?.displayName
+                     ?? URL(fileURLWithPath: clip.sourcePath).lastPathComponent)
                     .font(EditorTypography.helper).foregroundStyle(EditorTheme.tertiaryText)
                     .lineLimit(1).truncationMode(.middle)
-                EditorInspectorSection("类型") {
+                EditorInspectorSection("类型", icon: .list) {
                     EditorSegmentedControl(
-                        options: [AudioClipKind.music, .effect],
-                        title: { appLocalized($0 == .music ? "音乐" : "音效") },
+                        options: [AudioClipKind.music, .voiceover, .effect],
+                        title: { $0.title },
                         selection: Binding(
                             get: { clip.kind },
                             set: { kind in
                                 commitTimelineEdit(editorStore, action: "更改音频类型") { timeline in
                                     guard let i = timeline.audioClips.firstIndex(where: { $0.id == clipID }) else { return }
                                     timeline.audioClips[i].kind = kind
+                                    if kind == .voiceover { timeline.audioClips[i].ducksUnderSpeech = false }
                                 }
                             }
                         )
                     )
                 }
-                EditorInspectorSection("音量") {
-                    audioSlider("音量", \.volume, 0...1, .percent)
+                EditorInspectorSection("音量", icon: .speaker) {
+                    audioSlider("音量", \.volume, 0...1, .percent, resetValue: defaults.volume)
                     EditorToggle(isOn: Binding(
                         get: { clip.isMuted },
                         set: { value in
@@ -418,19 +480,22 @@ struct EditorAudioClipInspector: View {
                             }
                         }
                     ), title: "静音")
-                    EditorToggle(isOn: Binding(
-                        get: { clip.ducksUnderSpeech },
-                        set: { value in
-                            commitTimelineEdit(editorStore, action: "切换人声避让") { timeline in
-                                guard let i = timeline.audioClips.firstIndex(where: { $0.id == clipID }) else { return }
-                                timeline.audioClips[i].ducksUnderSpeech = value
+                    if clip.kind != .voiceover {
+                        EditorToggle(isOn: Binding(
+                            get: { clip.ducksUnderSpeech },
+                            set: { value in
+                                commitTimelineEdit(editorStore, action: "切换人声避让") { timeline in
+                                    guard let i = timeline.audioClips.firstIndex(where: { $0.id == clipID }) else { return }
+                                    timeline.audioClips[i].ducksUnderSpeech = value
+                                }
                             }
-                        }
-                    ), title: "有人说话时自动压低")
+                        ), title: "有人说话时自动压低")
+                        .help(appLocalized("根据字幕和未静音的旁白片段压低音量"))
+                    }
                 }
-                EditorInspectorSection("进入与退出") {
-                    audioSlider("淡入", \.fadeIn, 0...5, .seconds)
-                    audioSlider("淡出", \.fadeOut, 0...5, .seconds)
+                EditorInspectorSection("进入与退出", icon: .swap) {
+                    audioSlider("淡入", \.fadeIn, 0...5, .seconds, resetValue: defaults.fadeIn)
+                    audioSlider("淡出", \.fadeOut, 0...5, .seconds, resetValue: defaults.fadeOut)
                 }
                 Button(role: .destructive) {
                     do { try editorStore.removeSelectedOverlay(actionName: "删除音频") }
@@ -515,27 +580,53 @@ extension EditorStore {
 
 }
 
-/// The look shared by every subtitle. Lives on the left 字幕 page beside the
-/// lines it styles; the right inspector stays free for the picture.
+extension ProjectTimeline {
+    /// Nil denotes the explicit "all subtitles" control. Updating that
+    /// control changes the requested property even on styled cues, leaving
+    /// their other differences alone. An empty selection never means "all".
+    mutating func updateSubtitleStyle(ids: Set<UUID>?, _ update: (inout SubtitleStyle) -> Void) {
+        if ids == nil { update(&subtitleStyle) }
+        for index in subtitleCues.indices {
+            let cue = subtitleCues[index]
+            guard ids?.contains(cue.id) ?? (cue.styleOverride != nil) else { continue }
+            var next = cue.styleOverride ?? subtitleStyle
+            update(&next)
+            subtitleCues[index].styleOverride = next == subtitleStyle ? nil : next
+        }
+    }
+}
+
 struct EditorSubtitleStyleControls: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
+    var selectedIDs: Set<UUID>? = nil
     @State private var showsFonts = false
 
-    private var style: SubtitleStyle { editorStore.previewProject.timeline.subtitleStyle }
+    private var styles: [SubtitleStyle] {
+        let timeline = editorStore.previewProject.timeline
+        guard let selectedIDs else { return [timeline.subtitleStyle] }
+        return timeline.subtitleCues.compactMap {
+            selectedIDs.contains($0.id) ? ($0.styleOverride ?? timeline.subtitleStyle) : nil
+        }
+    }
+    private var style: SubtitleStyle { styles.first ?? editorStore.previewProject.timeline.subtitleStyle }
 
     private func styleSlider(_ title: String, _ keyPath: WritableKeyPath<SubtitleStyle, Double>,
                              _ range: ClosedRange<Double>) -> some View {
-        timelineSlider(editorStore, title, range, format: .percent,
-            get: { $0.subtitleStyle[keyPath: keyPath] },
-            set: { timeline, value in timeline.subtitleStyle[keyPath: keyPath] = value })
+        let values = styles.map { $0[keyPath: keyPath] }
+        return EditorTransactionalSliderRow(editorStore: editorStore, title: title,
+            value: Binding(get: { style[keyPath: keyPath] }, set: { value in
+                editorStore.updateInteraction { $0.timeline.updateSubtitleStyle(ids: selectedIDs) { $0[keyPath: keyPath] = value } }
+            }), range: range, resetValue: SubtitleStyle()[keyPath: keyPath], commandScope: .project, format: .percent,
+            mixedValues: Set(values).count > 1, onError: { editorStore.reportError?($0) })
     }
 
     private func setStyle(_ action: String, _ body: @escaping (inout SubtitleStyle) -> Void) {
-        commitTimelineEdit(editorStore, action: action) { body(&$0.subtitleStyle) }
+        commitTimelineEdit(editorStore, action: action, scope: .project) { $0.updateSubtitleStyle(ids: selectedIDs, body) }
     }
 
     private var fontName: String {
-        style.fontFamily ?? {
+        let style = self.style
+        return style.fontFamily ?? {
             switch style.font {
             case .system: appLocalized("系统默认")
             case .rounded: appLocalized("系统圆体")
@@ -547,17 +638,24 @@ struct EditorSubtitleStyleControls: View {
 
     private var colorBinding: Binding<HexColor> {
         Binding(
-            get: { editorStore.previewProject.timeline.subtitleStyle.textColor },
-            set: { color in editorStore.updateInteraction { $0.timeline.subtitleStyle.textColor = color } }
+            get: { style.textColor },
+            set: { color in
+                editorStore.updateInteraction { $0.timeline.updateSubtitleStyle(ids: selectedIDs) { $0.textColor = color } }
+            }
         )
     }
 
     var body: some View {
+        let selected = styles
+        let allBold = selected.allSatisfy(\.bold)
+        let allSecondary = selected.allSatisfy(\.showsSecondary)
+        let mixedFont = selected.contains { $0.fontFamily != selected.first?.fontFamily ||
+            ($0.fontFamily == nil && $0.font != selected.first?.font) }
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Button { showsFonts = true } label: {
                     HStack {
-                        Text(fontName).lineLimit(1)
+                        Text(mixedFont ? "—" : fontName).lineLimit(1)
                         Spacer(minLength: 4)
                         AppLineIcon(kind: .chevronDown, size: 9)
                             .foregroundStyle(EditorTheme.secondaryText)
@@ -572,30 +670,41 @@ struct EditorSubtitleStyleControls: View {
                 .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
                 .help(appLocalized("字体"))
                 .editorPopover(isPresented: $showsFonts, arrowEdge: .trailing) {
-                    FontFamilyPicker(selected: style.fontFamily) { family in
-                        setStyle("更改字幕字体") { $0.fontFamily = family }
+                    FontFamilyPicker(selected: style.fontFamily, mixedValues: mixedFont) { family in
+                        setStyle("更改字幕字体") {
+                            $0.fontFamily = family
+                            if family == nil { $0.font = .system }
+                        }
                     }
                 }
-                Button { setStyle("切换字幕粗体") { $0.bold.toggle() } } label: {
+                Button {
+                    setStyle("切换字幕粗体") { $0.bold = !allBold }
+                } label: {
                     Text("B")
                         .font(.appUI(size: 13, weight: .bold))
                         .frame(width: 28, height: 28)
-                        .background(style.bold ? EditorTheme.selectionWash : EditorTheme.controlWell,
+                        .background(allBold ? EditorTheme.selectionWash : EditorTheme.controlWell,
                                     in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
                 }
                 .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
                 .foregroundStyle(EditorTheme.primaryText)
                 .help(appLocalized("粗体"))
                 .accessibilityLabel(appLocalized("粗体"))
-                .accessibilityAddTraits(style.bold ? .isSelected : [])
+                .overlay(alignment: .bottom) {
+                    if !allBold && selected.contains(where: \.bold) {
+                        Capsule().fill(EditorTheme.secondaryText).frame(width: 8, height: 1.5).padding(.bottom, 3)
+                    }
+                }
+                .accessibilityAddTraits(allBold ? .isSelected : [])
             }
             EditorTransactionalColorInput(
                 editorStore: editorStore,
                 title: "文字颜色",
                 value: colorBinding,
-                commandScope: .selection,
+                commandScope: .project,
                 actionName: "更改字幕颜色",
-                onError: { editorStore.reportError?($0) }
+                onError: { editorStore.reportError?($0) },
+                mixedValues: selected.contains { $0.textColor != selected.first?.textColor }
             )
             styleSlider("字号", \.fontScale, 0.02...0.09)
             styleSlider("底框", \.backgroundOpacity, 0...1)
@@ -611,20 +720,34 @@ struct EditorSubtitleStyleControls: View {
                     case .typewriter: appLocalized("打字")
                     }
                 },
-                selection: Binding(get: { style.entrance }, set: { value in setStyle("更改字幕动画") { $0.entrance = value } })
+                selection: Binding(get: { style.entrance }, set: { value in setStyle("更改字幕动画") { $0.entrance = value } }),
+                mixedValues: selected.contains { $0.entrance != selected.first?.entrance }
             )
             EditorToggle(isOn: Binding(
-                get: { style.showsSecondary },
+                get: { allSecondary },
                 set: { value in setStyle("切换第二语言") { $0.showsSecondary = value } }
-            ), title: "显示第二语言")
+            ), title: !allSecondary && selected.contains(where: \.showsSecondary)
+                ? appLocalized("显示第二语言") + "  —" : "显示第二语言")
+            if let selectedIDs, editorStore.previewProject.timeline.subtitleCues.contains(where: {
+                selectedIDs.contains($0.id) && $0.styleOverride != nil
+            }) {
+                Button(appLocalized("恢复全片字幕样式")) {
+                    commitTimelineEdit(editorStore, action: "恢复全片字幕样式", scope: .project) { timeline in
+                        for i in timeline.subtitleCues.indices where selectedIDs.contains(timeline.subtitleCues[i].id) {
+                            timeline.subtitleCues[i].styleOverride = nil
+                        }
+                    }
+                }
+                .buttonStyle(.editorGhost)
+            }
         }
     }
 }
 
 /// Right inspector for a selected subtitle: its words (and second
-/// language), its time, and the style shared by every subtitle.
+/// language), its time, and its individual appearance.
 struct EditorSubtitleInspector: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let selectedID: UUID?
 
     private func setText(_ id: UUID, _ value: String, secondary: Bool) {
@@ -643,14 +766,14 @@ struct EditorSubtitleInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
             if let cue {
-                EditorInspectorSection("字幕") {
+                EditorInspectorSection("字幕", showsTitle: false) {
                     EditorCommittingTextField(
                         title: appLocalized("文字"),
                         text: cue.text,
                         onCommit: { value in setText(cue.id, value, secondary: false) }
                     )
                     .id("text-\(cue.id)-\(cue.text)")
-                    if editorStore.previewProject.timeline.subtitleStyle.showsSecondary {
+                    if (cue.styleOverride ?? editorStore.previewProject.timeline.subtitleStyle).showsSecondary {
                         EditorCommittingTextField(
                             title: appLocalized("第二语言"),
                             text: cue.secondaryText ?? "",
@@ -662,8 +785,8 @@ struct EditorSubtitleInspector: View {
                         .font(EditorTypography.helper.monospacedDigit())
                         .foregroundStyle(EditorTheme.tertiaryText)
                 }
-                EditorInspectorSection("全部字幕的样式") {
-                    EditorSubtitleStyleControls(editorStore: editorStore)
+                EditorInspectorSection("本条字幕的样式", icon: .subtitle) {
+                    EditorSubtitleStyleControls(editorStore: editorStore, selectedIDs: [cue.id])
                 }
                 Button(role: .destructive) {
                     do { try editorStore.removeSelectedOverlay(actionName: "删除字幕") }
@@ -700,6 +823,7 @@ final class EditorFontFamilyCatalog: ObservableObject {
 /// Every installed font family, searchable, each shown in its own face.
 struct FontFamilyPicker: View {
     let selected: String?
+    var mixedValues = false
     var defaultTitle = "系统默认"
     let onPick: (String?) -> Void
     @State private var query = ""
@@ -713,7 +837,8 @@ struct FontFamilyPicker: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 EditorSymbol("magnifyingglass", size: 11).font(.system(size: 11)).foregroundStyle(EditorTheme.secondaryText)
-                TextField(appLocalized("搜索字体"), text: $query).textFieldStyle(.plain).font(.appUI(size: 12))
+                EditorPromptField(title: appLocalized("搜索字体"), text: $query)
+                    .font(.appUI(size: 12))
             }
             .padding(10)
             Rectangle().fill(EditorTheme.hairline).frame(height: 1)
@@ -732,7 +857,7 @@ struct FontFamilyPicker: View {
     }
 
     private func row(_ family: String?, title: String) -> some View {
-        let isSelected = family == selected
+        let isSelected = !mixedValues && family == selected
         return Button { onPick(family) } label: {
             HStack {
                 Text(title).font(family.map { .custom($0, size: 13) } ?? .appUI(size: 13)).lineLimit(1)
@@ -752,7 +877,7 @@ struct FontFamilyPicker: View {
 /// Left 字幕 page: add subtitles, bring them in or out, ask the AI, proofread
 /// every line in one list, and set the look all subtitles share.
 struct EditorTextLibrary: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     @ObservedObject private var timelineChannel: EditorPreviewChannel
     let onAskAI: () -> Void
     @AppStorage("editor.subtitles.styleExpanded") private var showsStyle = false
@@ -870,7 +995,7 @@ private struct EditorSubtitleLine: View, @MainActor Equatable {
             .fill(selected ? EditorTheme.controlWell : EditorTheme.controlWell.opacity(hovered ? 0.55 : 0)))
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovered)
+        .animation(SpringMotion.contact, value: hovered)
         .onTapGesture(perform: select)
         .onDisappear(perform: commit)
     }
@@ -945,8 +1070,11 @@ private struct EditorSubtitleLine: View, @MainActor Equatable {
         // nudged to the nearest space or punctuation so no word is cut.
         let secondary = original.secondaryText.map { Self.splitSecondary($0, share: Double(offset) / Double(max(text.count, 1))) }
         first.secondaryText = secondary?.0
-        let second = SubtitleCue(timing: OverlayTiming(startTime: at, duration: max(original.timing.endTime - at, 0.1)),
-                                 text: tail, secondaryText: secondary?.1)
+        var second = original
+        second.id = UUID()
+        second.timing = OverlayTiming(startTime: at, duration: max(original.timing.endTime - at, 0.1))
+        second.text = tail
+        second.secondaryText = secondary?.1
         timeline.subtitleCues[i] = first
         timeline.subtitleCues.insert(second, at: i + 1)
         do {
@@ -959,6 +1087,7 @@ private struct EditorSubtitleLine: View, @MainActor Equatable {
 /// An AppKit text field: it knows the caret, so Return can split there, and
 /// keeps its own typing undo while it has focus.
 private struct SubtitleLineField: NSViewRepresentable {
+    @Environment(\.libraryPageActive) private var pageActive
     @Binding var text: String
     let onSplit: (Int) -> Void
     let onCommit: () -> Void
@@ -973,7 +1102,7 @@ private struct SubtitleLineField: NSViewRepresentable {
         field.usesSingleLineMode = false
         field.cell?.wraps = true
         field.cell?.isScrollable = false
-        field.font = NSFont(name: "AlibabaPuHuiTi_3_55_Regular", size: 14) ?? .systemFont(ofSize: 14)
+        field.font = .systemFont(ofSize: 14)
         field.textColor = NSColor(EditorTheme.primaryText)
         field.delegate = context.coordinator
         field.stringValue = text
@@ -983,6 +1112,15 @@ private struct SubtitleLineField: NSViewRepresentable {
 
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.parent = self
+        if !pageActive, field.currentEditor() != nil {
+            // AppKit field editors outlive a page fade. Finish the edit once,
+            // after this SwiftUI update, without stealing focus from the new page.
+            DispatchQueue.main.async { [weak field, coordinator = context.coordinator] in
+                guard let field, !coordinator.parent.pageActive,
+                      let editor = field.currentEditor(), field.window?.firstResponder === editor else { return }
+                field.window?.makeFirstResponder(nil)
+            }
+        }
         if field.currentEditor() == nil, field.stringValue != text { field.stringValue = text }
     }
 
@@ -1045,6 +1183,7 @@ func timelineSlider(
     _ store: EditorStore,
     _ title: String,
     _ range: ClosedRange<Double>,
+    resetValue: Double,
     format: EditorSliderValueFormat,
     get: @escaping (ProjectTimeline) -> Double,
     set: @escaping (inout ProjectTimeline, Double) -> Void
@@ -1057,6 +1196,7 @@ func timelineSlider(
             set: { value in store.updateInteraction { set(&$0.timeline, value) } }
         ),
         range: range,
+        resetValue: resetValue,
         commandScope: .selection,
         format: format,
         onError: { store.reportError?($0) }
@@ -1064,7 +1204,8 @@ func timelineSlider(
 }
 
 struct EditorVideoClipInspector: View {
-    @ObservedObject var editorStore: EditorStore
+    private static let defaults = VideoClip(timing: .init(startTime: 0), sourcePath: "")
+    let editorStore: EditorStore
     let clipID: UUID
     let hasCamera: Bool
     let cameraAboveVideo: Bool
@@ -1077,7 +1218,7 @@ struct EditorVideoClipInspector: View {
     private func slider(_ title: String, _ keyPath: WritableKeyPath<VideoClip, Double>,
                         _ range: ClosedRange<Double>, _ format: EditorSliderValueFormat = .percent) -> some View {
         let id = clipID
-        return timelineSlider(editorStore, title, range, format: format,
+        return timelineSlider(editorStore, title, range, resetValue: Self.defaults[keyPath: keyPath], format: format,
             get: { $0.videoClips.first { $0.id == id }?[keyPath: keyPath] ?? 0 },
             set: { timeline, value in
                 guard let i = timeline.videoClips.firstIndex(where: { $0.id == id }) else { return }
@@ -1088,7 +1229,7 @@ struct EditorVideoClipInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: EditorInterfaceSpacing.sectionGap) {
             if let clip {
-                EditorInspectorSection("布局") {
+                EditorInspectorSection("布局", icon: .layout) {
                     HStack(spacing: 8) {
                         Button {
                             changeClip("铺满画布") { $0.fillCanvas(canvasAspect: canvasAspect) }
@@ -1107,7 +1248,7 @@ struct EditorVideoClipInspector: View {
                     )
                     slider("大小", \.width, 0.1...1.5)
                 }
-                EditorInspectorSection("蒙版") {
+                EditorInspectorSection("蒙版", icon: .shape) {
                     EditorSegmentedControl(options: VideoMaskShape.allCases, title: { $0.rawValue },
                         selection: Binding(get: { clip.maskShape }, set: { shape in
                             changeClip("调整视频蒙版") { $0.maskShape = shape }
@@ -1159,7 +1300,7 @@ struct EditorVideoClipInspector: View {
                     }
                 }
                 if hasCamera {
-                    EditorInspectorSection("叠放顺序") {
+                    EditorInspectorSection("叠放顺序", icon: .layers) {
                         EditorSegmentedControl(options: [false, true], title: { $0 ? "摄像头在上" : "视频在上" },
                             selection: Binding(get: { cameraAboveVideo }, set: { above in
                                 do { try editorStore.setVideoCameraAbove(above, clipID: clipID) }
@@ -1167,12 +1308,12 @@ struct EditorVideoClipInspector: View {
                             }))
                     }
                 }
-                EditorInspectorSection("外观") {
+                EditorInspectorSection("外观", icon: .halfCircle) {
                     slider("不透明度", \.opacity, 0...1)
                     if clip.videoAudio?.detachedGroup == nil {
                         slider("音量", \.volume, 0...1)
                     } else {
-                        Text(appLocalized("声音已分离到音频轨")).foregroundStyle(.secondary)
+                        Text(appLocalized("声音已分离到音频轨")).foregroundStyle(EditorTheme.secondaryText)
                     }
                 }
                 Button(role: .destructive) {

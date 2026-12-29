@@ -395,7 +395,7 @@ private final class CameraPreviewSurface: NSView {
     private let previewDisplay: LiveCameraPreviewDisplay
     private var previewLayer: CALayer { previewDisplay.container }
     private let statusView = NSView()
-    private let statusSpinner = NSProgressIndicator()
+    private let statusSpinner = ActivityRing.Ring()
     private let statusTitle = NSTextField(labelWithString: "")
     private var statusTitleKey = ""
     private var languageBinding: AppLanguageBinding?
@@ -434,23 +434,21 @@ private final class CameraPreviewSurface: NSView {
         layer?.insertSublayer(videoClipLayer, below: apertureBorderLayer)
 
         statusView.wantsLayer = true
-        statusView.layer?.backgroundColor = RecorderStyle.baseNSColor.withAlphaComponent(0.94).cgColor
+        statusView.layer?.backgroundColor = SkyInk.raised.withAlphaComponent(0.94).cgColor
         statusView.isHidden = true
         addSubview(statusView)
 
-        statusSpinner.style = .spinning
-        statusSpinner.controlSize = .small
-        statusSpinner.appearance = nil
+        statusSpinner.setAccessibilityElement(false)
         statusView.addSubview(statusSpinner)
 
         statusTitle.alignment = .center
         statusTitle.font = .systemFont(ofSize: 15, weight: .semibold)
-        statusTitle.textColor = RecorderStyle.inkNSColor
+        statusTitle.textColor = SkyInk.title
         statusView.addSubview(statusTitle)
 
         statusDeviceName.alignment = .center
         statusDeviceName.font = .systemFont(ofSize: 11, weight: .medium)
-        statusDeviceName.textColor = RecorderStyle.inkNSColor.withAlphaComponent(0.58)
+        statusDeviceName.textColor = SkyInk.title.withAlphaComponent(0.58)
         statusDeviceName.lineBreakMode = .byTruncatingMiddle
         statusView.addSubview(statusDeviceName)
         languageBinding = AppLanguageBinding { [weak self] in
@@ -461,6 +459,7 @@ private final class CameraPreviewSurface: NSView {
     }
 
     func suspendPreview() {
+        statusSpinner.stop()
         previewDisplay.observe(nil)
     }
 
@@ -469,14 +468,13 @@ private final class CameraPreviewSurface: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            statusView.layer?.backgroundColor = RecorderStyle.baseNSColor.withAlphaComponent(0.94).cgColor
+            statusView.layer?.backgroundColor = SkyInk.raised.withAlphaComponent(0.94).cgColor
             CATransaction.commit()
         }
     }
 
     func releaseResources() {
-        statusSpinner.stopAnimation(nil)
-        previewDisplay.observe(nil)
+        suspendPreview()
         previewLayer.removeFromSuperlayer()
     }
 
@@ -492,7 +490,7 @@ private final class CameraPreviewSurface: NSView {
         statusTitle.stringValue = appLocalized(statusTitleKey)
         statusDeviceName.stringValue = deviceName
         statusSpinner.isHidden = false
-        statusSpinner.startAnimation(nil)
+        statusSpinner.show(color: SkyInk.focus, animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         statusView.isHidden = false
         needsLayout = true
     }
@@ -502,7 +500,7 @@ private final class CameraPreviewSurface: NSView {
         statusTitleKey = "设备已断开"
         statusTitle.stringValue = appLocalized(statusTitleKey)
         statusDeviceName.stringValue = deviceName
-        statusSpinner.stopAnimation(nil)
+        statusSpinner.stop()
         statusSpinner.isHidden = true
         statusView.isHidden = false
         needsLayout = true
@@ -510,7 +508,7 @@ private final class CameraPreviewSurface: NSView {
 
     func showPreview() {
         previewDisplay.observe(window)
-        statusSpinner.stopAnimation(nil)
+        statusSpinner.stop()
         statusView.isHidden = true
         needsLayout = true
     }

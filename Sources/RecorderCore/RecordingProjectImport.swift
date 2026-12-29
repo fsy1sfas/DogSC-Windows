@@ -1,6 +1,9 @@
 import Foundation
 
 public struct RecordingProjectImportOptions: Equatable, Sendable {
+    /// The primary recording is always selected. Additional takes may
+    /// themselves come from other projects and must be explicitly requested.
+    public var includesOtherRecordings = false
     public var includesMotion = true
     public var includesSubtitles = true
     public var includesOverlays = true
@@ -12,11 +15,8 @@ public struct RecordingProjectImportOptions: Equatable, Sendable {
 /// A pure edit decision. File preparation happens before this transaction;
 /// replacing its result is one undo command, including all source identities.
 public enum RecordingProjectImport {
-    /// What an import does now: the recordings join the project as sources,
-    /// ready to be dragged onto the main track, and nothing is placed. Only
-    /// position-independent material can come along — the bin files and the
-    /// recording markers; the imported programme's timed edits have no
-    /// output time to live at until the user drops the recording somewhere.
+    /// Add recordings and their source markers. The destination keeps its
+    /// own media bin, folder structure and timeline.
     public static func adding(
         _ imported: RecorderProject, into current: RecorderProject,
         currentDurations: [UUID: TimeInterval], importedDurations: [UUID: TimeInterval],
@@ -41,10 +41,11 @@ public enum RecordingProjectImport {
             result.additionalSources.append(source)
             durations[id] = duration
         }
-        result.timeline.mediaAssets += imported.timeline.mediaAssets.map { var a = $0; a.id = UUID(); return a }
         result.recordingMarkers += imported.recordingMarkers.compactMap { marker in
-            sourceIDs[marker.resolvedSourceID].map {
-                RecordingMarker(sourceTime: marker.sourceTime, number: marker.number, sourceID: $0)
+            guard marker.insertedSourceID == nil else { return nil }
+            return sourceIDs[marker.resolvedSourceID].map {
+                RecordingMarker(sourceTime: marker.sourceTime, number: marker.number, sourceID: $0,
+                                duration: marker.duration, name: marker.name)
             }
         }
         try ProjectTimelineEditing.validate(result.timeline, sourceDurations: durations)
@@ -90,6 +91,7 @@ public enum RecordingProjectImport {
         t.cameraMotionClips = splitTransitions(t.cameraMotionClips, timing: \.timing, id: \.id, at: time).map {
             var clip = $0; clip.groupID = splitGroup(clip.groupID, clipID: clip.id); return clip
         }
+        t.screenEffectClips = splitOverlays(t.screenEffectClips, timing: \.timing, id: \.id, at: time)
         t.mosaicClips = splitOverlays(t.mosaicClips, timing: \.timing, id: \.id, at: time)
         t.stickerClips = splitOverlays(t.stickerClips, timing: \.timing, id: \.id, at: time) { c, offset in
             if offset > 0 { c.enterDuration = 0 } else { c.exitDuration = 0 }

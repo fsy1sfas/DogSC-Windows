@@ -1,5 +1,40 @@
 import SwiftUI
 
+/// In dark windows AppKit dims the placeholder even with a custom ink.
+/// Keep a native field and draw just its hint behind the insertion point.
+struct EditorPromptField: View {
+    let title: String
+    @Binding var text: String
+    var axis: Axis = .horizontal
+    @Environment(\.colorScheme) private var scheme
+    @FocusState private var editing: Bool
+    @State private var composing = false
+
+    var body: some View {
+        TextField(scheme == .dark ? "" : title, text: $text, axis: axis)
+            .textFieldStyle(.plain)
+            .focused($editing)
+            .accessibilityLabel(Text(verbatim: title))
+            .onChange(of: editing) { if !editing { composing = false } }
+            // Marked text isn't in the binding yet. Track it across appearance
+            // changes, even when the system draws the light placeholder.
+            .onReceive(NotificationCenter.default.publisher(for: NSText.didChangeNotification)) { note in
+                guard editing, let editor = note.object as? NSTextView,
+                      editor.window?.firstResponder === editor else { return }
+                composing = editor.hasMarkedText()
+            }
+            .background(alignment: axis == .vertical ? .topLeading : .leading) {
+                if scheme == .dark && text.isEmpty && !composing {
+                    Text(verbatim: title)
+                        .foregroundStyle(EditorTheme.tertiaryText)
+                        .lineLimit(axis == .vertical ? 2 : 1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+    }
+}
+
 // MARK: - Slider
 
 /// One drag/one undo command, with a thin track and a raised thumb. The
@@ -7,16 +42,34 @@ import SwiftUI
 struct EditorSlider: View {
     @Binding var value: Double
     let range: ClosedRange<Double>
+    let resetValue: Double
+    var keyboardStep: Double? = nil
     var title: String? = nil
     var formatValue: ((Double) -> String)? = nil
     var showsFloatingValue = true
     var scale: EditorSliderScale = .linear
+    var livePosition: EditorSliderPosition? = nil
     var onEditingChanged: (Bool) -> Void = { _ in }
 
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.consolePalette) private var palette
     @State private var isDragging = false
     @State private var dragStartValue: Double?
+    @State private var previousClick: Click?
+    @State private var pendingReset = false
+    @State private var moved = false
+
+    private struct Click {
+        let point: CGPoint
+        let time: Date
+        let id = UUID()
+
+        func precedes(_ drag: DragGesture.Value) -> Bool {
+            let interval = drag.time.timeIntervalSince(time)
+            return interval >= 0 && interval <= NSEvent.doubleClickInterval &&
+                hypot(drag.startLocation.x - point.x, drag.startLocation.y - point.y) <= 4
+        }
+    }
+
     @State private var isFocused = false
     @State private var isHovered = false
 
@@ -37,15 +90,20 @@ struct EditorSlider: View {
                 // The rail spans the full column so its ends line up with the
                 // title and readout above; the thumb travels inside it.
                 ZStack(alignment: .leading) {
-                    Capsule().fill(EditorTheme.sliderRail).frame(height: 3)
-                    Capsule().fill(EditorTheme.sliderInk)
-                        .frame(width: max(center, 3), height: 3)
-                    Circle().fill(EditorTheme.sliderThumb)
-                        .overlay { Circle().strokeBorder(EditorTheme.chrome(isFocused || engaged ? 0.28 : 0.12), lineWidth: 0.5) }
-                        .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
-                        .frame(width: 14, height: 14)
-                        .scaleEffect(isDragging ? 1.12 : 1)
-                        .offset(x: center - 7)
+                    if let livePosition {
+                        EditorLiveSliderTrack(position: livePosition, engaged: isFocused || engaged, dragging: isDragging)
+                            .allowsHitTesting(false)
+                    } else {
+                        Capsule().fill(EditorTheme.sliderRail).frame(height: 3)
+                        Capsule().fill(EditorTheme.sliderInk)
+                            .frame(width: max(center, 3), height: 3)
+                        Circle().fill(EditorTheme.sliderThumb)
+                            .overlay { Circle().strokeBorder(EditorTheme.chrome(isFocused || engaged ? 0.28 : 0.12), lineWidth: 0.5) }
+                            .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
+                            .frame(width: 14, height: 14)
+                            .scaleEffect(isDragging ? 1.12 : 1)
+                            .offset(x: center - 7)
+                    }
                 }
                 .frame(height: 28)
                 .animation(SpringMotion.micro, value: engaged)
@@ -56,24 +114,28 @@ struct EditorSlider: View {
                         guard isEnabled else { return }
                         if !isDragging {
                             isDragging = true
-                            if abs(drag.startLocation.x - center) <= 12 { dragStartValue = value }
+                            moved = false
+                            pendingReset = previousClick?.precedes(drag) == true
+                            if abs(drag.startLocation.x - (inset + fraction * travel)) <= 12 { dragStartValue = value }
                             onEditingChanged(true)
                         }
-                        let proposed: Double
-                        if let dragStartValue {
-                            proposed = scale.fraction(dragStartValue, in: range) + Double(drag.translation.width / travel)
-                        } else { proposed = Double((drag.location.x - inset) / travel) }
-                        let next = scale.value(proposed, in: range)
-                        let span = max(range.upperBound - range.lowerBound, 1e-6)
-                        guard abs(next - value) > span * 1e-5 else { return }
-                        EditorDragFrameCoalescer.shared.submit {
-                            value = next
-                        }
+                        // Treat a second press that becomes a drag as a normal drag.
+                        if hypot(drag.translation.width, drag.translation.height) > 3 { moved = true }
+                        if !moved && (pendingReset || (dragStartValue != nil && drag.translation.width == 0)) { return }
+                        submitDrag(drag, inset: inset, travel: travel)
                     }
-                    .onEnded { _ in
+                    .onEnded { drag in
                         guard isDragging else { return }
+                        let isClick = !moved && hypot(drag.translation.width, drag.translation.height) <= 3
+                        let reset = isClick && pendingReset
+                        let click = reset ? previousClick : (isClick ? Click(point: drag.location, time: drag.time) : nil)
+                        previousClick = reset ? nil : click
+                        if isEnabled && !reset { submitDrag(drag, inset: inset, travel: travel) }
                         EditorDragFrameCoalescer.shared.flush()
-                        isDragging = false; dragStartValue = nil; onEditingChanged(false)
+                        if isEnabled && reset { applyDefault() }
+                        isDragging = false
+                        dragStartValue = nil
+                        EditorSlider.$clickID.withValue(click?.id) { onEditingChanged(false) }
                     })
             }.frame(height: 28)
         }
@@ -90,15 +152,54 @@ struct EditorSlider: View {
             guard isEnabled else { return }
             switch direction { case .increment: adjust(1); case .decrement: adjust(-1); @unknown default: break }
         }
+        .accessibilityAction(named: Text(appLocalized("恢复默认值"))) {
+            guard isEnabled && !isDragging else { return }
+            onEditingChanged(true)
+            applyDefault()
+            onEditingChanged(false)
+        }
+        .help(appLocalized("双击恢复默认值"))
         .onDisappear {
+            previousClick = nil
             if isDragging { isDragging = false; dragStartValue = nil; onEditingChanged(false) }
         }
+    }
+
+    // Release may carry a newer position than the last drag event. Submit
+    // both at the same queue site so the release replaces any pending move,
+    // even if it returns to the value already on screen.
+    private func submitDrag(_ drag: DragGesture.Value, inset: CGFloat, travel: CGFloat) {
+        let proposed: Double
+        if let dragStartValue {
+            proposed = scale.fraction(dragStartValue, in: range) + Double(drag.translation.width / travel)
+        } else {
+            proposed = Double((drag.location.x - inset) / travel)
+        }
+        let next = scale.value(proposed, in: range)
+        let span = max(range.upperBound - range.lowerBound, 1e-6)
+        let tolerance = span * (livePosition == nil ? 1e-5 : 1e-10)
+        EditorDragFrameCoalescer.shared.submit {
+            let current = livePosition.map { scale.value($0.fraction, in: range) } ?? value
+            if abs(next - current) > tolerance { value = next }
+        }
+    }
+
+    // A rail click takes effect immediately. Its second click can replace
+    // the intermediate value without adding a second undo step.
+    @TaskLocal static var clickID: UUID?
+
+    private func applyDefault() {
+        value = min(range.upperBound, max(range.lowerBound, resetValue))
     }
 
     private func adjust(_ direction: Double, coarse: Bool = false) {
         let step = 1.0 / (coarse ? 10 : 100)
         onEditingChanged(true)
-        value = scale.value(fraction + direction * step, in: range)
+        if let keyboardStep {
+            value = min(range.upperBound, max(range.lowerBound, value + direction * keyboardStep))
+        } else {
+            value = scale.value(fraction + direction * step, in: range)
+        }
         onEditingChanged(false)
     }
 
@@ -214,8 +315,8 @@ struct EditorInspectorParameterReadout: View {
                         .font(EditorTypography.controlValue).monospacedDigit()
                         .foregroundStyle(
                             validationFailed
-                                ? Color.red.opacity(0.92)
-                                : EditorTheme.platinumAccent
+                                ? EditorTheme.destructiveText.opacity(0.92)
+                                : EditorTheme.primaryText
                         )
                         .multilineTextAlignment(centered ? .center : .trailing)
                         .padding(.horizontal, 7)
@@ -242,7 +343,7 @@ struct EditorInspectorParameterReadout: View {
                 .overlay {
                     if validationFailed {
                         Capsule(style: .continuous)
-                            .stroke(Color.red.opacity(0.58), lineWidth: 1)
+                            .stroke(EditorTheme.destructiveText.opacity(0.58), lineWidth: 1)
                             .allowsHitTesting(false)
                     }
                 }
@@ -442,7 +543,7 @@ struct EditorScrubField: View {
                     .tint(nil)
                     .multilineTextAlignment(.trailing)
                     .font(.appUI(size: 12, design: .monospaced))
-                    .foregroundStyle(draftValid ? EditorTheme.primaryText : RecorderStyle.destructiveInk)
+                    .foregroundStyle(draftValid ? EditorTheme.primaryText : EditorTheme.destructiveText)
                     .focused($focused)
                     .onChange(of: draft) { _, text in draftValid = onPreviewText(text) }
                     .onSubmit { endTyping(commit: draftValid) }
@@ -570,7 +671,6 @@ private struct EditorToggleButtonStyle: ButtonStyle {
     }
 
     private struct Surface: View {
-        @Environment(\.recordingDesignControls) private var recordingColors
         @Environment(\.isEnabled) private var isEnabled
         @State private var isHovered = false
         let configuration: Configuration
@@ -595,32 +695,34 @@ private struct EditorToggleButtonStyle: ButtonStyle {
         }
 
         private var toggleIndicator: some View {
-            // EDT-079: 30 × 18, ink when on, a 14 knob.
-            let activeFill = recordingColors ? RecordingDesign.ink : EditorTheme.primaryText
-            let knobFill = Color.white
-            return ZStack(alignment: isOn ? .trailing : .leading) {
+            SkySwitchTrack(isOn: isOn, hovered: showsHover, pressed: isPressed, focused: isFocused)
+        }
+    }
+}
+
+/// Both recording and editor panels use the same moving thumb. Its active
+/// ink reverses with the blue so that dark appearance stays legible.
+struct SkySwitchTrack: View {
+    let isOn: Bool
+    let hovered: Bool
+    var pressed = false
+    let focused: Bool
+
+    var body: some View {
+        Capsule(style: .continuous)
+            .fill(isOn ? EditorTheme.accent : EditorTheme.chrome(hovered ? 0.22 : 0.15))
+            .frame(width: 31, height: 18)
+            .overlay(alignment: isOn ? .trailing : .leading) {
                 Capsule(style: .continuous)
-                    .fill(isOn ? activeFill : (recordingColors ? RecordingDesign.fill2 : EditorTheme.chrome(showsHover ? 0.16 : 0.11)))
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(isOn ? Color.black.opacity(0.08) : EditorTheme.chrome(0.06), lineWidth: 0.5)
-                    }
-                // The knob stretches toward its destination while held.
-                Capsule(style: .continuous)
-                    .fill(knobFill)
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(Color.black.opacity(0.06), lineWidth: 0.5)
-                    }
-                    .shadow(color: .black.opacity(0.14), radius: 1, y: 0.5)
-                    .frame(width: 14, height: 14)
+                    .fill(isOn ? EditorTheme.onAccentFill : .white)
+                    .shadow(color: .black.opacity(0.15), radius: 1, y: 0.5)
+                    .frame(width: pressed ? 17 : 14, height: 14)
                     .padding(2)
             }
-            .frame(width: 30, height: 18)
-            .appKeyboardFocus(in: Capsule(), color: EditorTheme.chrome(0.40), isFocused: isFocused)
+            .appKeyboardFocus(in: Capsule(), color: EditorTheme.focus, isFocused: focused)
             .animation(SpringMotion.snappy, value: isOn)
-            .animation(SpringMotion.hover, value: showsHover)
-        }
+            .animation(SpringMotion.contact, value: pressed)
+            .animation(SpringMotion.hover, value: hovered)
     }
 }
 
@@ -1105,14 +1207,14 @@ struct EditorDestructiveButtonStyle: ButtonStyle {
             }
                 .font(.appUI(size: 13, weight: .medium))
                 .foregroundStyle(
-                    RecorderStyle.destructiveInk.opacity(!isEnabled ? 0.4 : 1)
+                    EditorTheme.destructiveText.opacity(!isEnabled ? 0.4 : 1)
                 )
                 .padding(.horizontal, 11)
                 .frame(minHeight: 30)
                 .background(
                     RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
                         .fill(
-                            RecorderStyle.recording.opacity(
+                            EditorTheme.recording.opacity(
                                 !isEnabled ? 0
                                     : configuration.isPressed ? 0.16
                                     : isHovered ? 0.10 : 0
@@ -1148,7 +1250,7 @@ struct EditorDestructiveIconButtonStyle: ButtonStyle {
             configuration.label
                 .font(.appUI(size: 11, weight: .semibold))
                 .foregroundStyle(
-                    Color.red.opacity(
+                    EditorTheme.destructiveText.opacity(
                         !isEnabled ? 0.32
                             : isHovered ? 0.98 : 0.76
                     )
@@ -1157,7 +1259,7 @@ struct EditorDestructiveIconButtonStyle: ButtonStyle {
                 .background(
                     Circle()
                         .fill(
-                            Color.red.opacity(
+                            EditorTheme.destructiveText.opacity(
                                 configuration.isPressed ? 0.16
                                     : isHovered && isEnabled ? 0.10 : 0
                             )

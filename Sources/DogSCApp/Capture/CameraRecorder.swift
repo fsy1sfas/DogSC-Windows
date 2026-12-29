@@ -21,6 +21,7 @@ final class CameraRecorder: NSObject,
     private var deviceLastAudioTime: TimeInterval?
     private var deviceLastVideoSize: (width: Int, height: Int)?
     private var captureCodec: CaptureCodec = .h264
+    private var isCompanionCamera = false
     private let sessionQueue = DispatchQueue(label: "cn.laogou.dogsc.camera")
     private let sessionQueueKey = DispatchSpecificKey<UInt8>()
     private let role: MovieCaptureRole
@@ -56,11 +57,12 @@ final class CameraRecorder: NSObject,
     }
     private var sampleWriter: AVAssetWriter?
     private var sampleWriterInput: AVAssetWriterInput?
-    private var sampleWriterAdaptor: AVAssetWriterInputPixelBufferAdaptor?
     private let sampleWriterFrameNormalizer = CameraSampleWriterFrameNormalizer()
+    private var invalidFormatSince: TimeInterval?
     private var sampleWriterOutputURL: URL?
     private var sampleWriterFirstHostTime: TimeInterval?
     private var sampleWriterLastRawHostTime: TimeInterval?
+    private var companionClock = CameraCaptureClock()
     private var sampleWriterResumeUsesSharedClock = false
     private var sampleWriterLastOutputTime: TimeInterval?
     private var sampleWriterFrameDuration: TimeInterval = 1.0 / 30.0
@@ -261,7 +263,8 @@ final class CameraRecorder: NSObject,
         deviceUniqueID: String? = nil,
         capturesDeviceAudio: Bool = false,
         captureResolution: CameraCaptureResolution? = nil,
-        captureCodec: CaptureCodec = .h264
+        captureCodec: CaptureCodec = .h264,
+        isCompanionCamera: Bool = false
     ) async throws {
         guard await requestPermission() else {
             throw CameraRecorderError.permissionDenied(role.displayName)
@@ -309,6 +312,7 @@ final class CameraRecorder: NSObject,
                         startContinuation = (requestID, continuation)
                         resetSampleWriterStateLocked()
                         self.captureCodec = captureCodec
+                        self.isCompanionCamera = isCompanionCamera
                         cameraDiagnostics.beginRecording()
                         sampleWriterOutputURL = outputURL
                         deviceAudioWriter = audioWriter
@@ -426,13 +430,20 @@ final class CameraRecorder: NSObject,
             layout: validated.layout,
             hostTime: hostTime
         )
-        fastStateLock.withLock { $0.previewSampleHandler }?(sampleBuffer)
+        // Continue observing through a deliberate pause. The writer applies
+        // the shared pause duration once, after conversion to the host clock.
+        let recordingTime = isCompanionCamera && activity.ownsRecordingOutput
+            ? companionClock.hostTime(sample: hostTime, received: CMClockGetTime(CMClockGetHostTimeClock()).seconds)
+            : hostTime
         appendSynchronizedCameraSampleLocked(
             sampleBuffer,
             imageBuffer: validated.imageBuffer,
             layout: validated.layout,
-            rawTime: hostTime
+            rawTime: recordingTime
         )
+        // Wrap the frame for recording before giving preview consumers access
+        // to the same camera buffer and its format attachments.
+        fastStateLock.withLock { $0.previewSampleHandler }?(sampleBuffer)
     }
 
     nonisolated func captureOutput(
@@ -478,6 +489,7 @@ final class CameraRecorder: NSObject,
     ) {
         dispatchPrecondition(condition: .onQueue(sessionQueue))
         guard !sampleWriterIsFinishing,
+              !reportedCaptureSessionFailure,
               activity.ownsRecordingOutput else { return }
         if sampleWriterIsPaused {
             if sampleWriterPauseStartedAt == nil {
@@ -495,6 +507,7 @@ final class CameraRecorder: NSObject,
                 sampleWriterAccumulatedPause += max(rawTime - pauseStart, 0)
             }
             sampleWriterPauseStartedAt = nil
+            invalidFormatSince = nil
             syncTimingFastStateLocked()
             cameraDiagnostics.beginNewIntervalRun()
         }
@@ -516,14 +529,11 @@ final class CameraRecorder: NSObject,
                     sampleBuffer: sampleBuffer
                 )
             }
-            guard let writer = sampleWriter,
-                  let input = sampleWriterInput,
-                  let adaptor = sampleWriterAdaptor,
-                  writer.status == .writing else { return }
-
-            if sampleWriterFirstHostTime == nil {
-                sampleWriterFirstHostTime = rawTime
-                fastStateLock.withLock { $0.firstFrameHostTime = rawTime }
+            guard let writer = sampleWriter, let input = sampleWriterInput,
+                  writer.status == .writing else {
+                throw sampleWriter?.error ?? CameraRecorderError.recordingFailed(
+                    role.displayName, "摄像头编码器拒绝视频帧"
+                )
             }
             let firstHostTime = sampleWriterFirstHostTime ?? rawTime
             let outputTime = max(
@@ -536,8 +546,9 @@ final class CameraRecorder: NSObject,
                sampleDuration <= 1.0 / 10.0 {
                 sampleWriterFrameDuration = sampleDuration
             }
+            let pts = CMTime(seconds: outputTime, preferredTimescale: 90_000)
             if let previous = sampleWriterLastOutputTime,
-               outputTime <= previous {
+               pts.seconds <= previous {
                 // The host-clock PTS is authoritative. Never manufacture time by
                 // spacing duplicate/backward samples at an assumed 25/30 FPS;
                 // that turns a short camera hiccup into permanent slow motion.
@@ -559,25 +570,33 @@ final class CameraRecorder: NSObject,
             if sampleWriterFrameNormalizer.needsNormalization(imageBuffer) {
                 cameraDiagnostics.recordNormalizedFrame()
             }
-            let writerImageBuffer = try sampleWriterFrameNormalizer.normalizedImageBuffer(
-                imageBuffer,
-                pool: adaptor.pixelBufferPool,
-                roleName: role.displayName
-            )
-            guard adaptor.append(
-                    writerImageBuffer,
-                    withPresentationTime: CMTime(
-                        seconds: outputTime,
-                        preferredTimescale: 90_000
-                    )
-                  ) else {
+            guard let sample = try sampleWriterFrameNormalizer.writerSample(
+                from: imageBuffer, presentationTime: pts, roleName: role.displayName
+            ) else {
+                cameraDiagnostics.recordInvalidSampleDrop()
+                if let since = invalidFormatSince {
+                    if rawTime - since >= 1 {
+                        throw CameraRecorderError.recordingFailed(role.displayName, "摄像头编码器拒绝视频帧")
+                    }
+                } else {
+                    invalidFormatSince = rawTime
+                    Self.logger.warning("camera frame format mismatch after retry, skipping invalid frame")
+                }
+                return
+            }
+            invalidFormatSince = nil
+            guard input.append(sample) else {
                 throw writer.error ?? CameraRecorderError.recordingFailed(
                     role.displayName,
                     "摄像头编码器拒绝视频帧"
                 )
             }
+            if sampleWriterFirstHostTime == nil {
+                sampleWriterFirstHostTime = rawTime
+                fastStateLock.withLock { $0.firstFrameHostTime = rawTime }
+            }
             sampleWriterLastRawHostTime = rawTime
-            sampleWriterLastOutputTime = outputTime
+            sampleWriterLastOutputTime = pts.seconds
             cameraDiagnostics.recordAppendedFrame()
             cameraDiagnostics.logIfDue(hostTime: rawTime)
             if recordingStartedAtStorage == nil,
@@ -595,6 +614,10 @@ final class CameraRecorder: NSObject,
             }
         } catch {
             Self.logger.error("capture sample writer failed role=\(String(describing: self.role), privacy: .public) error=\(String(describing: error as NSError), privacy: .public)")
+            // If conversion failed before append, a healthy writer can still
+            // finalize the current fragment through the normal stop path.
+            if recordingStartedAtStorage != nil, sampleWriter?.status == .writing,
+               reportCaptureFailureLocked(error) { return }
             finishSampleWriterLocked(error: error)
         }
     }
@@ -648,58 +671,43 @@ final class CameraRecorder: NSObject,
         }
         let width = CVPixelBufferGetWidth(imageBuffer)
         let height = CVPixelBufferGetHeight(imageBuffer)
-        let deliveredDuration = sampleBuffer.duration.seconds
-        let expectedFrameRate: Int
-        if deliveredDuration.isFinite,
-           deliveredDuration >= 1.0 / 240.0,
-           deliveredDuration <= 1.0 {
-            expectedFrameRate = min(max(Int((1 / deliveredDuration).rounded()), 1), 240)
-        } else {
-            expectedFrameRate = 30
-        }
+        let expectedFrameRate = CameraEncodingPolicy.frameRate(
+            sampleDuration: sampleBuffer.duration.seconds,
+            deviceDuration: (session.inputs.first as? AVCaptureDeviceInput)?.device.activeVideoMinFrameDuration.seconds ?? .nan
+        )
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
         // Match ScreenCaptureOutput: larger fragment intervals and disabled B-frame
         // reordering avoid -16341 composition-offset failures on VFR cameras.
-        writer.movieFragmentInterval = CMTime(seconds: 10, preferredTimescale: 600)
+        writer.movieFragmentInterval = CMTime(seconds: Double(RecordingSession.movieFragmentIntervalSeconds),
+                                              preferredTimescale: 600)
         let codec: AVVideoCodecType = switch captureCodec {
         case .h264: .h264
         case .hevc: .hevc
         case .proRes422: .proRes422
         }
-        let bitrate = role == .iosDevice
-            ? Int(min(max(Double(width) * Double(height) * 60 * 0.25, 16_000_000), 100_000_000))
-            : 20_000_000
-        let compression: [String: Any] = captureCodec == .proRes422 ? [:] : [
-            AVVideoAverageBitRateKey: bitrate,
-            AVVideoExpectedSourceFrameRateKey: expectedFrameRate,
-            AVVideoMaxKeyFrameIntervalKey: expectedFrameRate * 2,
-            AVVideoAllowFrameReorderingKey: false,
+        var compression = CameraEncodingPolicy.compression(width: width, height: height,
+            fps: expectedFrameRate, codec: codec, companion: isCompanionCamera, deviceScreen: role == .iosDevice)
+        let bitrate = compression[AVVideoAverageBitRateKey] as? Int ?? 0
+        var settings: [String: Any] = [
+            AVVideoCodecKey: codec,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: compression,
+            AVVideoEncoderSpecificationKey: [
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: true,
+            ],
         ]
-        let input = AVAssetWriterInput(
-            mediaType: .video,
-            outputSettings: [
-                AVVideoCodecKey: codec,
-                AVVideoWidthKey: width,
-                AVVideoHeightKey: height,
-                AVVideoCompressionPropertiesKey: compression,
-                AVVideoEncoderSpecificationKey: [
-                    kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String:
-                        true,
-                ],
-            ]
-        )
+        // Some encoders only accept the average budget. Keep recording at
+        // the negotiated resolution and cadence if they reject optional tuning.
+        if compression[kVTCompressionPropertyKey_Quality as String] != nil,
+           !writer.canApply(outputSettings: settings, forMediaType: .video) {
+            compression[kVTCompressionPropertyKey_Quality as String] = nil
+            compression[kVTCompressionPropertyKey_DataRateLimits as String] = nil
+            settings[AVVideoCompressionPropertiesKey] = compression
+        }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = true
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: input,
-            sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String:
-                    CVPixelBufferGetPixelFormatType(imageBuffer),
-                kCVPixelBufferWidthKey as String: width,
-                kCVPixelBufferHeightKey as String: height,
-                kCVPixelBufferIOSurfacePropertiesKey as String: [:],
-                kCVPixelBufferMetalCompatibilityKey as String: true,
-            ]
-        )
+        input.mediaTimeScale = 90_000
         guard writer.canAdd(input) else {
             throw CameraRecorderError.cannotConfigure(role.displayName)
         }
@@ -713,7 +721,6 @@ final class CameraRecorder: NSObject,
         writer.startSession(atSourceTime: .zero)
         sampleWriter = writer
         sampleWriterInput = input
-        sampleWriterAdaptor = adaptor
         try sampleWriterFrameNormalizer.prepareContract(
             width: width,
             height: height,
@@ -917,13 +924,17 @@ final class CameraRecorder: NSObject,
     }
 
     private func reportCaptureSessionFailureLocked(reason: String) {
+        _ = reportCaptureFailureLocked(CameraRecorderError.recordingFailed(role.displayName, reason))
+    }
+
+    private func reportCaptureFailureLocked(_ failure: any Error) -> Bool {
         dispatchPrecondition(condition: .onQueue(sessionQueue))
         guard activity.ownsRecordingOutput,
               !reportedCaptureSessionFailure,
-              let unexpectedStopHandler = fastStateLock.withLock({ $0.unexpectedStopHandler }) else { return }
+              let unexpectedStopHandler = fastStateLock.withLock({ $0.unexpectedStopHandler }) else { return false }
         reportedCaptureSessionFailure = true
-        let failure = CameraRecorderError.recordingFailed(role.displayName, reason)
         Task { @MainActor in unexpectedStopHandler(failure) }
+        return true
     }
 
     private func requestStopLocked(
@@ -1006,6 +1017,12 @@ final class CameraRecorder: NSObject,
             )
             return
         }
+        guard writer.status == .writing else {
+            finishSampleWriterLocked(error: writer.error ?? CameraRecorderError.recordingFailed(
+                role.displayName, "摄像头文件没有完成封装"
+            ))
+            return
+        }
         input.markAsFinished()
         if let last = sampleWriterLastOutputTime {
             writer.endSession(
@@ -1051,7 +1068,7 @@ final class CameraRecorder: NSObject,
         if session.isRunning { session.stopRunning() }
         activity = .idle
         if let error {
-            sampleWriter?.cancelWriting()
+            if sampleWriter?.status == .writing { sampleWriter?.cancelWriting() }
             if let pendingStart {
                 pendingStart.1.resume(throwing: error)
             }
@@ -1082,11 +1099,12 @@ final class CameraRecorder: NSObject,
         cameraDiagnostics.finishRecording()
         sampleWriter = nil
         sampleWriterInput = nil
-        sampleWriterAdaptor = nil
+        invalidFormatSince = nil
         sampleWriterFrameNormalizer.reset()
         sampleWriterOutputURL = nil
         sampleWriterFirstHostTime = nil
         sampleWriterLastRawHostTime = nil
+        companionClock = CameraCaptureClock()
         sampleWriterLastOutputTime = nil
         sampleWriterFrameDuration = 1.0 / 30.0
         sampleWriterAccumulatedPause = 0

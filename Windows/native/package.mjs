@@ -7,7 +7,11 @@ const version = JSON.parse(fs.readFileSync('package.json', 'utf8')).version
 const file = path.join(dir, 'DogSC-Windows.exe')
 const exe = NtExecutable.from(fs.readFileSync(file))
 const res = NtExecutableResource.from(exe)
-const svg = fs.readFileSync('ui/dogsc-win.svg', 'utf8')
+const iconPng = fs.readFileSync('../Resources/AppIconMaster.png').toString('base64')
+const svg =
+  '<svg width="1024" height="1024" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><image width="1024" height="1024" xlink:href="data:image/png;base64,' +
+  iconPng +
+  '"/></svg>'
 const sizes = [16, 24, 32, 48, 64, 128, 256]
 const header = Buffer.alloc(6 + 16 * sizes.length)
 header.writeUInt16LE(1, 2)

@@ -24,6 +24,9 @@ extension ProjectTimelineEditing {
         result.cameraMotionClips = try timeline.cameraMotionClips.compactMap {
             try ripple($0, deleting: deletion, deletesOutputTail: deletesOutputTail)
         }
+        result.screenEffectClips = timeline.screenEffectClips.compactMap {
+            rippleTimed($0, deleting: deletion, deletesOutputTail: deletesOutputTail)
+        }
         result.mosaicClips = timeline.mosaicClips.compactMap {
             rippleTimed($0, deleting: deletion, deletesOutputTail: deletesOutputTail)
         }
@@ -293,7 +296,7 @@ extension ProjectTimelineEditing {
         edited.enterProgressOffset = continuedPhaseOffset(
             originalOffset: clip.enterProgressOffset,
             phaseStart: clip.startTime,
-            phaseDuration: min(clip.enterDuration, clip.duration),
+            phaseDuration: clip.paceMode == .pullBack ? clip.duration : min(clip.enterDuration, clip.duration),
             deletion: deletion
         )
         let mappedExit = max(0, newEffectEnd - newEnd)
@@ -424,7 +427,7 @@ extension ProjectTimelineEditing {
             guard let old = originals[result[index].id],
                   let entry = restoredEntryAfterRipple(
                     startTime: old.startTime,
-                    entryDuration: min(old.enterDuration, old.duration),
+                    entryDuration: old.paceMode == .pullBack ? old.duration : min(old.enterDuration, old.duration),
                     requestedDuration: old.requestedEnterDuration,
                     progressOffset: old.enterProgressOffset,
                     retainedDuration: result[index].duration,
@@ -623,6 +626,33 @@ extension ProjectTimelineEditing {
         return result
     }
 
+    /// Resolved main-track segments are disjoint and in output order. Seek to
+    /// the first possible overlap, then scan only the intersecting clips. The
+    /// drag preview and committed edit must use the same near-tie rule.
+    package static func maximumOverlapIndex(
+        in segments: [ResolvedRecordingSegment], start: TimeInterval, end: TimeInterval
+    ) -> Int? {
+        guard end - start > epsilon else { return nil }
+        var low = 0, high = segments.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if segments[mid].outputEnd <= start { low = mid + 1 }
+            else { high = mid }
+        }
+        var bestIndex: Int?
+        var bestOverlap: TimeInterval = 0
+        for i in low..<segments.count {
+            let segment = segments[i]
+            if segment.outputStart >= end { break }
+            let overlap = min(end, segment.outputEnd) - max(start, segment.outputStart)
+            if overlap > bestOverlap + epsilon {
+                bestOverlap = overlap
+                bestIndex = i
+            }
+        }
+        return bestIndex
+    }
+
     /// Selects the primary segment that owns an interval by maximum overlap,
     /// falling back to the segment at `start` for degenerate zero-length ranges.
     /// This prevents ASR subtitles or effects that begin a few milliseconds
@@ -635,19 +665,8 @@ extension ProjectTimelineEditing {
         guard !oldMap.segments.isEmpty else { return nil }
         let clampedStart = min(max(start, 0), oldMap.outputDuration)
         let clampedEnd = min(max(end, clampedStart), oldMap.outputDuration)
-        if clampedEnd - clampedStart > epsilon {
-            var bestIndex: Int?
-            var bestOverlap: TimeInterval = 0
-            for (index, segment) in oldMap.segments.enumerated() {
-                if segment.outputStart >= clampedEnd { break }
-                if segment.outputEnd <= clampedStart { continue }
-                let overlap = min(clampedEnd, segment.outputEnd) - max(clampedStart, segment.outputStart)
-                if overlap > bestOverlap + epsilon {
-                    bestOverlap = overlap
-                    bestIndex = index
-                }
-            }
-            if let bestIndex { return bestIndex }
+        if let index = maximumOverlapIndex(in: oldMap.segments, start: clampedStart, end: clampedEnd) {
+            return index
         }
         let probe = min(max(start, 0), max(oldMap.outputDuration - epsilon, 0))
         guard let owner = oldMap.segment(atOutputTime: probe) else { return nil }
@@ -921,7 +940,8 @@ extension ProjectTimelineEditing {
             guard identifiers.insert(clip.id).inserted else {
                 throw ProjectTimelineEditingError.duplicateClipID(track: .zoom, id: clip.id)
             }
-            guard clip.startTime.isFinite,
+            guard clip.lensOverride?.isValid != false, clip.textureOverride?.isValid != false,
+                  clip.startTime.isFinite,
                   clip.endTime.isFinite,
                   clip.startTime >= 0,
                   clip.endTime >= clip.startTime,
@@ -963,7 +983,9 @@ extension ProjectTimelineEditing {
                 throw ProjectTimelineEditingError.duplicateClipID(track: .screenMotion, id: clip.id)
             }
             let target = clip.target
-            guard valid(clip.timing),
+            guard clip.lensOverride?.isValid != false, clip.textureOverride?.isValid != false,
+                  valid(clip.timing),
+                  clip.followReference.map(normalized) ?? true,
                   normalized(target.position),
                   target.scale.isFinite,
                   target.scale > 0,

@@ -5,7 +5,7 @@ import SwiftUI
 /// total duration, later rows adjust the common stagger, and any right grip
 /// adjusts duration. Artwork can resize; the input coordinate system cannot.
 struct EditorOpeningTimeline: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let sequence: OpeningSequence
     let elements: [OpeningSequenceElement]
     let stagger: Binding<Double>
@@ -14,8 +14,6 @@ struct EditorOpeningTimeline: View {
     let icon: (OpeningSequenceElement) -> String
     let onError: (String) -> Void
 
-    @Environment(\.consolePalette) private var palette
-    @Environment(\.editorInsideTile) private var insideTile
     @Environment(\.isEnabled) private var isEnabled
     @State private var frozenDomain: Double?
     @State private var activeIndex: Int?
@@ -89,7 +87,7 @@ struct EditorOpeningTimeline: View {
             }
             .frame(width: labelWidth, alignment: .leading)
             ZStack(alignment: .leading) {
-                Capsule(style: .continuous).fill(EditorWell.fill(insideTile: insideTile))
+                Capsule(style: .continuous).fill(EditorTheme.controlWell)
                 bar(index: index, interval: interval, width: CGFloat(frame.width),
                     originX: labelWidth + 8 + railInset + CGFloat(frame.x),
                     inputWidth: trackWidth - railInset * 2)
@@ -103,13 +101,13 @@ struct EditorOpeningTimeline: View {
 
     private func bar(index: Int, interval: ClosedRange<Double>, width: CGFloat,
                      originX: CGFloat, inputWidth: CGFloat) -> some View {
-        let fill = palette?.fill ?? EditorTheme.platinumAccent
-        let ink = palette?.ink ?? EditorTheme.onAccent
         let active = activeIndex == index
         let hovered = hoveredIndex == index
+        let fill = active ? EditorTheme.accent : EditorTheme.accent.opacity(hovered ? 0.19 : 0.10)
+        let ink = active ? EditorTheme.onAccentFill : EditorTheme.focus
         return ZStack(alignment: .leading) {
             Capsule(style: .continuous).fill(fill)
-                .opacity(active ? 1 : hovered ? 0.97 : 0.92)
+                .animation(SpringMotion.hover, value: hovered)
             Text(rangeText(interval))
                 .font(.appUI(size: 11, weight: .semibold).monospacedDigit())
                 .foregroundStyle(ink)

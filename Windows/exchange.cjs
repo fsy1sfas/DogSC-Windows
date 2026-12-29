@@ -81,10 +81,44 @@ async function readMac(file, dest) {
   }
   return { mac, assets }
 }
+const voices = {
+  click: { quiet: 'QuietSwitch', crisp: 'CrispSwitch', trackpad: 'Trackpad' },
+  typing: { felt: 'FeltKeys', walnut: 'Walnut', laptop: 'Laptop', typewriter: 'Typewriter' },
+  motion: { original: 'push.soft', bass: 'BassPush' },
+}
+const textureNames = {
+  none: '无',
+  crt: '显像管',
+  vhs: '录像带',
+  fisheye: '鱼眼',
+  film: '胶片',
+  macro: '微距',
+  prism: '棱镜',
+}
 function intoWindows(mac, assets, p) {
   const { timeline: tl, canvas, exportSettings } = mac,
     s = p.settings
   p.title = mac.title
+  const lens = mac.motion?.lens
+  if (lens)
+    s.optics = {
+      focusOn: !!lens.diagonalFocus,
+      depth: lens.depth ?? 0.55,
+      focusAngle: lens.focusAngle ?? -18,
+      vignetteOn: !!lens.vignetteEnabled,
+      vignette: lens.vignetteStrength ?? 0.3,
+      texture: textureNames[lens.texture] ?? '无',
+      textureStrength: lens.textureStrength ?? 0.55,
+      scanline: lens.scanlineStrength ?? 0.5,
+      scope: lens.effectScope === 'whole' ? '全片' : '仅运镜',
+    }
+  for (const [k, bank] of Object.entries(voices)) {
+    const mix = mac.audio.soundMix
+    if (mac.audio[k + 'Sounds'] && mix) {
+      s[k + 'Voice'] = bank[mix[k]]
+      s[k + 'Volume'] = mix[k + 'Volume']
+    }
+  }
   const screens = new Map(assets.map((a) => [a.id, a.screen]))
   const segments = tl.sourceSequence.segments || [
     {
@@ -104,8 +138,17 @@ function intoWindows(mac, assets, p) {
         (m.sourceID || primary) === id &&
         m.sourceTime >= c.sourceStart &&
         m.sourceTime < c.sourceStart + c.sourceDuration
-      )
-        p.markers.push(t + (m.sourceTime - c.sourceStart) / c.playbackRate)
+      ) {
+        const start = t + (m.sourceTime - c.sourceStart) / c.playbackRate
+        if (m.name || m.duration)
+          (p.notes ??= []).push({
+            id: randomUUID(),
+            name: m.name || '',
+            start,
+            end: start + (m.duration || 0),
+          })
+        else p.markers.push(start)
+      }
     t += c.sourceDuration / c.playbackRate
     return {
       id: c.id,
@@ -116,6 +159,7 @@ function intoWindows(mac, assets, p) {
       volume: 1,
     }
   })
+  for (const n of p.notes || []) n.end = Math.min(n.end, t)
   p.captions = tl.subtitleCues.map((c) => ({
     id: c.id,
     type: '字幕',
@@ -188,6 +232,37 @@ async function toMac(p, source, dest) {
   }
   mac.canvas.aspectRatio = s.aspect
   mac.motion.cursor = s.cursor
+  const fx = s.optics
+  if (fx)
+    mac.motion.lens = {
+      effectScope: fx.scope === '仅运镜' ? 'shotsOnly' : 'whole',
+      diagonalFocus: !!fx.focusOn,
+      depth: fx.depth ?? 0.55,
+      focusAngle: fx.focusAngle ?? -18,
+      focusDirection: '手动',
+      vignetteEnabled: !!fx.vignetteOn,
+      vignetteStrength: fx.vignette ?? 0.3,
+      texture: Object.keys(textureNames).find((x) => textureNames[x] === fx.texture) || 'none',
+      textureStrength: fx.textureStrength ?? 0.55,
+      scanlineStrength: fx.scanline ?? 0.5,
+    }
+  const mix = {
+    motion: 'bass',
+    click: 'quiet',
+    typing: 'walnut',
+    motionVolume: 0.55,
+    clickVolume: 0.4,
+    typingVolume: 0.45,
+  }
+  for (const [k, bank] of Object.entries(voices)) {
+    const name = Object.keys(bank).find((v) => bank[v] === s[k + 'Voice'])
+    if (name) {
+      mac.audio[k + 'Sounds'] = true
+      mix[k] = name
+      mix[k + 'Volume'] = s[k + 'Volume'] ?? mix[k + 'Volume']
+    }
+  }
+  mac.audio.soundMix = mix
   mac.motion.defaultZoomTransitionDuration = s.transition
   mac.motion.defaultZoomScale = s.scale
   mac.cursorStyle.size = s.cursorSize
@@ -269,6 +344,16 @@ async function toMac(p, source, dest) {
     }))
   let time = 0
   for (const c of p.clips) {
+    for (const n of p.notes || [])
+      if (n.start >= time && n.start < time + c.length / c.rate)
+        mac.recordingMarkers.push({
+          id: randomUUID(),
+          sourceID: ids.get(c.asset),
+          sourceTime: c.start + (n.start - time) * c.rate,
+          number: mac.recordingMarkers.length + 1,
+          name: n.name || undefined,
+          duration: n.end > n.start ? n.end - n.start : undefined,
+        })
     for (const mark of p.markers)
       if (mark >= time && mark < time + c.length / c.rate)
         mac.recordingMarkers.push({

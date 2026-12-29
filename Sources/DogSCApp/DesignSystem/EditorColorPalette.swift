@@ -72,7 +72,7 @@ struct EditorColorPalette: View {
             }
             if HexColor(hexText) == nil {
                 Text("请输入六位色值，例如 #EDA647")
-                    .font(.appUI(size: 11)).foregroundStyle(EditorTheme.popoverSecondaryText)
+                    .font(.appUI(size: 11)).foregroundStyle(EditorTheme.secondaryText)
             }
 
             let recent = recentColors.filter { $0 != lastPreview }.prefix(8)
@@ -111,7 +111,7 @@ struct EditorColorPalette: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(appLocalized(heading))
                 .font(.appUI(size: 11.5, weight: .medium))
-                .foregroundStyle(EditorTheme.popoverSecondaryText)
+                .foregroundStyle(EditorTheme.secondaryText)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 8), spacing: 6) {
                 ForEach(colors, id: \.hexString) { color in
                     Button {
@@ -264,37 +264,5 @@ enum EditorColorHistory {
         var list = colors.filter { $0 != color }
         list.insert(color, at: 0)
         UserDefaults.standard.set(list.prefix(16).map(\.hexString), forKey: key)
-    }
-}
-
-/// A swatch that opens the shared palette beside itself.
-struct EditorColorWell: View {
-    let title: String
-    let value: HexColor
-    let onPreview: (HexColor) -> Void
-    @State private var showsPalette = false
-
-    var body: some View {
-        Button { showsPalette = true } label: {
-            HStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(Color(hex: value))
-                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(EditorTheme.hairline))
-                    .frame(width: 14, height: 14)
-                Text(value.hexString)
-                    .font(.appUI(size: 12.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(EditorTheme.primaryText)
-            }
-            .padding(.horizontal, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 30)
-            .background(EditorTheme.chrome(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.editorSwatch)
-        .accessibilityLabel(String(format: appLocalized("选择%@"), appLocalized(title)))
-        .editorPopover(isPresented: $showsPalette, arrowEdge: .trailing, establishesKeyboardEntry: false) {
-            EditorColorPalette(title: title, value: value, onPreview: onPreview)
-        }
     }
 }

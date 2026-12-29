@@ -55,102 +55,6 @@ enum RequiredRecordingPermissionKind: String, CaseIterable, Identifiable, Sendab
     }
 }
 
-struct DraggableApplicationIcon: NSViewRepresentable {
-    @Environment(\.locale) private var locale
-    let applicationURL: URL
-    let onDragEnded: (Bool) -> Void
-
-    func makeNSView(context: Context) -> ApplicationBundleDragView {
-        ApplicationBundleDragView(
-            applicationURL: applicationURL,
-            onDragEnded: onDragEnded
-        )
-    }
-
-    func updateNSView(_ nsView: ApplicationBundleDragView, context: Context) {
-        _ = locale
-        nsView.applicationURL = applicationURL
-        nsView.onDragEnded = onDragEnded
-        nsView.refreshLanguage()
-    }
-}
-
-@MainActor
-final class ApplicationBundleDragView: NSView, NSDraggingSource {
-    var applicationURL: URL {
-        didSet {
-            guard oldValue != applicationURL else { return }
-            icon = NSWorkspace.shared.icon(forFile: applicationURL.path)
-            needsDisplay = true
-        }
-    }
-    var onDragEnded: (Bool) -> Void
-    private var icon: NSImage
-    private var isDraggingApplication = false
-
-    init(
-        applicationURL: URL,
-        onDragEnded: @escaping (Bool) -> Void
-    ) {
-        self.applicationURL = applicationURL
-        self.onDragEnded = onDragEnded
-        icon = NSWorkspace.shared.icon(forFile: applicationURL.path)
-        super.init(frame: .zero)
-        setAccessibilityRole(.button)
-        refreshLanguage()
-    }
-
-    func refreshLanguage() {
-        setAccessibilityLabel(String(format: appLocalized("可拖动的 %@ 应用图标"), AppIdentity.displayName))
-        setAccessibilityHelp(appLocalized("拖到系统设置的应用列表"))
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        icon.draw(
-            in: bounds.insetBy(dx: 9, dy: 9),
-            from: .zero,
-            operation: .sourceOver,
-            fraction: 1,
-            respectFlipped: true,
-            hints: [.interpolation: NSImageInterpolation.high]
-        )
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard !isDraggingApplication else { return }
-        isDraggingApplication = true
-        let item = NSDraggingItem(pasteboardWriter: applicationURL as NSURL)
-        item.setDraggingFrame(bounds, contents: icon)
-        beginDraggingSession(with: [item], event: event, source: self)
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .openHand)
-    }
-
-    func draggingSession(
-        _ session: NSDraggingSession,
-        sourceOperationMaskFor context: NSDraggingContext
-    ) -> NSDragOperation {
-        .copy
-    }
-
-    func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
-
-    func draggingSession(
-        _ session: NSDraggingSession,
-        endedAt screenPoint: NSPoint,
-        operation: NSDragOperation
-    ) {
-        isDraggingApplication = false
-        onDragEnded(operation != [])
-    }
-}
-
 @MainActor
 final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
     private let model: AppModel
@@ -159,12 +63,21 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
     private let windowController: NSWindowController
     private lazy var introduction = FirstLaunchIntroduction(presentation: presentation)
     private lazy var dragAssistant = PermissionDragAssistantWindowController(
-        onAcceptedApplicationDrop: { [weak self] in
-            self?.yieldToSystemSettingsAuthorization()
-        }
+        isGranted: { [weak model] permission in model.map { permission.isGranted(in: $0) } ?? false },
+        onReturn: { [weak self] in self?.bringToFront() },
+        onNext: { [weak self] in self?.openSettings($0) },
+        onAccepted: { [weak self] in self?.yieldToSystemSettingsAuthorization() }
     )
     private var hasPositionedWindow = false
-    private var isManualPresentation = false
+    private let opacity = WindowDissolve()
+    enum Visit {
+        case home, opening, guide
+
+        var isReview: Bool { self != .home }
+        var startsTour: Bool { self == .guide }
+    }
+    private var visit: Visit?
+    private var isManualPresentation: Bool { visit?.isReview == true }
 
     init(model: AppModel) {
         self.model = model
@@ -201,9 +114,32 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
     }
 
     var isVisible: Bool { introduction.isPresenting || windowController.window?.isVisible == true }
-    var isManualGuideActive: Bool { isManualPresentation }
+    var isOnWelcomePage: Bool { isVisible && !opacity.isLeaving }
+    /// A normal visit ends when a project or the camera studio takes
+    /// over. A replay floats over the existing workspace until dismissed.
+    var isManualGuideActive: Bool {
+        isManualPresentation || (visit == .home && model.phase == .setup && !model.cameraStudioIsPresented)
+    }
+
+    /// A file opened from a menu can replace a guide preview. Finish the
+    /// preview without replaying the lessons over a newly selected project.
+    func dismissForProject() {
+        guard visit != nil else { return }
+        visit = nil
+        hide(animated: true)
+        configurePage()
+    }
+
+    func reportOpeningError(for url: URL, message: String) -> Bool {
+        guard windowController.window?.isVisible == true, !opacity.isLeaving else { return false }
+        presentation.showsSteps = false
+        presentation.openError = .init(name: url.deletingPathExtension().lastPathComponent, message: message)
+        model.refreshRecentProjects()
+        return true
+    }
 
     func present() {
+        if opacity.isLeaving { opacity.complete() }
         guard let window = windowController.window else { return }
         guard !isVisible else { return }
         if !hasPositionedWindow {
@@ -212,15 +148,26 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
         }
         let shouldPlay = !UserDefaults.standard.bool(forKey: FirstLaunchIntroduction.seenKey)
             && !model.hasCompletedRequiredPermissionOnboarding
+        presentation.showsAccess = !shouldPlay
+        presentation.showsSteps = false
+        presentation.lastSettings = nil
         show(window, playIntroduction: shouldPlay)
     }
 
-    func hide() {
-        // Readiness publications must not close a manually opened guide.
-        // Preparation/recording phases still always dismiss it.
-        if isManualPresentation, model.phase == .setup || model.phase == .editor { return }
-        if isManualPresentation {
-            isManualPresentation = false
+    func setOpeningProject(_ opening: Bool) {
+        if opening && isManualPresentation {
+            visit = .home
+            configurePage()
+        }
+        if presentation.isOpeningProject != opening { presentation.isOpeningProject = opening }
+    }
+
+    func hide(animated: Bool = false) {
+        if opacity.isLeaving { return }
+        // Permission refreshes alone must not close the home or replay page.
+        if isManualGuideActive, model.phase == .setup || model.phase == .editor { return }
+        if visit != nil {
+            visit = nil
             configurePage()
         }
         FirstUseTourController.setPermissionIntroActive(false)
@@ -228,7 +175,11 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
         introduction.cancel()
         presentation.isTourReady = false
         dragAssistant.hide()
-        windowController.window?.orderOut(nil)
+        if let window = windowController.window, window.isVisible {
+            opacity.run(window, .leave, animated: animated) { [weak self] in
+                self?.setOpeningProject(false)
+            }
+        }
         FirstUseTourController.setPermissionPagePresented(false)
     }
 
@@ -247,44 +198,50 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
     func showDragAssistant(for permission: RequiredRecordingPermissionKind) {
         FirstUseTourController.controller(for: .permissions).suspend()
         introduction.cancel()
-        dragAssistant.show(
-            permission: permission,
-            applicationURL: Bundle.main.bundleURL
-        )
+        windowController.window?.orderBack(nil)
+        dragAssistant.show(permission)
     }
 
     /// A real guide preview, without resetting TCC or replacing the project.
-    func presentManually() {
+    func presentManually(_ destination: Visit) {
         guard model.phase == .setup || model.phase == .editor,
               let window = windowController.window, !introduction.isPresenting else { return }
-        isManualPresentation = true
+        visit = destination
+        if !destination.isReview { model.refreshRecentProjects() }
+        presentation.showsAccess = false
+        presentation.showsSteps = false
+        presentation.lastSettings = nil
         FirstUseTourController.setPermissionPagePresented(true)
         FirstUseTourController.controller(for: .recorder).suspend()
         FirstUseTourController.controller(for: .editor).suspend()
-        FirstUseTourController.controller(for: .permissions).prepareReplay()
+        if destination.startsTour { FirstUseTourController.controller(for: .permissions).prepareReplay() }
         configurePage()
         positionAtVisualCenter(window)
         hasPositionedWindow = true
         if window.isMiniaturized { window.deminiaturize(nil) }
-        show(window, playIntroduction: true)
+        show(window, playIntroduction: destination.isReview)
     }
 
     private func show(_ window: NSWindow, playIntroduction: Bool) {
+        setOpeningProject(false)
+        presentation.openError = nil
         FirstUseTourController.setPermissionPagePresented(true)
         NSApp.activate(ignoringOtherApps: true)
         presentation.isTourReady = false
+        opacity.complete()
         if playIntroduction {
             FirstUseTourController.setPermissionIntroActive(true)
-            let leadsIntoTour = FirstUseTourController.controller(for: .permissions).isPending
-            introduction.play(over: window, leadsIntoTour: leadsIntoTour) { [weak self, weak window] in
+            introduction.play(over: window, markSeen: visit != .opening) { [weak self, weak window] in
                 guard let self, let window, window.isVisible else { return }
                 self.clearAutomaticControlFocus(in: window)
                 self.presentation.isTourReady = true
                 FirstUseTourController.setPermissionIntroActive(false)
-                FirstUseTourController.controller(for: .permissions).resumeImmediately(handedOffFromIntro: true)
+                if self.visit != .opening {
+                    FirstUseTourController.controller(for: .permissions).resumeImmediately(handedOffFromIntro: true)
+                }
             }
         } else {
-            window.makeKeyAndOrderFront(nil)
+            opacity.run(window, .enter)
             clearAutomaticControlFocus(in: window)
             presentation.isTourReady = true
             FirstUseTourController.setPermissionIntroActive(false)
@@ -319,7 +276,15 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
         hostingController.rootView = RequiredRecordingPermissionView(
             model: model, presentation: presentation, isReview: isManualPresentation,
             onContinue: { [weak self] in self?.completePage() },
-            onOpenSettings: { [weak self] permission in self?.openSettings(permission) }
+            onOpenSettings: { [weak self] permission in self?.openSettings(permission) },
+            onReplay: { [weak self] in
+                guard let self, let window = self.windowController.window, !self.introduction.isPresenting else { return }
+                self.dragAssistant.hide()
+                self.presentation.showsAccess = false
+                self.presentation.showsSteps = false
+                self.show(window, playIntroduction: true)
+            },
+            onLeaveReview: { [weak self] in self?.windowController.window?.performClose(nil) }
         )
     }
 
@@ -327,25 +292,34 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
         guard model.hasRequiredRecordingPermissions else { return }
         let wasReview = isManualPresentation
         FirstUseTourController.controller(for: .permissions).completePermissions()
-        isManualPresentation = false
+        visit = nil
         if model.showsRequiredPermissionGate { model.finishRequiredPermissionOnboarding() }
-        hide()
+        hide(animated: true)
         configurePage()
         WindowCoordinator.resumeWorkspaceAfterPermissionGuide(replay: wasReview)
     }
 
     private func openSettings(_ permission: RequiredRecordingPermissionKind) {
+        presentation.lastSettings = permission
+        introduction.cancel()
+        let opened: Bool
+        if model.phase == .setup {
+            opened = model.openRequiredPermissionSettings(permission)
+        } else if isManualPresentation,
+                  let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(permission.settingsSection)") {
+            opened = NSWorkspace.shared.open(url)
+            if opened { showDragAssistant(for: permission) }
+        } else { return }
+        guard opened else {
+            dragAssistant.hide()
+            presentation.showsSteps = false
+            presentation.settingsUnavailable = true
+            bringToFront()
+            return
+        }
         FirstUseTourController.controller(for: .permissions).beginPermissionSettings(
             permission == .screenRecording ? .screen : .accessibility
         )
-        introduction.cancel()
-        if model.phase == .setup {
-            model.openRequiredPermissionSettings(permission)
-        } else if isManualPresentation,
-                  let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(permission.settingsSection)") {
-            NSWorkspace.shared.open(url)
-            showDragAssistant(for: permission)
-        }
     }
 
     /// Once System Settings accepts the dragged app, it may immediately show
@@ -369,7 +343,9 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
             window.center()
             return
         }
-        var frame = window.frame
+        let scale = DogLanding.scale(in: visibleFrame.insetBy(dx: 12, dy: 12).size)
+        var frame = NSRect(origin: .zero, size: NSSize(width: DogLanding.card.width * scale,
+                                                        height: DogLanding.card.height * scale))
         frame.origin = NSPoint(
             x: visibleFrame.midX - frame.width / 2,
             y: visibleFrame.midY - frame.height / 2
@@ -389,9 +365,7 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
     }
 
     func refreshDragAssistantState() {
-        guard let permission = dragAssistant.permission,
-              permission.isGranted(in: model) else { return }
-        dragAssistant.hide()
+        dragAssistant.refresh()
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -401,6 +375,7 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
     }
 
     func shutdown() {
+        opacity.cancel()
         FirstUseTourController.setPermissionIntroActive(false)
         FirstUseTourController.controller(for: .permissions).suspend()
         introduction.cancel()
@@ -412,194 +387,137 @@ final class RequiredPermissionWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        let wasReview = isManualPresentation
+        let resume = visit != nil
         FirstUseTourController.setPermissionIntroActive(false)
         FirstUseTourController.controller(for: .permissions).suspend()
         introduction.cancel()
         presentation.isTourReady = false
         dragAssistant.hide()
-        isManualPresentation = false
+        visit = nil
         configurePage()
         FirstUseTourController.setPermissionPagePresented(false)
-        if wasReview { WindowCoordinator.resumeWorkspaceAfterPermissionGuide(replay: false) }
+        if resume { WindowCoordinator.resumeWorkspaceAfterPermissionGuide(replay: false) }
     }
 }
 
 @MainActor
-private final class PermissionDragAssistantWindowController {
-    private static let panelSize = NSSize(width: 640, height: 116)
-    private static let attachmentGap: CGFloat = 10
-    private static let screenInset: CGFloat = 12
-
+final class PermissionDragAssistantWindowController {
+    private let isGranted: (RequiredRecordingPermissionKind) -> Bool
+    private let onReturn: () -> Void
+    private let onNext: (RequiredRecordingPermissionKind) -> Void
+    private let onAccepted: () -> Void
+    private var strip: PermissionStripModel?
     private var panel: NSPanel?
-    private var hostingController: NSHostingController<PermissionDragAssistantView>?
-    private var settingsFollowTask: Task<Void, Never>?
-    private var hasSeenSystemSettingsWindow = false
-    private var missingSystemSettingsSamples = 0
-    private(set) var permission: RequiredRecordingPermissionKind?
-    private let onAcceptedApplicationDrop: () -> Void
+    private var follow: Task<Void, Never>?
+    private var seen = false
+    private var absence = PermissionStripAbsence()
 
-    init(onAcceptedApplicationDrop: @escaping () -> Void) {
-        self.onAcceptedApplicationDrop = onAcceptedApplicationDrop
+    init(isGranted: @escaping (RequiredRecordingPermissionKind) -> Bool, onReturn: @escaping () -> Void,
+         onNext: @escaping (RequiredRecordingPermissionKind) -> Void, onAccepted: @escaping () -> Void) {
+        self.isGranted = isGranted
+        self.onReturn = onReturn
+        self.onNext = onNext
+        self.onAccepted = onAccepted
     }
 
-    func show(
-        permission: RequiredRecordingPermissionKind,
-        applicationURL: URL
-    ) {
-        self.permission = permission
-        let root = PermissionDragAssistantView(
-            permission: permission,
-            applicationURL: applicationURL,
-            onApplicationDragEnded: { [weak self] accepted in
-                self?.applicationDragEnded(accepted: accepted)
-            }
-        )
-        let host: NSHostingController<PermissionDragAssistantView>
-        if let hostingController {
-            hostingController.rootView = root
-            host = hostingController
-        } else {
-            host = NSHostingController(rootView: root)
-            hostingController = host
-        }
-        host.sizingOptions = []
-
-        let panel: NSPanel
-        if let existing = self.panel {
-            panel = existing
-        } else {
-            panel = NSPanel(
-                contentRect: NSRect(origin: .zero, size: Self.panelSize),
-                styleMask: [.borderless, .nonactivatingPanel],
-                backing: .buffered,
-                defer: false
-            )
-            panel.isFloatingPanel = true
-            panel.hidesOnDeactivate = false
-            panel.isReleasedWhenClosed = false
-            // The helper must remain visible beside the active System
-            // Settings window while the user is still dragging. It stops
-            // floating and orders out as soon as that drag is accepted, before
-            // the secure authorization sheet appears.
-            panel.level = .floating
-            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            panel.tabbingMode = .disallowed
-            panel.appearance = nil
-            panel.isOpaque = false
-            panel.backgroundColor = .clear
-            panel.hasShadow = true
-            panel.contentMinSize = NSSize(width: 320, height: Self.panelSize.height)
-            panel.contentMaxSize = NSSize(width: 10000, height: Self.panelSize.height)
-            self.panel = panel
-        }
-        panel.contentViewController = host
-
-        // The first visible frame already aligns with System Settings. Do not
-        // flash a fallback-width helper while that application is launching.
-        panel.orderOut(nil)
-        beginFollowingSystemSettings()
-    }
-
-    private func applicationDragEnded(accepted: Bool) {
-        guard accepted else { return }
-        // The helper has completed its only job. Remove it before System
-        // Settings asks for a password, then let the parent onboarding window
-        // yield its ordering and activation as well.
+    func show(_ permission: RequiredRecordingPermissionKind) {
         hide()
-        onAcceptedApplicationDrop()
+        let strip = PermissionStripModel(permission, url: Bundle.main.bundleURL)
+        self.strip = strip
+        strip.onReturn = { [weak self] in
+            self?.hide()
+            self?.onReturn()
+        }
+        strip.onNext = onNext
+        strip.onAccepted = onAccepted
+        refresh()
+        follow = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard self != nil else { return }
+                self?.updatePosition()
+                do { try await Task.sleep(for: .milliseconds(self?.panel?.isVisible == true ? 135 : 300)) } catch { return }
+            }
+        }
+    }
+
+    func refresh() {
+        guard let strip, !strip.held else { return }
+        let granted = isGranted(strip.permission)
+        let next = RequiredRecordingPermissionKind.allCases.first { $0 != strip.permission && !isGranted($0) }
+        if strip.other != next { strip.other = next }
+        if strip.ready != granted { strip.ready = granted }
     }
 
     func hide() {
-        settingsFollowTask?.cancel()
-        settingsFollowTask = nil
-        hasSeenSystemSettingsWindow = false
-        missingSystemSettingsSamples = 0
-        permission = nil
+        follow?.cancel()
+        follow = nil
+        strip = nil
         panel?.orderOut(nil)
-    }
-
-    func shutdown() {
-        settingsFollowTask?.cancel()
-        settingsFollowTask = nil
-        permission = nil
-        panel?.orderOut(nil)
-        panel?.contentViewController = nil
+        panel?.contentView = nil
         panel?.close()
         panel = nil
-        hostingController = nil
+        seen = false
+        absence = PermissionStripAbsence()
     }
 
-    private func beginFollowingSystemSettings() {
-        settingsFollowTask?.cancel()
-        hasSeenSystemSettingsWindow = false
-        missingSystemSettingsSamples = 0
-        settingsFollowTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                self?.followSystemSettingsWindow()
-                try? await Task.sleep(for: .milliseconds(120))
-            }
-        }
-    }
+    func shutdown() { hide() }
 
-    private func followSystemSettingsWindow() {
-        guard let panel, permission != nil else { return }
-
-        if hasSeenSystemSettingsWindow,
-           let frontmostIdentifier = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
-           frontmostIdentifier != "com.apple.systempreferences",
-           frontmostIdentifier != Bundle.main.bundleIdentifier {
-            hide()
-            return
-        }
-
-        guard let settingsFrame = Self.systemSettingsWindowFrame(),
-              let screen = Self.screen(containingMostOf: settingsFrame) else {
-            missingSystemSettingsSamples += 1
-            // Allow System Settings several seconds to launch on a cold Mac.
-            // Once its window has existed, closing it removes the helper in
-            // under half a second instead of leaving a permanent overlay.
-            let limit = hasSeenSystemSettingsWindow ? 4 : 40
-            if missingSystemSettingsSamples >= limit {
+    private func updatePosition() {
+        guard let strip, !strip.held else { return }
+        let foreground = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let inSettings = foreground == "com.apple.systempreferences"
+        guard inSettings,
+              let bounds = Self.systemSettingsWindowFrame(),
+              let display = Self.screen(containingMostOf: bounds) else {
+            // Hide above authentication sheets or other applications. Never
+            // make DogSC key in response to a background permission poll.
+            panel?.orderOut(nil)
+            let returned = inSettings || foreground == Bundle.main.bundleIdentifier
+            if absence.expired(at: ProcessInfo.processInfo.systemUptime, wasVisible: seen, returned: returned) {
                 hide()
             }
             return
         }
-        hasSeenSystemSettingsWindow = true
-        missingSystemSettingsSamples = 0
-        let target = attachedFrame(
-            to: settingsFrame,
-            panelSize: panel.frame.size,
-            visibleFrame: screen.visibleFrame
-        )
-        if panel.frame != target { panel.setFrame(target, display: true) }
-        if !panel.isVisible { panel.orderFrontRegardless() }
+        seen = true
+        absence = PermissionStripAbsence()
+        refresh()
+        let dock = PermissionStripPlacement.beside(bounds, in: display.visibleFrame)
+        if dock.vertical != strip.vertical { strip.vertical = dock.vertical }
+        let panel = panel ?? makePanel(strip: strip, frame: dock.frame)
+        if panel.frame.size != dock.frame.size {
+            panel.setFrame(dock.frame, display: false)
+            panel.contentView?.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
+            panel.invalidateShadow()
+        } else if panel.frame.origin != dock.frame.origin {
+            panel.setFrameOrigin(dock.frame.origin)
+        }
+        if !panel.isVisible {
+            panel.contentView?.layoutSubtreeIfNeeded()
+            panel.orderFrontRegardless()
+        }
     }
 
-    private func attachedFrame(
-        to referenceFrame: NSRect,
-        panelSize: NSSize,
-        visibleFrame: NSRect
-    ) -> NSRect {
-        let width = min(referenceFrame.width, max(320, visibleFrame.width - Self.screenInset * 2))
-        let minimumX = visibleFrame.minX + Self.screenInset
-        let maximumX = max(
-            visibleFrame.maxX - width - Self.screenInset,
-            minimumX
-        )
-        let x = min(max(referenceFrame.minX, minimumX), maximumX)
-        let belowY = referenceFrame.minY - panelSize.height - Self.attachmentGap
-        let aboveY = referenceFrame.maxY + Self.attachmentGap
-        let y: CGFloat
-        if belowY >= visibleFrame.minY + Self.screenInset {
-            y = belowY
-        } else {
-            y = min(
-                aboveY,
-                visibleFrame.maxY - panelSize.height - Self.screenInset
-            )
-        }
-        return NSRect(x: x, y: y, width: width, height: Self.panelSize.height).integral
+    private func makePanel(strip: PermissionStripModel, frame: CGRect) -> NSPanel {
+        let host = PermissionStripHost(rootView: PermissionDragAssistantView(strip: strip))
+        host.sizingOptions = []
+        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.identifier = .init("dogsc.permission.strip")
+        panel.title = appLocalized("授权引导")
+        panel.animationBehavior = .none
+        panel.level = .floating
+        panel.hidesOnDeactivate = false
+        panel.isFloatingPanel = true
+        panel.isReleasedWhenClosed = false
+        panel.isRestorable = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
+        panel.contentView = host
+        self.panel = panel
+        return panel
     }
 
     static func activateSystemSettings() {

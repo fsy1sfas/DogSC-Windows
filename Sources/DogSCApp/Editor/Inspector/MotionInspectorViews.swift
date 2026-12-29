@@ -40,7 +40,7 @@ struct MotionInspectorScopeHeader: View {
             .buttonStyle(.editorQuiet)
             .appButtonKeyboardFocus(
                 in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous),
-                color: EditorTheme.onAccent.opacity(0.65)
+                color: EditorTheme.panelSurface.opacity(0.65)
             )
             .accessibilityIdentifier("motion.add-at-playhead")
             .onKeyPress(keys: [.return], phases: .down) { press in
@@ -59,16 +59,17 @@ struct MotionInspectorScopeHeader: View {
 
 // MARK: - Screen motion
 
-struct ScreenMotionTargetInspector<ModeSelector: View>: View {
-    @ObservedObject var editorStore: EditorStore
+struct ScreenMotionTargetInspector: View {
+    @State private var referenceFrame: NSImage?
+    let editorStore: EditorStore
     @ObservedObject private var timelinePreview: EditorTimelineInteractionState
     let mediaSession: EditorMediaSession
     let playbackController: EditorPlaybackController
     let sourcePixelSize: CGSize
     let hasPointerEvents: Bool
     let clipID: UUID
+    let showsTiming: Bool
     let onError: (String) -> Void
-    @ViewBuilder let motionTypeSelector: () -> ModeSelector
 
     init(
         editorStore: EditorStore,
@@ -77,18 +78,18 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
         sourcePixelSize: CGSize,
         hasPointerEvents: Bool,
         clipID: UUID,
-        onError: @escaping (String) -> Void,
-        @ViewBuilder motionTypeSelector: @escaping () -> ModeSelector
+        showsTiming: Bool = false,
+        onError: @escaping (String) -> Void
     ) {
-        _editorStore = ObservedObject(wrappedValue: editorStore)
+        self.editorStore = editorStore
         _timelinePreview = ObservedObject(wrappedValue: editorStore.timelinePreview)
         self.mediaSession = mediaSession
         self.playbackController = playbackController
         self.sourcePixelSize = sourcePixelSize
         self.hasPointerEvents = hasPointerEvents
         self.clipID = clipID
+        self.showsTiming = showsTiming
         self.onError = onError
-        self.motionTypeSelector = motionTypeSelector
     }
 
     private var clip: ScreenMotionClip? {
@@ -103,28 +104,46 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
         return clip.timing.startTime
     }
 
+    private func trackingReference(_ clip: ScreenMotionClip) -> NormalizedPoint? {
+        guard clip.origin == .automatic else { return nil }
+        return editorStore.previewProject.trackingReference(
+            for: clip, at: focusSampleTime(for: clip), pointer: mediaSession.mediaPlan?.pointer
+        )
+    }
+
     private func displayedFocusBinding(for clip: ScreenMotionClip) -> Binding<NormalizedPoint> {
         Binding(
             get: {
                 guard let current = self.clip else { return clip.target.position }
-                if current.origin == .automatic,
-                   let pointer = mediaSession.mediaPlan?.pointer {
-                    let sampleTime = focusSampleTime(for: current)
-                    return pointer.automaticCameraFocus(
-                        at: sampleTime,
-                        clip: current.automaticFocusProxyClip(),
-                        motion: editorStore.sceneEditingPreviewProject.motion
-                    )
-                }
-                return current.target.position
+                return current.resolvedTarget(automaticFocus: trackingReference(current)).position
             },
             set: { point in
-                updateDraft {
-                    $0.origin = .manual
-                    $0.target.position = point
-                }
+                guard let current = self.clip else { return }
+                let reference = trackingReference(current)
+                updateDraft { $0.positionAnchor(point, trackingAt: reference) }
             }
         )
+    }
+
+    private var entranceBinding: Binding<ScreenEntrance?> {
+        Binding(get: { clip?.entrance }, set: { direction in
+            var updated = editorStore.project
+            guard let index = updated.timeline.screenMotionClips.firstIndex(where: { $0.id == clipID }),
+                  updated.timeline.screenMotionClips[index].entrance != direction else { return }
+            updated.timeline.screenMotionClips[index].entrance = direction
+            if direction != nil {
+                var timing = updated.timeline.screenMotionClips[index].timing
+                if timing.leadInDuration < 0.001 {
+                    timing.leadInDuration = min(1, timing.duration)
+                    timing.preferredLeadInDuration = timing.leadInDuration
+                }
+                timing.leadInProgressOffset = 0
+                updated.timeline.screenMotionClips[index].timing = timing
+            }
+            do {
+                try editorStore.replaceProject(with: updated, actionName: "更换屏幕入场方向")
+            } catch { onError(error.localizedDescription) }
+        })
     }
 
     private var dynamicTiltBinding: Binding<Bool> {
@@ -166,142 +185,157 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
     var body: some View {
         if let clip {
             VStack(alignment: .leading, spacing: 14) {
-                ZoomFocusMap(
-                    mediaSession: mediaSession,
-                    outputTime: focusSampleTime(for: clip),
-                    sourcePixelSize: sourcePixelSize,
-                    focus: displayedFocusBinding(for: clip),
-                    refreshesDuringPlayback: clip.origin == .automatic,
-                    isPlaying: playbackController.isPlaying,
-                    onEditingChanged: { editing in
-                        if !editing {
-                            commitDraft(actionName: "调整屏幕 3D 锚点")
-                        }
-                    },
-                    onEditingCancelled: { editorStore.cancelInteraction() },
-                    onTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 锚点") }
-                )
-
-                if clip.origin == .automatic {
-                    EditorInfoNote(
-                        systemImage: "cursorarrow.motionlines",
-                        lines: [
-                            appLocalized(
-                                hasPointerEvents
-                                    ? "录制鼠标位置 · 拖动焦点切换为手动定位"
-                                    : "当前录制没有鼠标轨迹 · 保持固定锚点"
-                            )
-                        ]
-                    )
-
-                    EditorToggle(isOn: dynamicTiltBinding, title: "姿态随焦点微倾")
-                        .disabled(!hasPointerEvents)
-                        .help(appLocalized("开启后，3D 倾斜角度会随鼠标焦点轻微摆动"))
-                }
-
-                motionTypeSelector()
-
-                EditorInspectorSection("构图") {
-                    MotionValueSlider(
-                        title: "目标大小",
-                        value: clip.target.scale,
-                        range: 0.25...4,
-                        valueText: EditorSliderValueFormat.compact(clip.target.scale, unit: "×"),
-                        formatValue: { EditorSliderValueFormat.compact($0, unit: "×") },
-                        inputFormat: .multiplier,
-                        onChanged: { value in updateDraft { $0.target.scale = value } },
-                        onEditingEnded: { commitDraft(actionName: "调整屏幕 3D 大小") },
-                        onEditingCancelled: { editorStore.cancelInteraction() },
-                        onTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 大小") }
-                    )
-                }
-
-                EditorInspectorSection("空间姿态") {
-                    EditorTiltPad(
-                        rotationX: clip.target.rotationX,
-                        rotationY: clip.target.rotationY,
-                        onChanged: { x, y in
-                            updateDraft {
-                                $0.target.rotationX = x
-                                $0.target.rotationY = y
-                            }
-                        },
-                        onEnded: { commitDraft(actionName: "调整屏幕 3D 倾斜") },
-                        onCancelled: { editorStore.cancelInteraction() },
-                        onTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 倾斜") },
-                        rotationZ: clip.target.rotationZ,
-                        onZChanged: { z in updateDraft { $0.target.rotationZ = z } }
-                    )
-
-                    EditorDisclosure(
-                        "平面旋转与透视",
-                        detail: String(
-                            format: appLocalized("Z %@ · 透视 %@"),
-                            EditorSliderValueFormat.compact(clip.target.rotationZ, unit: "°", digits: 1),
-                            EditorSliderValueFormat.compact(clip.target.perspective)
+                if showsTiming {
+                    EditorInspectorSection("动画时间", icon: .clock) {
+                        EditorSegmentedControl(
+                            options: MotionPaceMode.allCases,
+                            title: { appLocalized($0.rawValue) },
+                            selection: paceModeBinding
                         )
-                    ) {
-                        VStack(alignment: .leading, spacing: 11) {
-                            MotionValueSlider(
-                                title: "平面旋转",
-                                value: clip.target.rotationZ,
-                                range: -30...30,
-                                valueText: EditorSliderValueFormat.compact(clip.target.rotationZ, unit: "°", digits: 1),
-                                formatValue: { EditorSliderValueFormat.compact($0, unit: "°", digits: 1) },
-                                inputFormat: .decimal1,
-                                onChanged: { value in updateDraft { $0.target.rotationZ = value } },
-                                onEditingEnded: { commitDraft(actionName: "调整屏幕平面旋转") },
-                                onEditingCancelled: { editorStore.cancelInteraction() },
-                                onTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕平面旋转") }
+                        MotionTimingControls(
+                            timing: clip.timing,
+                            maximumDuration: maximumDuration,
+                            resetTransition: editorStore.project.motion.defaultZoomTransitionDuration,
+                            resetDuration: EditorTimelineMath.defaultMotionDuration(timelineDuration: editorStore.outputDuration()),
+                            showsHeader: false,
+                            paceMode: clip.paceMode,
+                            onDurationChanged: { value in updateDraft { $0.timing.duration = value } },
+                            onDurationEnded: { commitDraft(actionName: "调整屏幕 3D 时长") },
+                            onDurationCancelled: { editorStore.cancelInteraction() },
+                            onLeadInChanged: { value in updateDraft {
+                            $0.timing.leadInDuration = value
+                            $0.timing.preferredLeadInDuration = value
+                            $0.timing.leadInProgressOffset = 0
+                        } },
+                            onLeadInEnded: { commitDraft(actionName: "调整屏幕 3D 过渡") },
+                            onLeadInCancelled: { editorStore.cancelInteraction() },
+                            onReturnChanged: { value in updateDraft {
+                                $0.timing.returnDuration = value
+                                $0.timing.preferredReturnDuration = value
+                                $0.timing.returnProgressOffset = 0
+                            } },
+                            onReturnEnded: { commitDraft(actionName: "调整屏幕 3D 退场") },
+                            onReturnCancelled: { editorStore.cancelInteraction() },
+                            onDurationTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 时长") },
+                            onLeadInTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 过渡") },
+                            onReturnTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 退场") }
+                        )
+                    }
+
+                    EditorInspectorSection("画外入场", icon: .move) {
+                        EditorSegmentedControl(
+                            options: [nil] + ScreenEntrance.allCases.map(Optional.some),
+                            title: { $0?.rawValue ?? "关闭" },
+                            selection: entranceBinding
+                        )
+                    }
+                } else {
+                    EditorInspectorSection("空间姿态", icon: .cube) {
+                        MotionValueSlider(
+                            title: "目标大小",
+                            value: clip.target.scale,
+                            range: 0.25...4,
+                            resetValue: ScreenMotionState().scale,
+                            valueText: EditorSliderValueFormat.compact(clip.target.scale, unit: "×"),
+                            formatValue: { EditorSliderValueFormat.compact($0, unit: "×") },
+                            inputFormat: .multiplier,
+                            onChanged: { value in updateDraft { $0.target.scale = value } },
+                            onEditingEnded: { commitDraft(actionName: "调整屏幕 3D 大小") },
+                            onEditingCancelled: { editorStore.cancelInteraction() },
+                            onTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 大小") }
+                        )
+                        EditorTiltPad(
+                            rotationX: clip.target.rotationX,
+                            rotationY: clip.target.rotationY,
+                            onChanged: { x, y in
+                                updateDraft {
+                                    $0.target.rotationX = x
+                                    $0.target.rotationY = y
+                                }
+                            },
+                            onEnded: { commitDraft(actionName: "调整屏幕 3D 倾斜") },
+                            onCancelled: { editorStore.cancelInteraction() },
+                            onTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 倾斜") },
+                            rotationZ: clip.target.rotationZ,
+                            onZChanged: { z in updateDraft { $0.target.rotationZ = z } },
+                            referenceFrame: referenceFrame
+                        )
+
+                        EditorDisclosure(
+                            "平面旋转与透视",
+                            detail: String(
+                                format: appLocalized("Z %@ · 透视 %@"),
+                                EditorSliderValueFormat.compact(clip.target.rotationZ, unit: "°", digits: 1),
+                                EditorSliderValueFormat.compact(clip.target.perspective)
                             )
-                            MotionValueSlider(
-                                title: "透视强度",
-                                value: clip.target.perspective,
-                                range: 0...2,
-                                valueText: EditorSliderValueFormat.compact(clip.target.perspective),
-                                formatValue: { EditorSliderValueFormat.compact($0) },
-                                inputFormat: .decimal2,
-                                onChanged: { value in updateDraft { $0.target.perspective = value } },
-                                onEditingEnded: { commitDraft(actionName: "调整屏幕透视") },
-                                onEditingCancelled: { editorStore.cancelInteraction() },
-                                onTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕透视") }
+                        ) {
+                            VStack(alignment: .leading, spacing: 11) {
+                                if clip.origin == .automatic {
+                                    EditorToggle(isOn: dynamicTiltBinding, title: "姿态随焦点微倾")
+                                        .disabled(!hasPointerEvents)
+                                        .help(appLocalized("开启后，3D 倾斜角度会随鼠标焦点轻微摆动"))
+                                }
+                                MotionValueSlider(
+                                    title: "平面旋转",
+                                    value: clip.target.rotationZ,
+                                    range: -EditorTiltPad.maximumZ...EditorTiltPad.maximumZ,
+                                    resetValue: ScreenMotionState().rotationZ,
+                                    valueText: EditorSliderValueFormat.compact(clip.target.rotationZ, unit: "°", digits: 1),
+                                    formatValue: { EditorSliderValueFormat.compact($0, unit: "°", digits: 1) },
+                                    inputFormat: .decimal1,
+                                    onChanged: { value in updateDraft { $0.target.rotationZ = value } },
+                                    onEditingEnded: { commitDraft(actionName: "调整屏幕平面旋转") },
+                                    onEditingCancelled: { editorStore.cancelInteraction() },
+                                    onTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕平面旋转") }
+                                )
+                                MotionValueSlider(
+                                    title: "透视强度",
+                                    value: clip.target.perspective,
+                                    range: 0...2,
+                                    resetValue: ScreenMotionState().perspective,
+                                    valueText: EditorSliderValueFormat.compact(clip.target.perspective),
+                                    formatValue: { EditorSliderValueFormat.compact($0) },
+                                    inputFormat: .decimal2,
+                                    onChanged: { value in updateDraft { $0.target.perspective = value } },
+                                    onEditingEnded: { commitDraft(actionName: "调整屏幕透视") },
+                                    onEditingCancelled: { editorStore.cancelInteraction() },
+                                    onTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕透视") }
+                                )
+                            }
+                        }
+                    }
+
+                    EditorInspectorSection("取景位置", icon: .grid) {
+                        ZoomFocusMap(
+                            mediaSession: mediaSession,
+                            outputTime: focusSampleTime(for: clip),
+                            sourcePixelSize: sourcePixelSize,
+                            focus: displayedFocusBinding(for: clip),
+                            refreshesDuringPlayback: clip.origin == .automatic,
+                            isPlaying: playbackController.isPlaying,
+                            onEditingChanged: { editing in
+                                if !editing {
+                                    commitDraft(actionName: "调整屏幕 3D 锚点")
+                                }
+                            },
+                            onEditingCancelled: { editorStore.cancelInteraction() },
+                            onTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 锚点") },
+                            onReferenceFrame: { referenceFrame = $0 }
+                        )
+
+                        if clip.origin == .automatic {
+                            EditorInfoNote(
+                                systemImage: "cursorarrow.motionlines",
+                                lines: [
+                                    appLocalized(
+                                        hasPointerEvents
+                                            ? "拖动锚点调整构图，鼠标移出跟随范围后再平移。"
+                                            : "当前录制没有鼠标轨迹 · 保持固定锚点"
+                                    )
+                                ]
                             )
                         }
                     }
-                }
-
-                EditorInspectorSection("动画时间") {
-                    EditorSegmentedControl(
-                        options: MotionPaceMode.allCases,
-                        title: { appLocalized($0.rawValue) },
-                        selection: paceModeBinding
-                    )
-                    MotionTimingControls(
-                        timing: clip.timing,
-                        maximumDuration: maximumDuration,
-                        showsHeader: false,
-                        paceMode: clip.paceMode,
-                        onDurationChanged: { value in updateDraft { $0.timing.duration = value } },
-                        onDurationEnded: { commitDraft(actionName: "调整屏幕 3D 时长") },
-                        onDurationCancelled: { editorStore.cancelInteraction() },
-                        onLeadInChanged: { value in updateDraft {
-                        $0.timing.leadInDuration = value
-                        $0.timing.preferredLeadInDuration = value
-                        $0.timing.leadInProgressOffset = 0
-                    } },
-                        onLeadInEnded: { commitDraft(actionName: "调整屏幕 3D 过渡") },
-                        onLeadInCancelled: { editorStore.cancelInteraction() },
-                        onReturnChanged: { value in updateDraft {
-                            $0.timing.returnDuration = value
-                            $0.timing.preferredReturnDuration = value
-                            $0.timing.returnProgressOffset = 0
-                        } },
-                        onReturnEnded: { commitDraft(actionName: "调整屏幕 3D 退场") },
-                        onReturnCancelled: { editorStore.cancelInteraction() },
-                        onDurationTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 时长") },
-                        onLeadInTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 过渡") },
-                        onReturnTextPreviewValidityChanged: { updateTextDraftValidity($0, actionName: "调整屏幕 3D 退场") }
-                    )
                 }
 
                 motionFooter(
@@ -377,13 +411,13 @@ struct ScreenMotionTargetInspector<ModeSelector: View>: View {
 // MARK: - Camera motion
 
 struct CameraMotionTargetInspector: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     @ObservedObject private var timelinePreview: EditorTimelineInteractionState
     let clipID: UUID
     let onError: (String) -> Void
 
     init(editorStore: EditorStore, clipID: UUID, onError: @escaping (String) -> Void) {
-        _editorStore = ObservedObject(wrappedValue: editorStore)
+        self.editorStore = editorStore
         _timelinePreview = ObservedObject(wrappedValue: editorStore.timelinePreview)
         self.clipID = clipID
         self.onError = onError
@@ -400,7 +434,7 @@ struct CameraMotionTargetInspector: View {
     var body: some View {
         if let clip {
             VStack(alignment: .leading, spacing: 13) {
-                EditorInspectorSection("目标状态") {
+                EditorInspectorSection("目标状态", icon: .target) {
                     EditorToggle(
                         isOn: Binding(
                             get: { targetIsVisible },
@@ -414,6 +448,7 @@ struct CameraMotionTargetInspector: View {
                         title: "不透明度",
                         value: clip.target.opacity,
                         range: 0...1,
+                        resetValue: CameraMotionState().opacity,
                         valueText: String(format: "%.0f%%", clip.target.opacity * 100),
                         formatValue: { String(format: "%.0f%%", $0 * 100) },
                         inputFormat: .percent,
@@ -440,13 +475,13 @@ struct CameraMotionTargetInspector: View {
                     } else {
                         Text("原地淡出")
                             .font(.appUI(size: 10))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(EditorTheme.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
                 if targetIsVisible, case .shape = clip.target.layout {
-                    EditorInspectorSection("位置与尺寸") {
+                    EditorInspectorSection("位置与尺寸", icon: .move) {
                         EditorPositionPad(
                             title: "目标位置",
                             point: clip.target.position,
@@ -460,6 +495,7 @@ struct CameraMotionTargetInspector: View {
                             title: "目标大小",
                             value: clip.target.size,
                             range: 0.05...1,
+                            resetValue: CameraMotionState().size,
                             valueText: String(format: "%.0f%%", clip.target.size * 100),
                             formatValue: { String(format: "%.0f%%", $0 * 100) },
                             inputFormat: .percent,
@@ -474,6 +510,7 @@ struct CameraMotionTargetInspector: View {
                                 title: "圆角",
                                 value: clip.target.roundness,
                                 range: 0...1,
+                                resetValue: CameraMotionState().roundness,
                                 valueText: String(format: "%.0f%%", clip.target.roundness * 100),
                                 formatValue: { String(format: "%.0f%%", $0 * 100) },
                                 inputFormat: .percent,
@@ -486,10 +523,12 @@ struct CameraMotionTargetInspector: View {
                     }
                 }
 
-                EditorInspectorSection("动画时间") {
+                EditorInspectorSection("动画时间", icon: .clock) {
                     MotionTimingControls(
                         timing: clip.timing,
                         maximumDuration: maximumDuration,
+                        resetTransition: editorStore.project.motion.defaultZoomTransitionDuration,
+                        resetDuration: EditorTimelineMath.defaultMotionDuration(timelineDuration: editorStore.outputDuration()),
                         showsHeader: false,
                         onDurationChanged: { value in updateDraft { $0.timing.duration = value } },
                         onDurationEnded: { commitDraft(actionName: "调整摄像运动时长") },
@@ -631,6 +670,7 @@ struct MotionValueSlider: View {
     let title: String
     let value: Double
     let range: ClosedRange<Double>
+    let resetValue: Double
     let valueText: String
     let formatValue: (Double) -> String
     let inputFormat: EditorSliderValueFormat
@@ -672,6 +712,7 @@ struct MotionValueSlider: View {
                     set: { newValue in onChanged(newValue) }
                 ),
                 range: range,
+                resetValue: resetValue,
                 title: nil,
                 formatValue: formatValue,
                 showsFloatingValue: false,
@@ -725,6 +766,8 @@ struct MotionValueSlider: View {
 struct MotionTimingControls: View {
     let timing: TransitionTiming
     let maximumDuration: Double
+    let resetTransition: Double
+    let resetDuration: Double
     var showsHeader = true
     var paceMode: MotionPaceMode = .hold
     let onDurationChanged: @MainActor @Sendable (Double) -> Void
@@ -752,18 +795,19 @@ struct MotionTimingControls: View {
                 } else {
                     Text("开始位置")
                         .font(.appUI(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(EditorTheme.secondaryText)
                 }
                 Spacer()
                 Text(MotionInspectorLogic.timecode(timing.startTime))
                     .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EditorTheme.secondaryText)
             }
             if paceMode == .hold {
                 MotionValueSlider(
                     title: "过渡时长",
                     value: min(timing.leadInDuration, timing.duration),
                     range: 0...max(timing.duration, 0),
+                    resetValue: resetTransition,
                     valueText: EditorSliderValueFormat.compact(min(timing.leadInDuration, timing.duration), unit: "s"),
                     formatValue: { EditorSliderValueFormat.compact($0, unit: "s") },
                     inputFormat: .seconds,
@@ -777,6 +821,7 @@ struct MotionTimingControls: View {
                 title: "时长",
                 value: timing.duration,
                 range: 0.08...max(maximumDuration, 0.08),
+                resetValue: resetDuration,
                 valueText: EditorSliderValueFormat.compact(timing.duration, unit: "s"),
                 formatValue: { EditorSliderValueFormat.compact($0, unit: "s") },
                 inputFormat: .seconds,
@@ -790,6 +835,7 @@ struct MotionTimingControls: View {
                     title: "退场时长",
                     value: min(max(timing.returnDuration, 0), 3),
                     range: 0...3,
+                    resetValue: resetTransition,
                     valueText: EditorSliderValueFormat.compact(min(max(timing.returnDuration, 0), 3), unit: "s"),
                     formatValue: { EditorSliderValueFormat.compact($0, unit: "s") },
                     inputFormat: .seconds,
@@ -802,12 +848,12 @@ struct MotionTimingControls: View {
             if paceMode == .slowPush {
                 Text(appLocalized("开头自动衔接前段或原始画面，整段缓缓推进至终点（退场设 0s 可保持到结尾）"))
                     .font(.appUI(size: 10.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EditorTheme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             } else if timing.duration - timing.leadInDuration > 0.01 {
                 Text("过渡完成后保持 \(EditorSliderValueFormat.compact(timing.duration - min(timing.leadInDuration, timing.duration)))s")
                     .font(.appUI(size: 10))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(EditorTheme.secondaryText)
             }
         }
     }
@@ -825,7 +871,7 @@ private func motionFooter(
             EditorSymbolLabel(appLocalized(baseTitle), systemImage: "chevron.left")
         }
             .buttonStyle(.editorGhost)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(EditorTheme.secondaryText)
             .controlSize(.small)
             .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.compact, style: .continuous))
         Spacer(minLength: 4)
@@ -841,16 +887,13 @@ private func motionFooter(
 // MARK: - Pure interaction math
 
 enum MotionInspectorLogic {
-    static func screenTarget(at time: TimeInterval, in project: RecorderProject) -> ScreenMotionState {
-        let base = ScreenMotionState(
-            position: project.canvas.contentPosition,
-            scale: project.canvas.contentScale
-        )
-        return ScreenMotionTrack(project.timeline.screenMotionClips).sample(
-            at: max(time.isFinite ? time : 0, 0),
-            base: base,
-            motion: project.motion
-        )
+    /// Both insertion paths and the inspector illustration start from the
+    /// same shot. A saved user pose always takes precedence.
+    static func screenClip(timing: TransitionTiming, style: ScreenMotionCreationStyle?, canvas: CanvasStyle) -> ScreenMotionClip {
+        if let style { return style.clip(timing: timing) }
+        let target = ScreenMotionState(position: .init(x: 0.5, y: 0.5),
+            scale: min(4, canvas.contentScale * 1.22), rotationX: -7.5, rotationY: 11, rotationZ: 2.2)
+        return ScreenMotionClip(timing: timing, target: target)
     }
 
     /// 在播放头新建摄像运动时的起始目标：画面上此刻的姿态。基准取这一刻的
@@ -945,7 +988,6 @@ struct CameraShapeIconPicker: View {
     let selection: CameraShape
     let onSelect: (CameraShape) -> Void
     @Namespace private var shapeSelection
-    @Environment(\.consolePalette) private var palette
 
     private func icon(for shape: CameraShape) -> String {
         switch shape {
@@ -973,9 +1015,7 @@ struct CameraShapeIconPicker: View {
                         .frame(height: 28)
                         .background {
                             if isSelected {
-                                RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
-                                    .fill(EditorTheme.segmentThumb)
-                                    .shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5)
+                                EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
                                     .matchedGeometryEffect(id: "camera-shape", in: shapeSelection)
                             }
                         }
@@ -988,7 +1028,7 @@ struct CameraShapeIconPicker: View {
             }
         }
         .padding(2)
-        .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control + 2, style: .continuous))
+        .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control + 2, style: .continuous))
         .animation(SpringMotion.standard, value: selection)
         .accessibilityElement(children: .contain)
     }

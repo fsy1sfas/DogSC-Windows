@@ -9,6 +9,39 @@ struct EditorRecordingGeometry: Equatable, Sendable {
     let cameraSize: CGSize?
 }
 
+/// Values used to lay out the workspace. A rebuilt AV composition may have
+/// a different edit order and still use the very same recording files. Keep
+/// this projection free of transport objects, output times and pointer data.
+struct EditorRecordingCatalog: Equatable {
+    let inventories: [UUID: EditorMediaInventories]
+    let screens: [UUID: EditorMediaInput]
+    let microphones: [UUID: EditorMediaInput]
+    let displaySizes: [UUID: CGSize]
+    let cameraSizes: [UUID: CGSize]
+    let durations: [UUID: TimeInterval]
+    let ranges: [UUID: RecordingSourceMedia]
+
+    init(_ media: EditorPreparedMedia?) {
+        let request = media?.request
+        var inputs = request?.additionalSources.compactMapValues { $0.screen } ?? [:]
+        inputs[RecordingSource.primaryID] = request?.source
+        screens = inputs
+        var microphones = request?.additionalSources.compactMapValues { $0.microphone } ?? [:]
+        microphones[RecordingSource.primaryID] = request?.microphone
+        self.microphones = microphones
+        inventories = media?.payload.inventoriesBySource ?? [:]
+        displaySizes = media?.composition.recordingSources.compactMapValues { $0.screen.displaySize } ?? [:]
+        cameraSizes = media?.composition.recordingSources.compactMapValues {
+            CameraLetterboxAnalysis.croppedDisplaySize($0.camera?.displaySize, crop: $0.cameraContentCrop)
+        } ?? [:]
+        durations = media?.plan.timelineMap.sourceDurations ?? [:]
+        ranges = media?.plan.sources.mapValues {
+            RecordingSourceMedia(manifest: nil, videoRange: $0.videoRange, systemAudioRange: $0.systemAudioRange,
+                                 microphoneRange: $0.microphoneRange)
+        } ?? [:]
+    }
+}
+
 struct EditorRecordingFrameInput {
     let asset: ImmutablePreviewAsset
     let assetTime: TimeInterval
@@ -56,8 +89,11 @@ extension EditorPreparedMedia {
         let track = slice.media.flatMap { composition.insertedSources[$0.path] }
             ?? (slice.media == nil ? composition.recordingSources[slice.sourceID]?.screen : nil)
         guard let track else { return nil }
+        let offset = slice.media == nil
+            ? plan.sources[slice.sourceID]?.videoRange.start ?? 0
+            : track.timeRange.start.seconds
         return EditorRecordingFrameInput(asset: ImmutablePreviewAsset(track.asset),
-            assetTime: sourceTime + (slice.media == nil ? plan.sourceTimeOffsets[slice.sourceID] ?? 0 : track.timeRange.start.seconds), cacheKey: track.asset.url.path)
+            assetTime: sourceTime + offset, cacheKey: track.asset.url.path)
     }
 
     func cameraFrameInput(at outputTime: TimeInterval) -> EditorRecordingFrameInput? {
@@ -84,16 +120,15 @@ extension EditorMediaSession {
     }
 
     func sourceDisplaySize(for sourceID: UUID) -> CGSize? {
-        prepared?.composition.recordingSources[sourceID]?.screen.displaySize
+        recordings.displaySizes[sourceID]
     }
 
     func cameraDisplaySize(for sourceID: UUID) -> CGSize? {
-        guard let tracks = prepared?.composition.recordingSources[sourceID] else { return nil }
-        return CameraLetterboxAnalysis.croppedDisplaySize(tracks.camera?.displaySize, crop: tracks.cameraContentCrop)
+        recordings.cameraSizes[sourceID]
     }
 
     func inventories(for sourceID: UUID) -> EditorMediaInventories {
-        prepared?.payload.inventoriesBySource[sourceID] ?? .empty
+        recordings.inventories[sourceID] ?? .empty
     }
 }
 
@@ -145,11 +180,15 @@ extension TimelineCompositionBundle {
     }
 
     var previewMetadata: PreviewSourceMetadata {
+        previewMetadata(screenSize: nil, cameraSize: nil)
+    }
+
+    func previewMetadata(screenSize: CGSize?, cameraSize: CGSize?) -> PreviewSourceMetadata {
         PreviewSourceMetadata(plan: plan,
-            screens: recordingSources.mapValues { $0.screen.preferredTransform },
-            cameras: recordingSources.compactMapValues { $0.camera?.preferredTransform },
+            screens: recordingSources.mapValues { $0.screen.previewTransform(renderSize: screenSize) },
+            cameras: recordingSources.compactMapValues { $0.camera?.previewTransform(renderSize: cameraSize) },
             crops: recordingSources.compactMapValues { $0.cameraContentCrop },
-            inserts: insertedSources.mapValues { $0.preferredTransform },
+            inserts: insertedSources.mapValues { $0.previewTransform(renderSize: screenSize) },
             primaryCameraOffsets: recordingSources.compactMapValues { $0.usesCameraAsPrimary ? $0.screen.timeRange.start.seconds : nil })
     }
 
@@ -162,11 +201,12 @@ extension TimelineCompositionBundle {
 /// stays anchored to the primary recording. Export, its size label and full
 /// quality preview all consume this same pixel envelope.
 enum EditorRecordingCanvasGeometry {
-    static func sourceSize(project: RecorderProject, sizes: [UUID: CGSize]) -> CGSize {
+    static func sourceSize(project: RecorderProject, sizes: [UUID: CGSize],
+                           recordingIDs: Set<UUID>? = nil) -> CGSize {
         let primary = sizes[RecordingSource.primaryID] ?? CGSize(width: 1920, height: 1080)
         let crop = project.canvas.crop.clamped()
         let primaryEdge = max(primary.width * crop.width, primary.height * crop.height)
-        let used = TimelinePreviewCompositionLoader.referencedSourceIDs(project.timeline.sourceSequence)
+        let used = recordingIDs ?? TimelinePreviewCompositionLoader.referencedSourceIDs(project.timeline.sourceSequence)
         let largest = sizes.filter { used.contains($0.key) }.map { id, size in
             let crop = project.source(id)?.crop.clamped() ?? .full
             return max(size.width * crop.width, size.height * crop.height)
@@ -192,10 +232,10 @@ enum EditorRecordingCanvasGeometry {
 
 extension EditorMediaSession {
     func canvasSourceSize(for project: RecorderProject) -> CGSize {
-        EditorRecordingCanvasGeometry.sourceSize(project: project,
-            sizes: prepared?.recordingGeometry.mapValues(\.screenSize) ?? [:])
+        EditorRecordingCanvasGeometry.sourceSize(project: project, sizes: recordings.displaySizes,
+            recordingIDs: canvasRecordingIDs(for: project.timeline.sourceSequence))
     }
-    var hasSystemAudio: Bool { prepared?.payload.inventoriesBySource.values.contains { $0.source.hasAudio } == true }
-    var hasMicrophoneAudio: Bool { prepared?.payload.inventoriesBySource.values.contains { $0.microphone.hasAudio } == true }
-    var hasCameraVideo: Bool { prepared?.payload.inventoriesBySource.values.contains { $0.camera.hasVideo } == true }
+    var hasSystemAudio: Bool { recordings.inventories.values.contains { $0.source.hasAudio } }
+    var hasMicrophoneAudio: Bool { recordings.inventories.values.contains { $0.microphone.hasAudio } }
+    var hasCameraVideo: Bool { recordings.inventories.values.contains { $0.camera.hasVideo } }
 }

@@ -3,12 +3,12 @@ import SwiftUI
 
 /// A small quiet glyph button in the ruler row's label cell.
 private struct TimelineHeaderIconLabel: View {
-    let kind: AppLineIcon.Kind
+    let kind: TimelineGlyph.Kind
     var isPresented = false
     @State private var isHovered = false
 
     var body: some View {
-        AppLineIcon(kind: kind, size: 13)
+        TimelineGlyph(kind: kind, size: 14)
             .foregroundStyle(isHovered || isPresented ? EditorTheme.primaryText : EditorTheme.tertiaryText)
             .frame(width: 22, height: 22)
             .background(
@@ -26,7 +26,7 @@ private struct TimelineHeaderIconLabel: View {
 /// name, a grey count and a check. Hover fills the row with the accent.
 private struct TimelineTrackMenuRow: View {
     let title: String
-    let symbol: String
+    let symbol: TimelineGlyph.Kind
     let hue: Color
     let count: Int
     let isOn: Bool
@@ -39,23 +39,23 @@ private struct TimelineTrackMenuRow: View {
         let lit = isHovered && isEnabled
         Button(action: action) {
             HStack(spacing: 9) {
-                EditorSymbol(symbol, size: 14)
-                    .foregroundStyle(lit ? Color.white : hue)
+                TimelineGlyph(kind: symbol, size: 14)
+                    .foregroundStyle(lit ? EditorTheme.onAccentFill : hue)
                     .frame(width: 16, height: 16)
                     .saturation(isEnabled ? 1 : 0)
                 Text(appLocalized(title))
                     .font(.appUI(size: 13))
-                    .foregroundStyle(lit ? Color.white : EditorTheme.primaryText)
+                    .foregroundStyle(lit ? EditorTheme.onAccentFill : EditorTheme.primaryText)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if count > 0 {
                     Text("\(count)")
                         .font(.appUI(size: 11.5, design: .monospaced))
-                        .foregroundStyle(lit ? Color.white.opacity(0.85) : EditorTheme.tertiaryText)
+                        .foregroundStyle(lit ? EditorTheme.onAccentFill.opacity(0.85) : EditorTheme.tertiaryText)
                         .fixedSize()
                 }
-                AppLineIcon(kind: .check, size: 13)
-                    .foregroundStyle(lit ? Color.white : EditorTheme.secondaryText)
+                TimelineGlyph(kind: .check, size: 13)
+                    .foregroundStyle(lit ? EditorTheme.onAccentFill : EditorTheme.secondaryText)
                     .opacity(isOn ? 1 : 0)
                     .frame(width: 14)
             }
@@ -88,7 +88,7 @@ extension EditorTimelineView {
                 Button {
                     timelineLabelsCollapsed = false
                 } label: {
-                    TimelineHeaderIconLabel(kind: .chevron)
+                    TimelineHeaderIconLabel(kind: .right)
                 }
                 .buttonStyle(.plain)
                 .help(appLocalized("展开轨道名称"))
@@ -101,7 +101,7 @@ extension EditorTimelineView {
                     isTimelineTrackManagerPresented = false
                     timelineLabelsCollapsed = true
                 } label: {
-                    TimelineHeaderIconLabel(kind: .chevronLeft)
+                    TimelineHeaderIconLabel(kind: .left)
                 }
                 .buttonStyle(.plain)
                 .help(appLocalized("收起轨道名称"))
@@ -118,7 +118,12 @@ extension EditorTimelineView {
         Button {
             isTimelineTrackManagerPresented.toggle()
         } label: {
-            TimelineHeaderIconLabel(kind: .layers, isPresented: isTimelineTrackManagerPresented)
+            HStack(spacing: 3) {
+                TimelineHeaderIconLabel(kind: .stack, isPresented: isTimelineTrackManagerPresented)
+                Text(appLocalized("轨道"))
+                    .font(.appUI(size: 11.5, weight: .medium))
+                    .foregroundStyle(EditorTheme.secondaryText)
+            }.contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .editorPopoverKeyboardEntry {
@@ -126,7 +131,7 @@ extension EditorTimelineView {
         }
         .editorPopover(
             isPresented: $isTimelineTrackManagerPresented,
-            arrowEdge: .top
+            arrowEdge: .leading, animatesEntrance: true
         ) {
             timelineTrackVisibilityPanel
         }
@@ -136,7 +141,7 @@ extension EditorTimelineView {
     }
 
     private var visibleOptionalTrackCount: Int {
-        var count = 0
+        var count = showsKeyboardRow ? 1 : 0
         if visibleTracks.contains(.zoom) { count += 1 }
         if visibleTracks.contains(.screenMotion) { count += 1 }
         if visibleTracks.contains(.cameraMotion) { count += 1 }
@@ -147,13 +152,21 @@ extension EditorTimelineView {
         return count
     }
 
+    // A temporarily offline camera must not strand existing motion clips.
+    private var cameraTrackAvailable: Bool {
+        !editorStore.previewProject.timeline.cameraMotionClips.isEmpty || mediaSession.hasCameraVideo
+    }
+
     /// True when some available lane is hidden, so "全部显示" has work to do.
     private var hasHiddenAvailableTrack: Bool {
+        if keyboardRowAvailable && !showsKeyboardRow { return true }
+        if motionGroupFolded || upperLanes.contains(.groupHeader(.layers))
+            || lowerLanes.contains(.groupHeader(.audio)) || lowerLanes.contains(.groupHeader(.effects)) { return true }
         let tl = editorStore.previewProject.timeline
         if !visibleTracks.contains(.zoom) { return true }
         if !visibleTracks.contains(.screenMotion) { return true }
-        if mediaSession.hasCameraVideo, !visibleTracks.contains(.cameraMotion) { return true }
-        if !tl.mosaicClips.isEmpty, visibleTracks.intersection(.overlays).isEmpty { return true }
+        if cameraTrackAvailable, !visibleTracks.contains(.cameraMotion) { return true }
+        if (!tl.mosaicClips.isEmpty || !tl.screenEffectClips.isEmpty), visibleTracks.intersection(.overlays).isEmpty { return true }
         return TimelinePostLane.allCases.contains {
             $0 != .effects && postLaneClipCount($0) > 0 && isPostLaneHidden($0)
         }
@@ -163,10 +176,12 @@ extension EditorTimelineView {
         cancelActiveTimelineGesture()
         let tl = editorStore.previewProject.timeline
         withAnimation(SpringMotion.settle) {
+            collapsedTimelineGroupsRaw = ""
+            if keyboardRowAvailable { editorStore.showsKeyboardTrack = true }
             visibleTracks.insert(.zoom)
             visibleTracks.insert(.screenMotion)
-            if mediaSession.hasCameraVideo { visibleTracks.insert(.cameraMotion) }
-            if !tl.mosaicClips.isEmpty { visibleTracks.formUnion(.overlays) }
+            if cameraTrackAvailable { visibleTracks.insert(.cameraMotion) }
+            if (!tl.mosaicClips.isEmpty || !tl.screenEffectClips.isEmpty) { visibleTracks.formUnion(.overlays) }
         }
         for lane in TimelinePostLane.allCases where lane != .effects && postLaneClipCount(lane) > 0 {
             setPostLane(lane, visible: true)
@@ -184,24 +199,32 @@ extension EditorTimelineView {
                 .frame(height: 26, alignment: .leading)
                 .help(appLocalized("隐藏只收起编辑区，不会停用效果"))
 
+            if keyboardRowAvailable {
+                TimelineTrackMenuRow(title: "按键", symbol: .keyboard, hue: EditorTheme.secondaryText,
+                    count: keyboardRowClips.count, isOn: showsKeyboardRow, isEnabled: true,
+                    help: editorStore.shortcuts.keyboardTrackHelp) {
+                        cancelActiveTimelineGesture()
+                        editorStore.showsKeyboardTrack.toggle()
+                    }
+            }
             timelineTrackVisibilityRow(
-                "缩放", symbol: "magnifyingglass", palette: EditorConsole.Track.zoom, track: .zoom,
+                "运镜", hue: .zoom, track: .zoom,
                 clipCount: editorStore.previewProject.zoomAnimations.count
             )
             timelineTrackVisibilityRow(
-                "屏幕 3D", symbol: "cube.transparent", palette: EditorConsole.Track.screenMotion, track: .screenMotion,
+                "屏幕 3D", hue: .motion3D, track: .screenMotion,
                 clipCount: editorStore.previewProject.timeline.screenMotionClips.count
             )
             timelineTrackVisibilityRow(
-                "摄像运动", symbol: "video", palette: EditorConsole.Track.cameraMotion, track: .cameraMotion,
+                "镜头", hue: .cameraMotion, track: .cameraMotion,
                 clipCount: editorStore.previewProject.timeline.cameraMotionClips.count,
-                isEnabled: mediaSession.hasCameraVideo,
+                isEnabled: cameraTrackAvailable,
                 disabledDetail: "无摄像头素材"
             )
             timelineTrackVisibilityRow(
-                "柔化与突出", symbol: "circle.dotted", palette: EditorConsole.Track.region, track: .overlays,
-                clipCount: editorStore.previewProject.timeline.mosaicClips.count,
-                isEnabled: !editorStore.previewProject.timeline.mosaicClips.isEmpty,
+                "画面效果", hue: .region, track: .overlays,
+                clipCount: postLaneClipCount(.effects),
+                isEnabled: postLaneClipCount(.effects) > 0,
                 disabledDetail: "添加后自动出现"
             )
             ForEach(TimelinePostLane.allCases.filter { $0 != .effects }, id: \.self) { lane in
@@ -214,11 +237,19 @@ extension EditorTimelineView {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
             TimelineTrackMenuRow(
-                title: "全部显示", symbol: "eye", hue: EditorTheme.secondaryText,
+                title: "全部显示", symbol: .eye, hue: EditorTheme.secondaryText,
                 count: 0, isOn: false, isEnabled: hasHiddenAvailableTrack,
                 help: appLocalized("显示所有有内容的轨道"),
                 action: showAllTimelineTracks
             )
+            if !editorStore.trackLocks.tracks.isEmpty {
+                TimelineTrackMenuRow(
+                    title: "全部解锁", symbol: .unlocked, hue: EditorTheme.secondaryText,
+                    count: editorStore.trackLocks.tracks.count, isOn: false, isEnabled: true,
+                    help: appLocalized("解锁本次剪辑中锁定的所有轨道"),
+                    action: { editorStore.trackLocks.unlockAll() }
+                )
+            }
         }
         .padding(5)
         .frame(width: 240)
@@ -229,8 +260,7 @@ extension EditorTimelineView {
 
     func timelineTrackVisibilityRow(
         _ title: String,
-        symbol: String,
-        palette: EditorConsolePalette,
+        hue: EditorTimelineHue,
         track: EditorTimelineTrackVisibility,
         clipCount: Int,
         isEnabled: Bool = true,
@@ -242,7 +272,7 @@ extension EditorTimelineView {
             : visibleTracks.contains(track))
         let localizedTitle = appLocalized(title)
         return TimelineTrackMenuRow(
-            title: title, symbol: symbol, hue: palette.stroke, count: clipCount,
+            title: title, symbol: hue.glyph, hue: hue.solid, count: clipCount,
             isOn: isVisible, isEnabled: isEnabled,
             help: isEnabled
                 ? String(
@@ -260,9 +290,11 @@ extension EditorTimelineView {
         let count = postLaneClipCount(lane)
         let available = count > 0
         let visible = available && !isPostLaneHidden(lane)
-        let localizedTitle = appLocalized(lane.title)
+        let title = lane == .layers ? "叠加" : lane.title
+        let localizedTitle = appLocalized(title)
+        let tone = EditorTimelineHue.forLane(.groupHeader(lane))
         return TimelineTrackMenuRow(
-            title: lane.title, symbol: lane.symbol, hue: lane.palette.stroke, count: count,
+            title: title, symbol: lane == .layers ? .stack : tone.glyph, hue: tone.solid, count: count,
             isOn: visible, isEnabled: available,
             help: available
                 ? String(format: appLocalized(visible ? "隐藏“%@”轨道" : "显示“%@”轨道"), localizedTitle)
@@ -271,8 +303,8 @@ extension EditorTimelineView {
         )
     }
 
-    /// Row header for an added-material lane. Picture layers show their
-    /// stacking controls on hover: up = in front, down = behind.
+    /// Audio and layer rows have their own commands. Keep the same two
+    /// trailing columns for every lock and visibility / sound control.
     @ViewBuilder
     func postLaneLabel(_ lane: TimelineLane) -> some View {
         switch lane {
@@ -282,32 +314,67 @@ extension EditorTimelineView {
         case .moreLayers:
             moreLayersLabel(lane)
                 .transition(.timelineLane)
-        case .effects:
-            // Inside the 柔化与突出 group: the header names it; rows are numbered.
-            effectsRowNumbersLabel(lane)
-                .contentShape(Rectangle())
-                .transition(.timelineLane)
-                .contextMenu { clearLaneMenu(lane) }
-        case .layer:
-            overlayLayerNumberLabel(lane)
+        default:
+            let hue = laneHue(lane)
+            let isFirst = lane == upperLanes.first || (lane.group == .effects && lane == lowerLanes.first) ||
+                (lane.group == .audio && lane == audioLanes.first.map(TimelineLane.audio))
+            let canFold = isFirst && lane.group != .subtitles && !timelineMediaDragActive
+            let reorder = lane.group == .layers && visualLayers.count > 1
+            let hide: (() -> Void)? = switch lane {
+            case .subtitles: { setPostLane(.subtitles, visible: false) }
+            case .screenEffects, .effects: { setTimelineTrack(.overlays, visible: false) }
+            case .layer where !reorder, .titles where !reorder: { setPostLane(lane.visibilityGroup, visible: false) }
+            default: nil
+            }
+            EditorTimelineLaneLabel(title: laneTitle(lane), symbol: hue.glyph, tint: hue.solid,
+                                    onHide: hide, collapsed: timelineLabelsCollapsed,
+                                    fold: canFold ? { toggleLaneGroup(lane.group) } : nil,
+                                    lock: TimelineTrackLock(lane).map(lockBinding),
+                                    reservesMenu: reorder || lane.group == .audio)
+                .frame(height: laneHeight(lane))
                 .overlay(alignment: .trailing) {
-                    if case let .layer(layer) = lane, !timelineLabelsCollapsed, visualLayers.count > 1 {
-                        TimelineLayerOrderButtons(
-                            canRaise: layer != visualLayers.first,
-                            canLower: layer != visualLayers.last,
-                            raise: { moveLayer(layer, toward: 1) },
-                            lower: { moveLayer(layer, toward: -1) }
-                        )
-                        .padding(.trailing, 6)
+                    if !timelineLabelsCollapsed {
+                        laneControls(lane, reorder: reorder)
+                            .padding(.trailing, 5)
                     }
                 }
                 .transition(.timelineLane)
                 .contextMenu { clearLaneMenu(lane) }
+        }
+    }
+
+    @ViewBuilder
+    private func laneControls(_ lane: TimelineLane, reorder: Bool) -> some View {
+        switch lane {
+        case let .layer(layer) where reorder, let .titles(layer) where reorder:
+            TimelineLaneMenu(symbol: .eye, hint: "图层顺序与显示") {
+                if laneSummary.rows(forLayer: layer).count > 1 {
+                    Text(appLocalized("标题与叠加会一起调整层级"))
+                }
+                Button(appLocalized("移到上一层（显示在前面）")) { moveLayer(layer, toward: 1) }
+                    .disabled(layer == visualLayers.first)
+                Button(appLocalized("移到下一层（显示在后面）")) { moveLayer(layer, toward: -1) }
+                    .disabled(layer == visualLayers.last)
+                Divider()
+                Button(appLocalized(lane.visibilityGroup == .titles ? "隐藏标题轨道" : "隐藏叠加轨道组")) {
+                    setPostLane(lane.visibilityGroup, visible: false)
+                }
+            }
+        case let .audio(index):
+            let muted = laneSummary.contents[lane] != nil && !laneSummary.audibleLanes.contains(index)
+            TimelineLaneMenu(symbol: muted ? .mute : .sound, hint: "音轨声音与显示") {
+                // Batch changes are explicit. Opening or hiding a lane must
+                // never modify the user's mix.
+                Button(appLocalized(muted ? "取消本轨所有片段的静音" : "将本轨所有片段静音")) {
+                    do { try editorStore.setTimelineAudioLane(index, muted: !muted) }
+                    catch { onError(error.localizedDescription) }
+                }
+                .disabled(editorStore.trackLocks.tracks.contains(.audio(index)))
+                Divider()
+                Button(appLocalized("隐藏音频轨道组")) { setPostLane(.audio, visible: false) }
+            }
         default:
-            timelineLabel(laneTitle(lane), symbol: laneSymbol(lane), tint: lanePalette(lane).stroke, height: laneHeight(lane),
-                          count: overlayTimelineClips.filter(lane.contains).count)
-                .transition(.timelineLane)
-                .contextMenu { clearLaneMenu(lane) }
+            EmptyView()
         }
     }
 
@@ -328,6 +395,7 @@ extension EditorTimelineView {
         guard !ids.isEmpty else { return }
         var timeline = editorStore.project.timeline
         timeline.subtitleCues.removeAll { ids.contains($0.id) }
+        timeline.screenEffectClips.removeAll { ids.contains($0.id) }
         timeline.mosaicClips.removeAll { ids.contains($0.id) }
         timeline.stickerClips.removeAll { ids.contains($0.id) }
         timeline.animationClips.removeAll { ids.contains($0.id) }
@@ -369,18 +437,30 @@ extension EditorTimelineView {
         }
     }
 
+    func lockBinding(for track: TimelineTrackLock) -> Binding<Bool> {
+        Binding {
+            editorStore.trackLocks.tracks.contains(track)
+        } set: { locked in
+            guard !editorStore.cropPresentation.isActive,
+                  locked != editorStore.trackLocks.tracks.contains(track) else { return }
+            do {
+                try editorStore.commitInteraction()
+                editorStore.trackLocks.toggle(track)
+            } catch { onError(error.localizedDescription) }
+        }
+    }
+
     func optionalTimelineLabel(
         _ title: String,
         tint: Color,
         height: CGFloat,
         track: EditorTimelineTrackVisibility
     ) -> some View {
-        let symbol: String = switch track {
-        case .zoom: "viewfinder"
-        case .screenMotion: "move.3d"
-        case .cameraMotion: "video"
-        case .overlays: "square.3.layers.3d"
-        default: "square.stack"
+        let symbol: TimelineGlyph.Kind = switch track {
+        case .zoom: .zoom
+        case .screenMotion: .cube
+        case .cameraMotion: .video
+        default: .stack
         }
         let count: Int? = switch track {
         case .zoom: editorStore.project.zoomAnimations.count
@@ -388,9 +468,17 @@ extension EditorTimelineView {
         case .cameraMotion: editorStore.project.timeline.cameraMotionClips.count
         default: nil
         }
+        let protection: TimelineTrackLock? = switch track {
+        case .zoom: .zoom
+        case .screenMotion: .screenMotion
+        case .cameraMotion: .cameraMotion
+        default: nil
+        }
         return EditorTimelineLaneLabel(title: title, symbol: symbol, tint: tint, onHide: {
             setTimelineTrack(track, visible: false)
-        }, collapsed: timelineLabelsCollapsed, count: count)
+        }, collapsed: timelineLabelsCollapsed, count: count,
+           fold: firstFoldableMotionTrack == track ? { toggleTrackGroup(key: Self.motionGroupKey) } : nil,
+           lock: protection.map(lockBinding))
         .frame(height: height)
         .transition(.timelineLane)
         .contextMenu { if track != .overlays { clearMotionTrackMenu(track) } }
@@ -405,6 +493,7 @@ extension EditorTimelineView {
         // Labels and lanes open and close together on one spring.
         withAnimation(SpringMotion.settle) {
             if visible {
+                collapsedTimelineGroupsRaw = collapsedLaneGroups.subtracting([Self.motionGroupKey]).sorted().joined(separator: ",")
                 visibleTracks.insert(track)
             } else {
                 visibleTracks.remove(track)
@@ -413,36 +502,34 @@ extension EditorTimelineView {
     }
 }
 
-/// Small up/down controls on a picture-layer header; visible on hover.
-struct TimelineLayerOrderButtons: View {
-    let canRaise: Bool
-    let canLower: Bool
-    let raise: () -> Void
-    let lower: () -> Void
-    @State private var hovered = false
+extension EditorStore {
+    func setTimelineAudioLane(_ lane: Int, muted: Bool) throws {
+        try commitInteraction()
+        var timeline = project.timeline
+        for index in timeline.audioClips.indices where timeline.audioClips[index].lane == lane {
+            timeline.audioClips[index].isMuted = muted
+        }
+        try replaceTimeline(with: timeline, actionName: appLocalized(muted ? "将本轨所有片段静音" : "取消本轨所有片段的静音"))
+    }
+}
+
+private struct TimelineLaneMenu<Content: View>: View {
+    let symbol: TimelineGlyph.Kind
+    let hint: String
+    @ViewBuilder var content: () -> Content
 
     var body: some View {
-        VStack(spacing: 0) {
-            button("chevron.up", enabled: canRaise, help: "移到上一层（显示在前面）", action: raise)
-            button("chevron.down", enabled: canLower, help: "移到下一层（显示在后面）", action: lower)
-        }
-        .opacity(hovered ? 1 : 0.0001)
-        .contentShape(Rectangle())
-        .onHover { hovered = $0 }
-        .frame(width: 18)
-    }
-
-    private func button(_ symbol: String, enabled: Bool, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            EditorSymbol(symbol, size: 8)
-                .font(.system(size: 8, weight: .bold))
-                .frame(width: 18, height: 13)
+        Menu(content: content) {
+            TimelineGlyph(kind: symbol, size: 15)
+                .foregroundStyle(EditorTheme.secondaryText)
+                .frame(width: 20, height: 22)
                 .contentShape(Rectangle())
         }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
         .buttonStyle(.plain)
-        .foregroundStyle(EditorTheme.secondaryText)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.3)
-        .help(appLocalized(help))
+        .fixedSize()
+        .help(appLocalized(hint))
+        .accessibilityLabel(appLocalized(hint))
     }
 }

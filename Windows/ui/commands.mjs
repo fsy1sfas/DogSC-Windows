@@ -1,5 +1,6 @@
 import {
   layout,
+  insertClip,
   position,
   duration,
   clamp,
@@ -11,6 +12,7 @@ import {
   ripple,
   remove,
 } from './model.mjs'
+import { pastePicker } from './annotations.mjs'
 const object = (ctx) => [...ctx.p.captions, ...ctx.p.overlays].find((o) => o.id === ctx.selected)
 export async function cut(ctx, op, t = ctx.t, primary = false) {
   const p = ctx.p,
@@ -66,11 +68,14 @@ export async function join(ctx, index) {
     a.asset !== b.asset ||
     a.freeze ||
     b.freeze ||
+    JSON.stringify(a.crop) !== JSON.stringify(b.crop) ||
+    JSON.stringify(a.scene) !== JSON.stringify(b.scene) ||
+    JSON.stringify(a.optics) !== JSON.stringify(b.optics) ||
     a.rate !== b.rate ||
     a.volume !== b.volume ||
     Math.abs(a.start + a.length - b.start) > 1e-5
   )
-    throw Error('仅可合并同一素材中起止相连、速度和音量相同的片段')
+    throw Error('仅可合并同一素材中起止相连且速度、音量、画面属性相同的片段')
   await ctx.runEdit(
     [{ kind: 'merge', id: a.id, other: b.id }],
     () => {
@@ -81,13 +86,15 @@ export async function join(ctx, index) {
     a.id,
   )
 }
-export function rangeProject(p, id) {
-  const region = layout(p).find((s) => s.c.id === id)
+export function rangeProject(p, id, multi) {
+  const regions = layout(p).filter((s) => (multi?.size ? multi.has(s.c.id) : s.c.id === id))
+  if (regions.some((s, i) => i && s.i !== regions[i - 1].i + 1)) throw Error('请选取连续的主轨片段')
+  const region = regions.length ? { start: regions[0].start, end: regions.at(-1).end } : null
   if (!region) throw Error('请先选择要导出的主轨片段')
   const copy = structuredClone(p)
   if (region.end < duration(p)) ripple(copy, region.end, duration(p), 0)
   if (region.start > 0) ripple(copy, 0, region.start, 0)
-  copy.clips = [{ ...region.c }]
+  copy.clips = regions.map((x) => structuredClone(x.c))
   return copy
 }
 export function paste(ctx, source, attributes = false) {
@@ -124,14 +131,29 @@ export function paste(ctx, source, attributes = false) {
   })
   return true
 }
+import { toolsKey, shortcutEditor, remap } from './shortcuts.mjs'
+function insertCopy(ctx, source, at) {
+  const c = structuredClone(source)
+  if (!ctx.p.assets.some((a) => a.name === c.asset)) throw Error('素材不在当前工程内')
+  ctx.edit(() => {
+    const ins = insertClip(ctx.p, { name: c.asset, duration: c.freeze ?? c.length / c.rate }, at)
+    Object.assign(ins, c, { id: ins.id })
+    ctx.multi.clear()
+    ctx.selectQuiet(ins.id)
+  })
+}
 export function hotkeys(ctx, h) {
   const { $, guard, stop, seek, edit } = ctx
-  let copied
+  ctx.copied = null
   window.addEventListener(
     'keydown',
     guard(async (e) => {
       if (e.defaultPrevented || e.isComposing || e.target.isContentEditable || ctx.busy) return
       if ($('modal').open || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return
+      if (!$('editor').hidden) {
+        e = remap(e)
+        if (!e || toolsKey(ctx, e)) return
+      }
       const ctrl = e.ctrlKey || e.metaKey,
         key = e.key.toLowerCase()
       if (ctrl && key === 'o' && !$('home').hidden) {
@@ -148,15 +170,36 @@ export function hotkeys(ctx, h) {
           return
         }
         switch (key) {
-          case 'c':
-            if (object(ctx)) {
+          case 'd':
+          case 'x':
+          case 'c': {
+            const source = object(ctx) || ctx.p.clips.find((o) => o.id === ctx.selected)
+            if (source) {
               e.preventDefault()
-              copied = structuredClone(object(ctx))
+              if (key === 'd') {
+                if (!source.type) insertCopy(ctx, source, layout(ctx.p).find((r) => r.c.id === source.id).end)
+                else {
+                  const prev = ctx.hoverTime
+                  ctx.hoverTime = source.end
+                  try {
+                    paste(ctx, source)
+                  } finally {
+                    ctx.hoverTime = prev
+                  }
+                }
+              } else {
+                ctx.copied = structuredClone(source)
+                if (key === 'x') await ctx.removeSelection()
+                else ctx.toast('已复制 · Ctrl+Shift+V 粘贴属性')
+              }
             }
             break
+          }
           case 'v':
             e.preventDefault()
-            if (e.shiftKey || copied) paste(ctx, copied, e.shiftKey)
+            if (e.shiftKey || e.altKey) pastePicker(ctx, ctx.copied)
+            else if (ctx.copied?.type) paste(ctx, ctx.copied)
+            else if (ctx.copied) insertCopy(ctx, ctx.copied, ctx.hoverTime ?? ctx.t)
             else await h.pasteImage()
             break
           case '/':
@@ -166,6 +209,11 @@ export function hotkeys(ctx, h) {
           case '[':
             e.preventDefault()
             ctx.select(null)
+            break
+          case 'f':
+            e.preventDefault()
+            h.panel('素材')
+            $('assetSearch')?.focus()
             break
           case 'k':
             e.preventDefault()
@@ -229,6 +277,12 @@ export function hotkeys(ctx, h) {
 export function shortcutSheet(ctx) {
   const actions = [
     ['空格', '播放、暂停'],
+    ['A / B / H', '选择、切割、平移'],
+    ['N / F', '吸附、显示完整时间线'],
+    ['M', '添加或移除标记'],
+    ['↑ / ↓', '前后剪辑点'],
+    ['Ctrl + Shift + F', '专注预览'],
+    ['Ctrl + D / X', '制作副本、剪切'],
     ['← / →', '移动一帧'],
     ['Shift + ← / →', '移动五帧'],
     ['S', '分割选中的效果或主轨'],
@@ -236,7 +290,7 @@ export function shortcutSheet(ctx) {
     ['D / Delete', '删除所选片段'],
     ['Alt + 点击', '在点击位置分割主轨'],
     ['Ctrl + C / V', '复制、粘贴效果'],
-    ['Ctrl + Shift + V', '只粘贴同类属性'],
+    ['Ctrl + Shift / Alt + V', '只粘贴同类属性'],
     ['Ctrl + Z / Shift + Z', '撤销、重做'],
     ['Ctrl + O / S', '打开、保存'],
     ['Ctrl + E / Alt + X', '导出全片、导出选中主轨'],
@@ -247,11 +301,12 @@ export function shortcutSheet(ctx) {
     ['Esc', '取消拖动或关闭弹窗'],
   ]
   ctx.popup(
-    '<h2>快捷键速查</h2><div style="max-height:60vh;overflow:auto">' +
+    '<div class="row"><h2>快捷键速查</h2><button id="editKeys">自定义快捷键</button></div><div style="max-height:60vh;overflow:auto">' +
       actions
         .map(([key, text]) => '<div class="row"><kbd>' + key + '</kbd><span>' + text + '</span></div>')
         .join('') +
       '</div><button id="dismissKeys">关闭</button>',
   )
+  ctx.$('editKeys').onclick = () => shortcutEditor(ctx)
   ctx.$('dismissKeys').onclick = ctx.hide
 }

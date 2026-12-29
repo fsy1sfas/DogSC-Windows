@@ -2,16 +2,7 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
-// 全局表面跟随统一明暗外观；内容身份色与侧栏任务调色板同源。
 let dividerColor = EditorTheme.hairline
-/// 中性控件的基础强调色；任务控件使用各自的 EditorConsole 调色板。
-let editorAccent = EditorTheme.platinumAccent
-let editorCameraSyncClip = EditorConsole.Track.cameraSync.fill
-
-func recordingWindowWidth() -> CGFloat {
-    // Initial size only; the live bar reports its actual localized width.
-    312
-}
 
 struct RecordingQualityWarningPresentation: Equatable, Sendable {
     let title: String
@@ -150,7 +141,19 @@ struct SetupView: View {
         let message = model.errorMessage ?? "未知错误"
         let recovery = RecorderSetupErrorRecovery.forMessage(message)
         let actions: [AppDialog.Action]
-        if recovery == .projectFolder {
+        if recovery == .replacedBuild {
+            return AppDialog(title: "DogSC 已更新", message: message, symbol: "arrow.clockwise", actions: [
+                .init(id: "later", title: "稍后", role: .cancel),
+                .init(id: "reopen", title: "打开新版", role: .primary) { _ in model.openUpdatedRecorder() }
+            ])
+        } else if recovery == .screenRecording {
+            actions = [
+                .init(id: "cancel", title: "取消", role: .cancel),
+                .init(id: "settings", title: "打开系统设置", role: .primary) { _ in
+                    model.openRequiredPermissionSettings(.screenRecording)
+                }
+            ]
+        } else if recovery == .projectFolder {
             actions = [
                 .init(id: "cancel", title: "取消", role: .cancel),
                 .init(id: "default", title: "使用默认位置") { _ in
@@ -178,21 +181,78 @@ struct SetupView: View {
 
 }
 
+private struct RecorderKeyboardIndicator: View {
+    let signal: RecordingKeyboardSignal
+
+    private var explanation: String {
+        if signal.secureInput { return appLocalized("安全输入期间暂停记录键盘提示") }
+        switch signal.issue {
+        case .accessibility: return appLocalized("没有辅助功能权限，按键记录未启动。请在系统设置中允许 DogSC 使用辅助功能。")
+        case .monitor: return appLocalized("按键记录未启动，本次录屏仍会继续。")
+        case .focus: return appLocalized("未能确认当前输入框可编辑，已跳过本次按键。")
+        case nil: return appLocalized("键盘变蓝表示已记录。盾牌表示安全输入已暂停记录。")
+        }
+    }
+
+    var body: some View {
+        let warning = signal.issue != nil && !signal.secureInput
+        AppLineIcon(kind: signal.secureInput ? .shield : (warning ? .warning : .keyboard), size: 16)
+            .foregroundStyle(signal.lit ? EditorTheme.focus :
+                (warning && signal.issue != .focus ? EditorTheme.destructiveText : EditorTheme.secondaryText))
+            .frame(width: RecorderIslandLayout.keyboardWidth, height: 22)
+            .background(signal.lit ? EditorTheme.selectionWash : .clear,
+                        in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control))
+            .animation(SpringMotion.hover, value: signal.lit)
+            .help(explanation)
+            .accessibilityElement()
+            .accessibilityLabel(appLocalized("记录键盘提示"))
+            .accessibilityValue(signal.secureInput || warning ? explanation : appLocalized(signal.lit ? "正在输入" : "等待输入"))
+            .accessibilityIdentifier("recorder.recording.keyboard")
+    }
+}
+
 struct RecordingBar: View {
     @ObservedObject var model: AppModel
     @State private var pendingAction: AppDialog?
     @State private var qualityWarningMonitor = RecordingQualityWarningMonitor()
+    @State private var compact = false
+
+    init(model: AppModel, initiallyCompact: Bool = false) {
+        self.model = model
+        _compact = State(initialValue: initiallyCompact)
+    }
+
+    private var hasWarning: Bool {
+        qualityWarningMonitor.warning != nil || model.microphoneInterruption != nil
+    }
+
+    private var mini: Bool { compact && !hasWarning }
 
     var body: some View {
-        HStack(spacing: 0) {
-            recordingStatus
-            recordingActions
-            RecorderDragGrip()
+        let keyboard = model.pointerRecorder.keyboardSignal
+        let target = RecorderIslandLayout.liveSize(compact: mini, warning: qualityWarningMonitor.warning != nil,
+                                                   keyboard: keyboard.enabled)
+        GeometryReader { geometry in
+            let expansion = RecorderIslandLayout.expansion(at: geometry.size.width, keyboard: keyboard.enabled)
+            let buttonSide = 28 + 8 * expansion
+            HStack(spacing: 0) {
+                recordingStatus(expansion)
+                    .padding(.leading, 4 + 4 * expansion)
+                if keyboard.enabled { RecorderKeyboardIndicator(signal: keyboard) }
+                liveTools(expansion)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    .clipped()
+                stopButton(side: buttonSide)
+                    .padding(.leading, 4 + 2 * expansion)
+                RecorderDragGrip(height: buttonSide + 4)
+                    .padding(.trailing, 4 + 2 * expansion)
+            }
+            .frame(height: geometry.size.height)
         }
-        .padding(.leading, 16).padding(.trailing, 6)
-        .frame(height: 48)
-        .fixedSize(horizontal: true, vertical: false)
-        .foregroundStyle(RecorderStyle.ink)
+        .frame(idealWidth: target.width, idealHeight: target.height)
+        .preference(key: RecorderBarSize.self, value: target)
+        .onChange(of: hasWarning) { _, warning in if warning { compact = false } }
+        .foregroundStyle(EditorTheme.primaryText)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(RecorderAccessibilityID.phaseRecording)
         .appDialog($pendingAction)
@@ -224,39 +284,84 @@ struct RecordingBar: View {
         }
     }
 
-    /// The take itself: a breathing point, the running time, and the voice.
-    private var recordingStatus: some View {
-        HStack(spacing: 9) {
-            RecorderTakeIndicator(state: model.isRecordingPaused ? .paused : .live)
-            TimelineView(.periodic(from: .now, by: 0.5)) { context in
-                let elapsed = elapsedText(at: context.date)
-                Text(elapsed)
-                    .font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit()
-                    .foregroundStyle(model.isRecordingPaused ? RecorderStyle.muted : RecorderStyle.ink)
-                    .contentTransition(.numericText(countsDown: false))
-                    .animation(SpringMotion.standard, value: elapsed)
-                    .frame(minWidth: 46, alignment: .leading)
+    @ViewBuilder private func liveTools(_ expansion: CGFloat) -> some View {
+        // Reveal a tool only once there is room for its symbol. The clock,
+        // stop button and drag target stay interactive throughout.
+        if expansion < 0.34 {
+            pauseButton(side: 30)
+                .opacity(min(1, (0.34 - expansion) * 4))
+        } else {
+            HStack(spacing: 0) {
+                signal.frame(width: 28, alignment: .center)
+                    .opacity(min(1, (expansion - 0.34) * 4))
+                recordingQualityWarning
+                RecorderMemoButton(size: 36)
+                    .opacity(min(1, (expansion - 0.34) * 4))
+                if expansion > 0.58 {
+                    pauseButton(side: 36)
+                        .opacity(min(1, (expansion - 0.58) * 5))
+                }
+                if expansion > 0.88 {
+                    RecorderPopoverButton(id: "recording-more", title: "更多录制操作", width: 32, height: 36) {
+                        RecorderGlyph(.dots, 15).foregroundStyle(EditorTheme.secondaryText)
+                    } panel: { RecorderActionList(title: "录制操作", items: recordingMenuItems) }
+                    .opacity(min(1, (expansion - 0.88) * 9))
+                }
             }
-            .accessibilityLabel(appLocalized(model.isRecordingPaused ? "已暂停" : "录制中"))
-            if let warning = model.microphoneInterruption {
-                Image(systemName: "mic.slash.fill").foregroundStyle(EditorTheme.destructiveText)
-                    .help(warning).accessibilityLabel(warning)
-            } else if model.configuration.recordsMicrophone {
-                RecorderLevelBars(meter: model.microphoneInputLevel, active: !model.isRecordingPaused)
-                    .help("麦克风实时音量")
-            }
-            recordingQualityWarning
+            .fixedSize()
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(.trailing, 12)
-        .animation(RecorderMotion.quick, value: model.isRecordingPaused)
+    }
+
+    private func recordingStatus(_ expansion: CGFloat) -> some View {
+        let name = model.isRecordingPaused ? "已暂停" : "录制中"
+        let hint = hasWarning ? "" : appLocalized(mini ? "展开录制条" : "收起录制条")
+        return Button {
+            guard !hasWarning else { return }
+            RecorderPopoverPresenter.shared.dismiss()
+            compact.toggle()
+        } label: {
+            HStack(spacing: 5 + 4 * expansion) {
+                RecorderTakeIndicator(state: model.isRecordingPaused ? .paused : .live)
+                    .scaleEffect((14 + 4 * expansion) / 18)
+                    .frame(width: 14 + 4 * expansion)
+                TimelineView(.periodic(from: .now, by: 0.5)) { context in
+                    let elapsed = elapsedText(at: context.date)
+                    Text(elapsed)
+                        .font(.system(size: 13 + 2 * expansion, weight: .semibold, design: .rounded)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.72)
+                        .contentTransition(.numericText(countsDown: false))
+                        .animation(SpringMotion.standard, value: elapsed)
+                }
+            }
+            .foregroundStyle(model.isRecordingPaused ? EditorTheme.secondaryText : EditorTheme.primaryText)
+            .frame(width: 70 + 20 * expansion, height: 30 + 6 * expansion)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RecorderPlainPressButtonStyle())
+        .accessibilityLabel(appLocalized(name))
+        .accessibilityHint(hint)
+        .accessibilityIdentifier("recorder.recording.clock")
+        .help(hasWarning ? appLocalized(name) : hint)
+    }
+
+    @ViewBuilder private var signal: some View {
+        if let warning = model.microphoneInterruption {
+            RecorderGlyph(.mic, muted: true).foregroundStyle(EditorTheme.destructiveText)
+                .help(warning).accessibilityHidden(false).accessibilityLabel(warning)
+        } else if model.configuration.recordsMicrophone {
+            RecorderLevelBars(meter: model.microphoneInputLevel, active: !model.isRecordingPaused)
+                .help(appLocalized("麦克风实时音量"))
+        } else {
+            RecorderGlyph(.mic, 14, muted: true).foregroundStyle(EditorTheme.tertiaryText)
+                .help(appLocalized("麦克风已关闭"))
+        }
     }
 
     @ViewBuilder private var recordingQualityWarning: some View {
         if let warning = qualityWarningMonitor.warning {
-            RecorderPopoverButton(id: "recording-quality", title: warning.title, width: 24, height: 28) {
+            RecorderPopoverButton(id: "recording-quality", title: warning.title, width: RecorderIslandLayout.warningWidth, height: 28) {
                 EditorSymbol("exclamationmark.triangle.fill", size: 12).font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(EditorTheme.destructiveText)
             } panel: {
                 RecorderActionList(title: warning.title, items: [
                     .info(warning.recentDroppedFramesText), .info(warning.recentWriteHealthText),
@@ -267,57 +372,24 @@ struct RecordingBar: View {
         }
     }
 
-    private var recordingActions: some View {
-        HStack(spacing: 0) {
-            recordingActionButton(icon: "bookmark.fill", accessibilityLabel: appLocalized("添加录制标记"),
-                accessibilityIdentifier: "recorder.recording.marker",
-                isEnabled: model.canAddRecordingMarker, action: model.addRecordingMarker)
-                .overlay(alignment: .topTrailing) {
-                    if !model.project.recordingMarkers.isEmpty {
-                        Text(model.project.recordingMarkers.count, format: .number)
-                            .font(.system(size: 9, weight: .bold, design: .rounded)).monospacedDigit()
-                            .foregroundStyle(RecorderStyle.ink)
-                            .contentTransition(.numericText())
-                            .animation(RecorderMotion.settle, value: model.project.recordingMarkers.count)
-                            .offset(x: -3, y: 7)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .help(appLocalized(model.recordingMarkerShortcutAvailable
-                    ? "添加录制标记（⌃⌥M）；保存到项目，不会录入画面"
-                    : "添加录制标记；全局快捷键不可用，请使用此按钮"))
-            RecorderMemoButton(size: 36)
-            recordingActionButton(icon: model.isRecordingPaused ? "play.fill" : "pause.fill",
-                accessibilityLabel: model.isRecordingPaused ? "继续录制" : "暂停录制",
-                accessibilityIdentifier: RecorderAccessibilityID.recordingPauseResume,
-                isEnabled: !model.isPauseTransitioning, action: model.toggleRecordingPause)
-            RecorderPopoverButton(id: "recording-more", title: "更多录制操作", width: 32, height: 36) {
-                EditorSymbol("ellipsis", size: 14).font(.system(size: 14, weight: .semibold)).foregroundStyle(RecorderStyle.muted)
-            } panel: { RecorderActionList(title: "录制操作", items: recordingMenuItems) }
-            stopButton.padding(.leading, 6)
+    private func pauseButton(side: CGFloat) -> some View {
+        return RecorderNativeActionButton(
+            accessibilityLabel: appLocalized(model.isRecordingPaused ? "继续录制" : "暂停录制"),
+            accessibilityIdentifier: RecorderAccessibilityID.recordingPauseResume,
+            isEnabled: !model.isPauseTransitioning, width: side, height: side, action: model.toggleRecordingPause
+        ) {
+            RecorderGlyph(model.isRecordingPaused ? .play : .pause, 14)
+                .foregroundStyle(EditorTheme.primaryText).id(model.isRecordingPaused)
+                .transition(.scale(scale: 0.86).combined(with: .opacity))
+                .animation(RecorderMotion.quick, value: model.isRecordingPaused)
         }
     }
 
-    /// Ending the take is the island's one solid, coloured control.
-    private var stopButton: some View {
-        RecorderNativeActionButton(accessibilityLabel: appLocalized("结束录制"),
-            accessibilityIdentifier: RecorderAccessibilityID.recordingStop, isEnabled: true,
-            width: 36, height: 36, cornerRadius: RecorderStyle.controlRadius, highlightOpacity: 0, action: model.stopRecording) {
-            RecorderTakeKey(stopping: true)
-                .frame(width: 36, height: 36)
-        }
-    }
-
-    private func recordingActionButton(icon: String, accessibilityLabel: String,
-        accessibilityIdentifier: String, isEnabled: Bool = true,
-        action: @escaping () -> Void) -> some View {
-        RecorderNativeActionButton(accessibilityLabel: appLocalized(accessibilityLabel),
-            accessibilityIdentifier: accessibilityIdentifier, isEnabled: isEnabled,
-            width: 36, height: 36, cornerRadius: RecorderStyle.controlRadius, highlightOpacity: 0.05, action: action) {
-            EditorSymbol(icon, size: 13).font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(RecorderStyle.ink)
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: 36, height: 36)
+    private func stopButton(side: CGFloat) -> some View {
+        return RecorderNativeActionButton(accessibilityLabel: appLocalized("结束录制"),
+            accessibilityIdentifier: RecorderAccessibilityID.recordingStop,
+            width: side, height: side, cornerRadius: side * 0.28, highlightOpacity: 0, action: model.stopRecording) {
+            RecorderTakeKey(stopping: true).scaleEffect(side / 36)
         }
     }
 
@@ -325,7 +397,11 @@ struct RecordingBar: View {
         let canHideDesktopElements = model.configuration.source != .window
             && model.configuration.source != .device
 
-        var items: [RecorderMenuItem] = []
+        var items: [RecorderMenuItem] = [
+            .action("添加录制标记", systemImage: "bookmark", detail: model.recordingMarkerShortcutAvailable ? "⌃⌥M" : nil,
+                    isEnabled: model.canAddRecordingMarker, handler: model.addRecordingMarker),
+            .separator
+        ]
         if canHideDesktopElements {
             items.append(
                 .action(
@@ -395,43 +471,40 @@ enum RecordingTakeAction {
     }
 }
 
-/// A live take breathes; a paused one holds still in amber.
-/// Only the glyph travels between states. Native actions, VoiceOver focus
-/// and the hit rectangles remain attached to the actual controls.
-extension EnvironmentValues {
-    @Entry var takeIndicatorNamespace: Namespace.ID? = nil
-}
-
-private struct TakeIndicatorMotion: ViewModifier {
-    @Environment(\.takeIndicatorNamespace) private var namespace
-    @Environment(\.accessibilityReduceMotion) private var reduced
-
-    func body(content: Content) -> some View {
-        if let namespace, !reduced {
-            content.matchedGeometryEffect(id: "take", in: namespace)
-        } else { content }
+/// The open curve echoes the right edge of the DogSC mark. The live stop
+/// key is deliberately symmetric and uses a square to distinguish the action.
+struct RecorderTakePlate: Shape {
+    let ready: Bool
+    func path(in rect: CGRect) -> Path {
+        let leading = rect.height * 0.28
+        let trailing = ready ? rect.height * 0.49 : leading
+        return UnevenRoundedRectangle(topLeadingRadius: leading, bottomLeadingRadius: leading,
+            bottomTrailingRadius: trailing, topTrailingRadius: trailing, style: .continuous).path(in: rect)
     }
 }
 
 struct RecorderTakeKey: View {
     let stopping: Bool
+    var preview = false
     @State private var hovered = false
     var body: some View {
         let side: CGFloat = stopping ? 36 : 38
-        let plate = RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous)
         ZStack {
-            plate.fill(RecorderStyle.recording)
-                .overlay(plate.strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
-                .frame(width: side, height: side)
+            RecorderTakePlate(ready: !stopping).fill(EditorTheme.recording)
             if stopping {
-                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                    .fill(.white).frame(width: 12, height: 12)
+                RoundedRectangle(cornerRadius: 2.7, style: .continuous)
+                    .fill(EditorTheme.onAccentFill).frame(width: 12, height: 12)
+            } else if preview {
+                AppLineIcon(kind: .arrowRight, size: 18)
+                    .foregroundStyle(EditorTheme.onAccentFill)
             } else {
-                Circle().fill(.white).frame(width: 12, height: 12)
-                    .modifier(TakeIndicatorMotion())
+                Circle().strokeBorder(EditorTheme.onAccentFill, lineWidth: 1.55).frame(width: 19, height: 19)
+                Circle().fill(EditorTheme.onAccentFill).frame(width: 10, height: 10)
             }
         }
-        .brightness(hovered ? 0.035 : 0)
+        .frame(width: side, height: side)
+        .animation(RecorderMotion.fade, value: preview)
+        .brightness(hovered ? 0.05 : 0)
         .animation(RecorderMotion.quick, value: hovered)
         .onHover { hovered = $0 }
     }
@@ -441,23 +514,16 @@ struct RecorderTakeIndicator: View {
     enum Phase { case preparing, live, paused, finishing }
     let state: Phase
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var turning = false
 
     var body: some View {
-        let tint = state == .paused ? RecorderStyle.amberInk : RecorderStyle.recording
+        let tint = state == .paused ? EditorTheme.bodyText : EditorTheme.recording
         ZStack {
             Circle().fill(tint.opacity(0.13))
             if state == .live && !reduced {
                 RecorderStartPulse(tint: tint)
             }
             if state == .preparing || state == .finishing {
-                Circle().trim(from: 0, to: 0.68)
-                    .stroke(tint, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-                    .rotationEffect(.degrees(turning && !reduced ? 360 : 0))
-                    .animation(reduced ? nil : .linear(duration: 0.85).repeatForever(autoreverses: false),
-                               value: turning)
-                    .onAppear { turning = true }
-                    .onDisappear { turning = false }
+                ActivityRing(20, tint: tint)
             }
             if state == .paused {
                 HStack(spacing: 2) {
@@ -468,7 +534,6 @@ struct RecorderTakeIndicator: View {
             } else {
                 RoundedRectangle(cornerRadius: state == .finishing ? 1.5 : 4, style: .continuous)
                     .fill(tint).frame(width: 8, height: 8)
-                    .modifier(TakeIndicatorMotion())
             }
         }
         .frame(width: 18, height: 18)

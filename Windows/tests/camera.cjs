@@ -23,7 +23,7 @@ async function run() {
     app.setPath('videos', dir)
     dialog.showSaveDialog = async () => ({ filePath: dir + '/cam.mp4' })
   }, dir)
-  await $('#options').click()
+  await $('#arm').click()
   await $('#endTour').click()
   await w.evaluate(() => {
     const media = navigator.mediaDevices
@@ -124,10 +124,14 @@ async function run() {
   }
   assert(amplitude(660) > 0.1 && amplitude(660) > 20 * Math.max(amplitude(550), amplitude(770)))
   assert(
-    await w.evaluate(() => window.qaStreams.every((s) => s.getTracks().every((t) => t.readyState === 'ended'))),
+    await w.evaluate(() =>
+      window.qaStreams.every((s) => s.getTracks().every((t) => t.readyState === 'ended')),
+    ),
   )
   console.log('CHECK REC-20 提词器滚动、调大字号、关闭和重开文稿，合成视频的左右色块不受影响')
-  console.log('CHECK AV-06 虚拟相机红蓝试卡与 660 Hz 合成声，Esc 保留工程，重开导出有画面和声音，真实设备另测')
+  console.log(
+    'CHECK AV-06 虚拟相机红蓝试卡与 660 Hz 合成声，Esc 保留工程，重开导出有画面和声音，真实设备另测',
+  )
   console.log('CHECK REC-17 完成卡 Esc 保留后能重开，回车和 5 秒内撤销删除见独立包测试')
   await app.close()
 }

@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import RecorderCore
 import SwiftUI
 
@@ -6,10 +7,11 @@ import SwiftUI
 // project's own paused frame on the user's desktop, like the settings pages.
 // Artwork is decorative: it never takes hits or enters the accessibility tree.
 
-/// A small studio backdrop the page stages its picture on. It is neutral on
-/// purpose: the user's own desktop photo often *is* the recording, and a
-/// window of the video floating on the same image read as a cropped slice.
-/// A soft lit gradient with a fine dot grid matches the workspace stage.
+/// Keep footage and effect examples on the same neutral well as the controls.
+private enum InspectorRaster {
+    static let context = CIContext(options: [.cacheIntermediates: false])
+}
+
 struct EditorInspectorStage<Content: View>: View {
     var height: CGFloat = 148
     @ViewBuilder let content: () -> Content
@@ -17,7 +19,7 @@ struct EditorInspectorStage<Content: View>: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: EditorInterfaceRadius.card, style: .continuous)
         ZStack {
-            EditorStageBackdrop.bottom
+            EditorTheme.inset
             content()
         }
         .frame(maxWidth: .infinity)
@@ -28,20 +30,6 @@ struct EditorInspectorStage<Content: View>: View {
         .accessibilityHidden(true)
     }
 }
-enum EditorStageBackdrop {
-    private static func adaptive(_ light: NSColor, _ dark: NSColor) -> Color {
-        Color(nsColor: RecorderStyle.adaptive(light, dark))
-    }
-    static let top = adaptive(NSColor(calibratedRed: 0.945, green: 0.949, blue: 0.960, alpha: 1),
-                              NSColor(calibratedRed: 0.135, green: 0.140, blue: 0.156, alpha: 1))
-    static let bottom = adaptive(NSColor(calibratedRed: 0.886, green: 0.893, blue: 0.910, alpha: 1),
-                                 NSColor(calibratedRed: 0.090, green: 0.093, blue: 0.104, alpha: 1))
-    static let glow = adaptive(NSColor(calibratedWhite: 1, alpha: 0.8),
-                               NSColor(calibratedWhite: 1, alpha: 0.06))
-    static let dot = adaptive(NSColor(calibratedWhite: 0, alpha: 0.08),
-                              NSColor(calibratedWhite: 1, alpha: 0.06))
-}
-
 /// The paused screen frame as a floating window, or a calm sheet before a
 /// frame is available.
 struct EditorStageScreen: View {
@@ -89,33 +77,52 @@ func editorStageScreenSize(in stage: CGSize, image: NSImage?, widthFraction: CGF
 
 // MARK: - Opening
 
-/// The opening choreography, replayed on the stage with the project's own
-/// order, stagger, duration and curve. Disabled openings stand still.
+/// A short example from the opening recording. Browsing another clip must
+/// never replace it. Each adjustment plays once, then the stage goes idle.
 struct EditorOpeningStage: View {
     let sequence: OpeningSequence
-    let screenImage: NSImage?
+    let mediaSession: EditorMediaSession
     let elements: [OpeningSequenceElement]
     var isPaused = false
-    var height: CGFloat = 158
+    var height: CGFloat = 146
     @Environment(\.editorIsActive) private var isEditorActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var startDate = Date()
 
-    private var animates: Bool {
-        sequence.isEnabled && isEditorActive && !reduceMotion && !isPaused
+    private struct Source: Equatable {
+        let generation: UInt64?
+        let cameraRevision: UInt64
+        let hasCamera: Bool
     }
+    private struct Artwork {
+        let source: Source
+        let frame: CGImage?
+        let screen: NSImage?
+        let camera: NSImage?
+    }
+    @State private var artwork: Artwork?
+    @State private var startDate: Date?
 
-    /// Long openings are compressed so the loop stays readable.
+    private var source: Source {
+        Source(generation: mediaSession.prepared?.generation, cameraRevision: mediaSession.cameraTimingRevision,
+               hasCamera: elements.contains(.camera))
+    }
+    private var preview: OpeningSequence? {
+        guard sequence.isEnabled, !isPaused, isEditorActive, !reduceMotion, artwork?.source == source else { return nil }
+        return sequence
+    }
     private var playScale: Double { min(1, 2.4 / max(sequence.duration, 0.01)) }
-    private var cycle: Double { 0.5 + sequence.duration * playScale + 1.3 }
 
     var body: some View {
         EditorInspectorStage(height: height) {
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animates)) { timeline in
-                let elapsed = animates
-                    ? timeline.date.timeIntervalSince(startDate).truncatingRemainder(dividingBy: cycle) - 0.5
-                    : .infinity
-                scene(time: elapsed / playScale)
+            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: startDate == nil)) { timeline in
+                let elapsed = startDate.map { timeline.date.timeIntervalSince($0) } ?? .infinity
+                if sequence.isEnabled, sequence.preset.isEditorial, let source = artwork?.frame {
+                    // Keep a representative still after the one-shot preview.
+                    let time = startDate == nil ? sequence.duration * 0.18 : elapsed / playScale
+                    editorialFrame(source, time: time)
+                } else {
+                    scene(time: elapsed / playScale)
+                }
             }
         }
         .saturation(sequence.isEnabled ? 1 : 0.35)
@@ -133,10 +140,51 @@ struct EditorOpeningStage: View {
             }
         }
         .animation(SpringMotion.hover, value: sequence.isEnabled)
-        .onChange(of: sequence) { _, _ in startDate = Date() }
+        .task(id: source) { [source] in
+            guard let plan = mediaSession.mediaPlan, let first = plan.primary.slices.first else {
+                artwork = nil
+                return
+            }
+            func image(_ frame: CGImage?) -> NSImage? {
+                frame.map { NSImage(cgImage: $0, size: .zero) }
+            }
+            let screen = await mediaSession.thumbnail(atOutputTime: first.outputStart,
+                maximumSize: CGSize(width: 448, height: 244))
+            guard !Task.isCancelled else { return }
+            var camera: CGImage?
+            if source.hasCamera, let slice = plan.camera?.slices.first,
+               slice.sourceID == first.sourceID, slice.outputStart < first.outputEnd {
+                let time = slice.outputStart + min(0.05, (min(slice.outputEnd, first.outputEnd) - slice.outputStart) / 2)
+                camera = await mediaSession.cameraThumbnail(atOutputTime: time,
+                    maximumSize: CGSize(width: 128, height: 110))
+            }
+            guard !Task.isCancelled else { return }
+            artwork = Artwork(source: source, frame: screen, screen: image(screen), camera: image(camera))
+        }
+        .task(id: preview) { [preview] in
+            startDate = nil
+            guard let preview else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(130))
+                startDate = Date()
+                try await Task.sleep(for: .seconds(preview.duration * playScale))
+                startDate = nil
+            } catch { return }
+        }
+    }
+
+
+    private func editorialFrame(_ frame: CGImage, time: Double) -> some View {
+        let source = CIImage(cgImage: frame)
+        let focus = mediaSession.mediaPlan?.pointer.openingFocus() ?? .init(x: 0.5, y: 0.5)
+        let opening = FrameOpening(sequence: sequence, time: time, focus: focus)
+        let result = opening.map { SharedFrameRenderer.renderOpening(source, $0, extent: source.extent) } ?? source
+        let preview = InspectorRaster.context.createCGImage(result, from: source.extent) ?? frame
+        return Image(decorative: preview, scale: 1).resizable().scaledToFit()
     }
 
     private func scene(time: Double) -> some View {
+        let screenImage = artwork?.screen
         let included = elements.filter { sequence.includedElements.contains($0) }
         let stagger = min(sequence.stagger, sequence.maximumStagger(for: included.count))
         let elementDuration = max(
@@ -146,7 +194,7 @@ struct EditorOpeningStage: View {
         func progress(_ element: OpeningSequenceElement) -> Double {
             guard sequence.isEnabled, let slot = included.firstIndex(of: element) else { return 1 }
             let start = Double(slot) * stagger
-            return ElementMotionPreview.progress((time - start) / elementDuration, curve: sequence.motionCurve)
+            return sequence.preset.progress((time - start) / elementDuration, curve: sequence.motionCurve)
         }
         return GeometryReader { proxy in
             let size = proxy.size
@@ -154,14 +202,13 @@ struct EditorOpeningStage: View {
             ZStack {
                 EditorStageScreen(image: screenImage)
                     .frame(width: screenSize.width, height: screenSize.height)
-                    .modifier(OpeningEntrance(progress: progress(.screen), preset: sequence.preset, side: -1))
+                    .modifier(OpeningEntrance(progress: progress(.screen), preset: sequence.preset, side: -1, isScreen: true))
                     .position(x: size.width / 2, y: size.height * 0.54)
 
                 if elements.contains(.stickers) {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(LinearGradient(colors: [Color(red: 1, green: 0.78, blue: 0.4), Color(red: 0.98, green: 0.5, blue: 0.45)],
-                                             startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .overlay { AppLineIcon(kind: .sparkle, size: 14).foregroundStyle(.white) }
+                        .fill(EditorTheme.accent)
+                        .overlay { AppLineIcon(kind: .sparkle, size: 14).foregroundStyle(EditorTheme.onAccentFill) }
                         .frame(width: 38, height: 30)
                         .rotationEffect(.degrees(-6))
                         .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
@@ -171,8 +218,14 @@ struct EditorOpeningStage: View {
 
                 if elements.contains(.camera) {
                     Circle()
-                        .fill(LinearGradient(colors: [Color(white: 0.85), Color(white: 0.62)], startPoint: .top, endPoint: .bottom))
-                        .overlay { AppLineIcon(kind: .person, size: 18).foregroundStyle(.white.opacity(0.9)) }
+                        .fill(EditorTheme.segmentThumb)
+                        .overlay {
+                            if let camera = artwork?.camera {
+                                Image(nsImage: camera).resizable().scaledToFill().clipShape(Circle())
+                            } else {
+                                AppLineIcon(kind: .person, size: 18).foregroundStyle(EditorTheme.secondaryText)
+                            }
+                        }
                         .overlay { Circle().strokeBorder(.white, lineWidth: 2) }
                         .frame(width: 42, height: 42)
                         .shadow(color: .black.opacity(0.3), radius: 5, y: 2)
@@ -200,10 +253,29 @@ private struct OpeningEntrance: ViewModifier {
     let progress: Double
     let preset: OpeningSequencePreset
     let side: CGFloat
+    var isScreen = false
 
     func body(content: Content) -> some View {
         let remaining = 1 - progress
+        let turn = remaining * (1 + 1.7 * progress)
         switch preset {
+        case .spotlight, .triptych, .headline:
+            content
+        case .rise3D, .orbit3D, .focusIn:
+            if !isScreen {
+                content.scaleEffect(1 - 0.12 * remaining)
+                    .offset(y: 12 * remaining).opacity(min(1, progress * 1.6))
+            } else if preset == .focusIn {
+                content.scaleEffect(1 + 0.14 * remaining).blur(radius: 4 * remaining * remaining)
+            } else {
+                let up = preset == .rise3D
+                content
+                    .rotation3DEffect(.degrees((up ? 21 : -29) * turn),
+                                      axis: (x: up ? 1 : 0.24, y: up ? -0.28 : 1, z: 0), perspective: 0.75)
+                    .scaleEffect(1 - 0.19 * turn)
+                    .offset(x: up ? 0 : -260 * remaining, y: up ? 155 * remaining : 0)
+                    .opacity(min(1, progress * 5))
+            }
         case .converge:
             content
                 .scaleEffect(0.78 + 0.22 * progress)
@@ -309,63 +381,76 @@ struct EditorZoomStage: View {
 
 // MARK: - Screen 3D
 
-/// What the 屏幕 3D track does, shown once: the screen window swings through
-/// a slow pendulum of perspective tilt and drift, like a card being looked
-/// at from slightly different seats.
+/// Render the actual 3D transition on the paused picture. Only the small
+/// illustration is animated, and only for one pass while hovered.
 struct EditorScreenMotionStage: View {
     let screenImage: NSImage?
-    var height: CGFloat = 170
+    let canvas: CanvasStyle
+    let motion: MotionStyle
+    let style: ScreenMotionCreationStyle?
     @Environment(\.editorIsActive) private var isEditorActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var startDate = Date()
-
+    @State private var startDate: Date?
     @State private var hovered = false
 
-    /// Illustrations play while the pointer rests on them, never on their own.
-    private var animates: Bool { isEditorActive && !reduceMotion && hovered }
-    private static let cycle: Double = 4.8
+    private var shot: ScreenMotionClip {
+        let lead = style?.leadInDuration ?? motion.defaultZoomTransitionDuration
+        let timing = TransitionTiming(startTime: 0, duration: lead + 0.62, leadInDuration: lead,
+            easing: style?.easing ?? motion.defaultZoomEasing,
+            returnDuration: style?.returnDuration ?? motion.defaultZoomTransitionDuration)
+        return MotionInspectorLogic.screenClip(timing: timing, style: style, canvas: canvas)
+    }
 
     var body: some View {
-        EditorInspectorStage(height: height) {
-            GeometryReader { proxy in
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animates)) { timeline in
-                    let elapsed = animates ? timeline.date.timeIntervalSince(startDate) : 0
-                    scene(phase: (elapsed / Self.cycle).truncatingRemainder(dividingBy: 1), in: proxy.size)
+        let clip = shot
+        let duration = clip.timing.effectEndTime
+        let animates = hovered && isEditorActive && !reduceMotion
+        return EditorInspectorStage(height: 170) {
+            if let image = screenImage?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                let source = CIImage(cgImage: image)
+                let project = example(clip)
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: startDate == nil)) { tick in
+                    let restingTime = reduceMotion ? clip.timing.duration - 0.1 : duration
+                    let time = startDate.map { max(0, tick.date.timeIntervalSince($0)) } ?? restingTime
+                    frame(source, project: project, time: time)
                 }
+            } else {
+                let target = clip.target
+                EditorStageScreen(image: nil).frame(width: 165, height: 94)
+                    .rotation3DEffect(.degrees(target.rotationX), axis: (x: 1, y: 0, z: 0))
+                    .rotation3DEffect(.degrees(target.rotationY), axis: (x: 0, y: 1, z: 0))
+                    .rotationEffect(.degrees(target.rotationZ))
             }
         }
-        .contentShape(Rectangle())
-        .onHover { inside in
-            hovered = inside
-            if inside { startDate = Date() }
+        .background(Color.clear.contentShape(Rectangle()))
+        .onHover { hovered = $0 }
+        .task(id: animates) {
+            startDate = animates ? Date() : nil
+            guard animates else { return }
+            do {
+                try await Task.sleep(for: .seconds(duration))
+                startDate = nil
+            } catch { return }
         }
     }
 
-    @ViewBuilder
-    private func scene(phase: Double, in stage: CGSize) -> some View {
-        let wobble = sin(phase * 2 * .pi)
-        let settle = cos(phase * 2 * .pi)
-        let screen = editorStageScreenSize(
-            in: stage, image: screenImage, widthFraction: 0.6, heightLimit: 0.68
-        )
-        EditorStageScreen(image: screenImage)
-            .frame(width: screen.width, height: screen.height)
-            .rotation3DEffect(
-                .degrees(wobble * 5),
-                axis: (x: 1, y: 0, z: 0),
-                anchor: .center,
-                perspective: 0.55
-            )
-            .rotation3DEffect(
-                .degrees(wobble * 10),
-                axis: (x: 0, y: 1, z: 0),
-                anchor: .center,
-                perspective: 0.55
-            )
-            .offset(x: wobble * 16)
-            .shadow(color: .black.opacity(0.30), radius: 12, x: -wobble * 10, y: 8)
-            .scaleEffect(1 + 0.04 * settle)
-            .position(x: stage.width / 2, y: stage.height / 2)
+    private func example(_ clip: ScreenMotionClip) -> RecorderProject {
+        var project = RecorderProject(canvas: CanvasStyle(padding: 175, contentScale: canvas.contentScale,
+            contentPosition: canvas.contentPosition, cornerRadius: 38), motion: motion)
+        project.timeline.screenMotionClips = [clip]
+        return project
+    }
+
+    private func frame(_ source: CIImage, project: RecorderProject, time: Double) -> some View {
+        let scene = FrameSceneEvaluator.scene(project: project, time: time,
+            canvasSize: .init(width: 600, height: 340), sourceAspectRatio: source.extent.width / source.extent.height)
+        let image = SharedFrameRenderer.render(scene: scene, resources: .init(screen: source),
+            over: CIImage(color: .clear).cropped(to: CGRect(x: 0, y: 0, width: 600, height: 340)))
+        return Group {
+            if let output = InspectorRaster.context.createCGImage(image, from: image.extent) {
+                Image(decorative: output, scale: 2).resizable().scaledToFit()
+            }
+        }
     }
 }
 
@@ -375,47 +460,113 @@ struct EditorScreenMotionStage: View {
 /// one raised and lit. Reading "which clip is this" takes a glance instead
 /// of a number.
 struct EditorSegmentMap: View {
-    @Environment(\.consolePalette) private var palette
     let segments: [ResolvedRecordingSegment]
     let selectedIndex: Int
     let totalDuration: TimeInterval
 
-    var body: some View {
-        GeometryReader { proxy in
-            let total = max(totalDuration, 0.001)
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(EditorTheme.chrome(0.06))
-                ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
-                    let x = proxy.size.width * CGFloat(segment.outputStart / total)
-                    let width = max(
-                        proxy.size.width * CGFloat(segment.outputDuration / total) - 2,
-                        3
-                    )
-                    Capsule()
-                        .fill(
-                            index == selectedIndex
-                                ? (palette?.fill ?? EditorTheme.platinumAccent)
-                                : EditorTheme.chrome(0.17)
-                        )
-                        .frame(
-                            width: width,
-                            height: index == selectedIndex ? 12 : 7
-                        )
-                        .shadow(
-                            color: index == selectedIndex
-                                ? (palette?.fill ?? EditorTheme.platinumAccent).opacity(0.35)
-                                : .clear,
-                            radius: 3
-                        )
-                        .position(
-                            x: x + width / 2 + 1,
-                            y: proxy.size.height / 2
-                        )
+    /// A 280-point strip can show a few dozen separate cuts. Join adjacent
+    /// hairline spans, then paint the current segment last, even at an edge.
+    struct Marks {
+        var spans = [CGRect]()
+        var focus: CGRect?
+    }
+
+    func marks(in size: CGSize) -> Marks {
+        var result = Marks()
+        guard size.width > 0, totalDuration > 0 else { return result }
+        let scale = size.width / totalDuration
+        var runStart: CGFloat?
+        func finishRun(at end: CGFloat) {
+            if let start = runStart, end > start {
+                result.spans.append(CGRect(x: start, y: size.height / 2 - 3.5, width: end - start, height: 7))
+            }
+            runStart = nil
+        }
+        for (index, segment) in segments.enumerated() {
+            let left = segment.outputStart * scale
+            let width = segment.outputDuration * scale
+            if index == selectedIndex {
+                let length = min(size.width, max(width - 2, 4))
+                let x = min(size.width - length, max(0, left + (width - length) / 2))
+                result.focus = CGRect(x: x, y: size.height / 2 - 6, width: length, height: 12)
+            }
+            if width < 5 {
+                if runStart == nil { runStart = left }
+            } else {
+                finishRun(at: left)
+                if index != selectedIndex {
+                    result.spans.append(CGRect(x: left + 1, y: size.height / 2 - 3.5, width: width - 2, height: 7))
                 }
+            }
+        }
+        finishRun(at: size.width)
+        return result
+    }
+
+    var body: some View {
+        let track = EditorTheme.chrome(0.06)
+        let normal = EditorTheme.chrome(0.17)
+        let selected = EditorTheme.accent
+        Canvas { context, size in
+            let marks = marks(in: size)
+            context.fill(Capsule().path(in: CGRect(origin: .zero, size: size)), with: .color(track))
+            var path = Path()
+            for frame in marks.spans {
+                path.addPath(Capsule().path(in: frame))
+            }
+            context.fill(path, with: .color(normal))
+            if let frame = marks.focus {
+                context.addFilter(.shadow(color: selected.opacity(0.35), radius: 3))
+                context.fill(Capsule().path(in: frame), with: .color(selected))
             }
         }
         .frame(height: 14)
         .accessibilityHidden(true)
+    }
+}
+
+/// Small, fixed posters keep the chooser calm while the stage above it moves.
+struct EditorOpeningChoice: View {
+    let preset: OpeningSequencePreset
+    let selected: Bool
+    let select: () -> Void
+
+    var body: some View {
+        Button(action: select) {
+            VStack(spacing: 5) {
+                ZStack {
+                    LinearGradient(colors: [Color(red: 0.04, green: 0.1, blue: 0.26),
+                                            Color(red: 0.12, green: 0.44, blue: 0.96)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    if preset == .headline {
+                        Text("Aa").font(.appUI(size: 24, weight: .bold)).foregroundStyle(.white)
+                            .overlay(alignment: .bottom) { Capsule().fill(.cyan).frame(height: 2).offset(y: 2) }
+                    } else if preset == .triptych {
+                        HStack(spacing: 2) {
+                            ForEach(0..<3) { index in
+                                LinearGradient(colors: [.white.opacity(0.85), .cyan.opacity(0.26), .clear],
+                                    startPoint: .topLeading, endPoint: .bottomTrailing)
+                                    .offset(y: [9.0, 0.0, -8.0][index])
+                            }
+                        }
+                        .rotationEffect(.degrees(-12)).scaleEffect(1.22)
+                    } else {
+                        Circle().fill(.cyan).frame(width: 32, height: 32).blur(radius: 10)
+                        Circle().strokeBorder(.white.opacity(0.7), lineWidth: 1).frame(width: 33, height: 33)
+                        Image(systemName: "cursorarrow").font(.system(size: 16)).foregroundStyle(.white)
+                    }
+                }
+                .frame(height: 46).clipShape(RoundedRectangle(cornerRadius: 7))
+                Text(appLocalized(preset.rawValue)).font(EditorTypography.helper)
+                    .foregroundStyle(selected ? EditorTheme.focus : EditorTheme.primaryText)
+            }
+            .padding(4)
+            .background(selected ? EditorTheme.focus.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: 10))
+            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? EditorTheme.focus : .clear, lineWidth: 1.5) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(appLocalized(preset.rawValue))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

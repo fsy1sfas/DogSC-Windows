@@ -1,41 +1,170 @@
 import AppKit
 import Combine
 import Foundation
+import Observation
 import RecorderCore
 
 
+/// Each clip reads one subscript. A marquee, hover or normal click invalidates
+/// just the changed IDs without a publisher (or retained view) per segment.
+@MainActor @Observable
+final class EditorClipMembership {
+    @ObservationIgnored private var members: Set<UUID> = []
+
+    subscript(id: UUID) -> Bool {
+        access(keyPath: \.[id])
+        return members.contains(id)
+    }
+
+    func replace(with next: Set<UUID>) {
+        for id in members.symmetricDifference(next) {
+            withMutation(keyPath: \.[id]) {
+                if next.contains(id) { members.insert(id) } else { members.remove(id) }
+            }
+        }
+    }
+}
+
+/// Project selection onto each lane. Unchanged lanes do not observe the
+/// workspace selection itself, even when another lane changes every click.
+@MainActor @Observable
+final class EditorTimelineFocus {
+    // Updated by the filmstrip when the selected segment leaves the viewport.
+    var offscreenPrimaryID: UUID?
+    private(set) var primaryID: UUID?
+    private(set) var zoom: EditorSelection?
+    private(set) var screenMotion: EditorSelection?
+    private(set) var cameraMotionID: UUID?
+    private(set) var overlay: EditorSelection?
+
+    func update(_ selection: EditorSelection?) {
+        let primaryID = EditorTimelineSelectionPresentation.primarySegmentID(from: selection)
+        let zoom: EditorSelection? = switch selection {
+        case .zoom, .zoomTrack: selection
+        default: nil
+        }
+        let screenMotion: EditorSelection? = switch selection {
+        case .screenMotion, .screenMotionTrack: selection
+        default: nil
+        }
+        let cameraID: UUID? = if case let .cameraMotion(id) = selection { id } else { nil }
+        let overlay: EditorSelection? = switch selection {
+        case .screenEffect, .mosaic, .sticker, .animation, .subtitle, .audioClip, .videoClip: selection
+        default: nil
+        }
+        if self.primaryID != primaryID { self.primaryID = primaryID }
+        if self.zoom != zoom { self.zoom = zoom }
+        if self.screenMotion != screenMotion { self.screenMotion = screenMotion }
+        if cameraMotionID != cameraID { cameraMotionID = cameraID }
+        if self.overlay != overlay { self.overlay = overlay }
+    }
+}
+
 // MARK: - Editor store
 
-@MainActor
-final class EditorStore: ObservableObject {
+/// SwiftUI subscribes to properties at their read sites. A library reveal,
+/// inspector scope change or camera control must not publish a new document.
+@MainActor @Observable
+final class EditorStore {
+    let cropSession = EditorCropSession()
+    var monitorMode = EditorMonitorViewMode()
+    /// Monitor-only comparison. Never part of a document, export or undo command.
+    var comparesScreenEffects = false
     /// EDT-054: places a bin asset at the playhead; installed by EditorView,
     /// which owns playback time, media duration and project file import.
-    @Published var mediaRevealID: UUID?
+    var mediaRevealID: UUID?
+    let mediaSelection = EditorMediaSelection()
+    /// Repeated clicks on an already selected hint must still reveal its controls.
+    var keyboardInspectorRevealID = UUID()
+    /// This is a temporary editing surface, never a visibility or playback preference.
+    var showsKeyboardTrack = false {
+        didSet {
+            if !showsKeyboardTrack, case .keyboard = selection { selection = nil }
+        }
+    }
+
+    var selectedKeyboardID: KeyboardHintClip.ID? {
+        if case let .keyboard(id) = selection { return id }
+        return nil
+    }
+    @ObservationIgnored private var mediaExcerpts: [String: EditorMediaExcerpt] = [:]
+
+    func mediaExcerpt(for path: String) -> EditorMediaExcerpt {
+        if let existing = mediaExcerpts[path] { return existing }
+        let source = EditorMediaExcerpt(path: path)
+        mediaExcerpts[path] = source
+        return source
+    }
+
+    // Page changes belong to this window. Persist on departure so the
+    // preferences of unrelated panels are not refreshed on every click.
+    var libraryPage = EditorLibraryPanel.lastPage()
+    /// Ephemeral feedback belongs to this editor, never the saved project.
+    let agentTimelineActivity = AgentTimelineActivity()
+    /// Explicit reveals (library, inspector, paste) open the relevant
+    /// group. Ordinary playback and selection never undo a manual fold.
+    let trackReveal = PassthroughSubject<EditorSelection, Never>()
+    // Keep live marquee membership separate from the settled inspector group.
+    // Empty clicks outside the timeline must clear both, even with no lead clip.
+    var timelineGroupDraft: Set<EditorSelection> = []
+    /// The ruler selects a particular use of a source marker. Like a camera
+    /// sync anchor, it owns commands without adding an inspector page.
+    var timelineMarkerSelection: EditorRecordingMarker.ID?
+    var cameraSyncSelection: UUID? {
+        didSet { if cameraSyncSelection != nil { timelineMarkerSelection = nil } }
+    }
     let canvasParameter = CanvasParameterFeedback()
     /// Active direct mask-framing mode on the monitor camera bubble; mirrored
     /// by the right inspector to auto-expand the "蒙版内取景" disclosure.
-    @Published var isCameraMaskFramingActive = false
+    var isCameraMaskFramingActive = false
     /// Library keyboard commands must not delete/copy the last timeline selection.
-    var mediaLibraryHasKeyboardFocus = false
-    var isRemovingProjectMedia = false
-    var recordingDurations: () -> [UUID: TimeInterval] = { [:] }
+    @ObservationIgnored var mediaLibraryHasKeyboardFocus = false
+
+    /// A bin reveal yields before it focuses the imported asset. A placement
+    /// or a timeline click supersedes that request, even on the same clip.
+    func claimTimelineKeyboardFocus() {
+        if mediaRevealID != nil { mediaRevealID = nil }
+        if !mediaSelection.ids.isEmpty { mediaSelection.ids.removeAll() }
+        mediaLibraryHasKeyboardFocus = false
+    }
+
+    var hasSelectedClips: Bool {
+        selectedKeyboardID != nil || EditorTimelineDeleteTarget(selection: selection) != nil || !selectedPrimarySegmentIDs.isEmpty
+            || !timelineGroupDraft.isEmpty || !groupSelection.isEmpty || cameraSyncSelection != nil
+    }
+
+    /// Only the background behind controls and clips owns this action.
+    func clearWorkspaceSelection() {
+        claimTimelineKeyboardFocus()
+        EditorAssetMonitor.shared.returnToProgramme()
+        MediaAudition.shared.stop()
+        if !selectedPrimarySegmentIDs.isEmpty { selectedPrimarySegmentIDs.removeAll() }
+        if !timelineGroupDraft.isEmpty { timelineGroupDraft.removeAll() }
+        if !groupSelection.isEmpty { groupSelection.removeAll() }
+        if cameraSyncSelection != nil { cameraSyncSelection = nil }
+        if timelineMarkerSelection != nil { timelineMarkerSelection = nil }
+        if selection != nil, !cropPresentation.isActive { selection = nil }
+    }
+
+    @ObservationIgnored var isRemovingProjectMedia = false
+    @ObservationIgnored var recordingDurations: () -> [UUID: TimeInterval] = { [:] }
     /// Inserts a recording into the main track: at an output time (nil = the
     /// playhead) and, when the monitor marked one, only the span marked.
-    var insertRecordingSourceHook: (UUID, TimeInterval?, ClosedRange<TimeInterval>?) -> Void = { _, _, _ in }
-    var cropRecording: (UUID) -> Void = { _ in }
-    var revealRecording: (UUID) -> Void = { _ in }
-    var recordingImportGeneration: UInt64 = 0
-    var requestRecordingImports: ([URL], TimeInterval?) -> Void = { _, _ in }
+    @ObservationIgnored var insertRecordingSourceHook: (UUID, TimeInterval?, ClosedRange<TimeInterval>?) -> Void = { _, _, _ in }
+    @ObservationIgnored var cropRecording: (UUID) -> Void = { _ in }
+    @ObservationIgnored var revealRecording: (UUID) -> Void = { _ in }
+    @ObservationIgnored var recordingImportGeneration: UInt64 = 0
+    @ObservationIgnored var requestRecordingImports: ([URL], TimeInterval?) -> Void = { _, _ in }
     /// Places a bin file as `EditorMediaPlacement` describes; installed by
     /// EditorView, which owns playback time, media duration and file import.
-    var placeMedia: (EditorMediaPlacement) -> Void = { _ in }
+    @ObservationIgnored var placeMedia: (EditorMediaPlacement) -> Void = { _ in }
     /// Current playhead and program length, installed by EditorView.
-    var playheadTime: () -> TimeInterval = { 0 }
+    @ObservationIgnored var playheadTime: () -> TimeInterval = { 0 }
     /// Moves the playhead (set by the editor; used by lists that jump to an item).
-    var seekPlayhead: (TimeInterval) -> Void = { _ in }
+    @ObservationIgnored var seekPlayhead: (TimeInterval) -> Void = { _ in }
     /// Shows an error banner (installed by EditorView).
-    var reportError: ((String) -> Void)?
-    var outputDuration: () -> TimeInterval = { 0 }
+    @ObservationIgnored var reportError: ((String) -> Void)?
+    @ObservationIgnored var outputDuration: () -> TimeInterval = { 0 }
 
     func insertRecording(_ id: UUID, at time: TimeInterval? = nil,
                          sourceRange: ClosedRange<TimeInterval>? = nil) {
@@ -84,45 +213,84 @@ final class EditorStore: ObservableObject {
         }
     }
     let sessionID: EditorSessionID
+    let openingShotEffects: RecordingLens?
 
     private let document: ProjectDocument
-    var project: RecorderProject { document.project }
+    // ProjectDocument also receives external edits (including undo and
+    // agent commands), so observe the document, not just our own revision.
+    var project: RecorderProject {
+        _ = projectRevision
+        return document.project
+    }
     /// EDT-079: clips picked together on the timeline (marquee or ⇧/⌘
     /// click). The inspector shows their shared properties when two or
     /// more are picked.
-    @Published var scenePresetPreviewSegmentIDs: Set<UUID>?
-    @Published var sceneEditingSegmentID: UUID?
-    /// The clip appearance edits are routed *through* while an appearance page
-    /// is open and something else is selected (the canvas, the camera bubble).
-    /// The timeline marks it so the edit always has a visible target; it is
-    /// deliberately not `selection`, which stays what the user picked.
-    @Published var sceneEditingMarkerSegmentID: UUID?
-    @Published var groupSelection: Set<EditorSelection> = []
+    var scenePresetPreviewSegmentIDs: Set<UUID>? {
+        didSet { primaryHighlights.replace(with: scenePresetPreviewSegmentIDs ?? selectedPrimarySegmentIDs) }
+    }
+    var sceneEditingSegmentID: UUID?
+    @ObservationIgnored var shortcuts = EditorShortcutMap.shared
+    var groupSelection: Set<EditorSelection> = []
+    /// Timeline, selection export and scene preset commands share the same
+    /// membership. The workspace layout itself does not depend on membership.
+    let primaryHighlights = EditorClipMembership()
+    var selectedPrimarySegmentIDs: Set<UUID> = [] {
+        didSet {
+            if scenePresetPreviewSegmentIDs == nil { primaryHighlights.replace(with: selectedPrimarySegmentIDs) }
+        }
+    }
 
-    @Published var selection: EditorSelection? {
+    let timelineFocus = EditorTimelineFocus()
+    var selection: EditorSelection? {
+        didSet {
+            timelineFocus.update(selection)
+            if selection != nil, timelineMarkerSelection != nil { timelineMarkerSelection = nil }
+        }
         willSet {
             guard newValue != selection, interaction != nil else { return }
             resolveInteractionBeforeReplacement()
         }
     }
-    @Published private(set) var interaction: EditorInteractionDraft? {
+    private(set) var interaction: EditorInteractionDraft? {
         didSet {
+            interactionBaseRevision &+= 1
             if interaction?.id != oldValue?.id { timelinePreview.clear() }
-            previewRevision &+= 1
         }
     }
     let timelinePreview = EditorTimelineInteractionState()
-    /// Bumps whenever `previewProject` may have changed: a draft update or a
-    /// committed document change. Lets derived caches skip deep comparisons.
-    private(set) var previewRevision: UInt64 = 0
+    var trackLocks: TimelineTrackLocks { timelinePreview.locks }
+    // Diagnostics can distinguish a replaced interaction base from the
+    // live frames applied to visible clips. Lane packing uses the commit.
+    @ObservationIgnored private(set) var interactionBaseRevision: UInt64 = 0
     /// Bumps only when `project.timeline` structurally changes on commit/load,
     /// letting `EditorTimelineView` skip O(N) deep timeline equality checks.
     private(set) var timelineRevision: UInt64 = 0
-    private var lastCommittedTimeline: ProjectTimeline
 
+    /// Committed changes, including external edits that bypass our command stack.
+    private(set) var projectRevision: UInt64 = 0
+    /// Renaming the document alone leaves its picture and sound unchanged.
+    private(set) var exportRevision: UInt64 = 0
     private(set) var revision: UInt64
-    private weak var undoManager: UndoManager?
-    private var documentSubscriptions = Set<AnyCancellable>()
+    @ObservationIgnored private weak var undoManager: UndoManager?
+
+    // Only the next uninterrupted click on this same slider can amend
+    // the undo registered by the first click. UndoManager owns its lifetime.
+    private final class SliderUndo {
+        let click: UUID
+        let revision: UInt64
+        weak var manager: UndoManager?
+        var inverse: ProjectCommand
+
+        init(click: UUID, revision: UInt64, manager: UndoManager, inverse: ProjectCommand) {
+            self.click = click
+            self.revision = revision
+            self.manager = manager
+            self.inverse = inverse
+        }
+    }
+    @ObservationIgnored private weak var lastSliderUndo: SliderUndo?
+
+    @ObservationIgnored private var documentSubscription: AnyCancellable?
 
     init(
         sessionID: EditorSessionID = EditorSessionID(),
@@ -132,8 +300,10 @@ final class EditorStore: ObservableObject {
     ) {
         self.sessionID = sessionID
         self.document = document
-        self.lastCommittedTimeline = document.project.timeline
+        let timeline = document.project.timeline
+        openingShotEffects = timeline.shotCreationLens == nil ? timeline.consistentShotEffects : nil
         self.selection = selection
+        timelineFocus.update(selection)
         self.interaction = nil
         self.revision = 0
         self.undoManager = undoManager
@@ -141,25 +311,43 @@ final class EditorStore: ObservableObject {
             undoManager.levelsOfUndo = 80
         }
 
-        document.objectWillChange
-            .sink { [weak self] in
-                self?.previewRevision &+= 1
-                self?.objectWillChange.send()
+        documentSubscription = document.didCommit.sink { [weak self] commit in
+            guard let self else { return }
+            self.endInteraction()
+            // Invalidate the fast path before waking any project readers.
+            self.interactionBaseRevision &+= 1
+            self.projectRevision &+= 1
+            if !commit.titleOnly { self.exportRevision = self.projectRevision }
+            if commit.timelineChanged {
+                self.pruneTimelineMembership(in: self.document.project.timeline)
+                self.timelineRevision &+= 1
             }
-            .store(in: &documentSubscriptions)
-        document.$project
-            .dropFirst()
-            .sink { [weak self] updated in
-                guard let self else { return }
-                if updated.timeline != self.lastCommittedTimeline {
-                    self.lastCommittedTimeline = updated.timeline
-                    self.timelineRevision &+= 1
-                }
-                if self.interaction != nil {
-                    self.endInteraction()
-                }
+        }
+    }
+
+    /// Ripple edits, undo and external edits can remove a member without
+    /// changing the focused clip. Both the keyboard and inspector read these sets.
+    private func pruneTimelineMembership(in timeline: ProjectTimeline) {
+        if !selectedPrimarySegmentIDs.isEmpty {
+            let ids = Set(EditorTimelineSelectionPresentation.primarySegmentIDs(in: timeline.sourceSequence))
+            if !selectedPrimarySegmentIDs.isSubset(of: ids) {
+                selectedPrimarySegmentIDs.formIntersection(ids)
             }
-            .store(in: &documentSubscriptions)
+        }
+        guard !timelineGroupDraft.isEmpty || !groupSelection.isEmpty else { return }
+        var valid = Set(selectedPrimarySegmentIDs.map(EditorSelection.primarySegment))
+        valid.formUnion(timeline.zoomClips.lazy.map { .zoom($0.id) })
+        valid.formUnion(timeline.cameraMotionClips.lazy.map { .cameraMotion($0.id) })
+        valid.formUnion(timeline.screenMotionClips.lazy.map { .screenMotion($0.id) })
+        valid.formUnion(timeline.screenEffectClips.lazy.map { .screenEffect($0.id) })
+        valid.formUnion(timeline.mosaicClips.lazy.map { .mosaic($0.id) })
+        valid.formUnion(timeline.animationClips.lazy.map { .animation($0.id) })
+        valid.formUnion(timeline.videoClips.lazy.map { .videoClip($0.id) })
+        valid.formUnion(timeline.audioClips.lazy.map { .audioClip($0.id) })
+        valid.formUnion(timeline.stickerClips.lazy.map { .sticker($0.id) })
+        valid.formUnion(timeline.subtitleCues.lazy.map { .subtitle($0.id) })
+        if !timelineGroupDraft.isSubset(of: valid) { timelineGroupDraft.formIntersection(valid) }
+        if !groupSelection.isSubset(of: valid) { groupSelection.formIntersection(valid) }
     }
 
 
@@ -313,7 +501,6 @@ final class EditorStore: ObservableObject {
         } else {
             timelinePreview.update(id: draft.id, base: draft.previewProject, domains: domains, update)
         }
-        previewRevision &+= 1
     }
 
     func updateInteraction(_ update: (inout RecorderProject) -> Void) {
@@ -334,9 +521,9 @@ final class EditorStore: ObservableObject {
         let sequenceChanged = next.timeline.sourceSequence != before.timeline.sourceSequence
         let sequenceStructureChanged = sequenceChanged
             && !next.timeline.sourceSequence.matchesStructure(of: before.timeline.sourceSequence)
-        let audioChanged = next.audio != before.audio
-            || next.timeline.audioClips != before.timeline.audioClips
-            || sequenceStructureChanged
+        let mixChanged = next.timeline.audioClips != before.timeline.audioClips
+            || next.timeline.primarySegmentAudioOverrides != before.timeline.primarySegmentAudioOverrides
+        let audioChanged = next.audio != before.audio || mixChanged || sequenceStructureChanged
         let subtitleStyleChanged = next.timeline.subtitleStyle != before.timeline.subtitleStyle
         let sceneStyleChanged = sequenceChanged && !sequenceStructureChanged
         let timelineChanged: Bool = {
@@ -350,22 +537,30 @@ final class EditorStore: ObservableObject {
             }
             return true
         }()
+        let visualTimelineChanged: Bool = {
+            guard timelineChanged && mixChanged else { return timelineChanged }
+            var visual = next.timeline
+            visual.audioClips = before.timeline.audioClips
+            visual.primarySegmentAudioOverrides = before.timeline.primarySegmentAudioOverrides
+            return visual != before.timeline
+        }()
         let visualChanged = next.canvas != before.canvas
+            || next.cursorStyle != before.cursorStyle
             || next.camera != before.camera
             || next.motion != before.motion
             || subtitleStyleChanged
             || sceneStyleChanged
             || next.openingSequence != before.openingSequence
-            || timelineChanged
+            || visualTimelineChanged
         var domains: EditorPreviewDomains = [.inspector]
         if visualChanged { domains.insert(.visual) }
         if timelineChanged { domains.insert(.timeline) }
         if audioChanged { domains.insert(.audio) }
 
-        timelinePreview.update(id: draft.id, base: draft.previewProject, domains: domains) { project in
+        let accepted = timelinePreview.update(id: draft.id, base: draft.previewProject, domains: domains) { project in
             project = next
         }
-        previewRevision &+= 1
+        guard accepted else { return }
         if next.canvas.aspectRatio != previousAspect
             || next.canvas.customAspectRatio != previousCustomAspect {
             draft.previewProject = next
@@ -374,15 +569,13 @@ final class EditorStore: ObservableObject {
         }
     }
 
-    func updateTimelineInteraction(_ update: (inout RecorderProject) -> Void) {
+    func updateTimelineInteraction(affectsCanvas: Bool = true, updatesTimeline: Bool = true,
+                                   _ update: (inout RecorderProject) -> Void) {
         guard let draft = interaction else { return }
-        timelinePreview.update(
-            id: draft.id,
-            base: draft.previewProject,
-            domains: [.visual, .timeline, .inspector],
-            update
-        )
-        previewRevision &+= 1
+        var domains: EditorPreviewDomains = [.inspector]
+        if affectsCanvas { domains.insert(.visual) }
+        if updatesTimeline { domains.insert(.timeline) }
+        timelinePreview.update(id: draft.id, base: draft.previewProject, domains: domains, update)
     }
 
     func cancelInteraction() {
@@ -453,11 +646,11 @@ final class EditorStore: ObservableObject {
     }
 
     /// Short synchronous UI batch (for example multi-selection delete or media drop).
-    private var undoBatchStart: UndoBatchSnapshot?
+    @ObservationIgnored private var undoBatchStart: UndoBatchSnapshot?
     /// Long-lived AI turn batch (`EDT-054`): coalesces AI tool mutations
     /// (`Self.isAgentMutation == true`) into one undo step while keeping manual
     /// user edits and undo/redo independent.
-    private var agentUndoBatch: AgentUndoBatchState?
+    @ObservationIgnored private var agentUndoBatch: AgentUndoBatchState?
 
     /// A result card may restore a full snapshot only for an uninterrupted agent turn.
     var agentBatchHasEdits: Bool { agentUndoBatch?.hasAgentEdit == true }
@@ -587,7 +780,8 @@ final class EditorStore: ObservableObject {
         actionName: String,
         registersUndo: Bool,
         restoresSelection: Bool = false,
-        restoredSelection: EditorSelection? = nil
+        restoredSelection: EditorSelection? = nil,
+        beforePublish: () throws -> Void = {}
     ) throws {
         // Crop is a transient tool, not a restorable document selection.
         // Undoing its command must return to screen settings without leaving
@@ -598,6 +792,17 @@ final class EditorStore: ObservableObject {
         var nextProject = project
         try ProjectReducer.apply(command, to: &nextProject)
 
+        // Protect whole commands, including linked changes and agent batches.
+        // Explicit undo/redo restores an existing snapshot in its entirety.
+        if !restoresSelection, let track = trackLocks.firstConflict(from: projectBeforeApply, to: nextProject) {
+            endInteraction()
+            throw LockedTimelineEdit(track: track)
+        }
+
+        // Publish external resources (clipboard or title art) after validation
+        // and track checks succeed. Nothing below this point can throw.
+        try beforePublish()
+
         if !restoresSelection,
            case let .sticker(id) = selectionBeforeApply,
            let previousSticker = project.timeline.stickerClips.first(
@@ -605,7 +810,7 @@ final class EditorStore: ObservableObject {
            ),
            let updatedSticker = nextProject.timeline.stickerClips.first(
                where: { $0.id == id }
-           ) {
+           ), previousSticker.titleCard == nil, updatedSticker.titleCard == nil {
             AppPreferences.rememberStickerCreationDefaultsIfChanged(
                 before: previousSticker,
                 after: updatedSticker
@@ -644,6 +849,19 @@ final class EditorStore: ObservableObject {
                 try ProjectReducer.apply(defaults, to: &nextProject)
                 appliedCommand = .batch([appliedCommand, defaults])
                 AppPreferences.rememberScreenMotionCreationStyle(style)
+            }
+        }
+
+        // Keep the bin change in the same undo operation as the new media.
+        // Replaying undo/redo must restore the exact names and folder IDs.
+        if !restoresSelection, Self.isAgentMutation || !nextProject.timeline.mediaFolders.folders.isEmpty,
+           project.timeline.mediaAssets != nextProject.timeline.mediaAssets
+            || project.additionalSources != nextProject.additionalSources
+            || (project.media == nil) != (nextProject.media == nil) {
+            let before = nextProject.timeline
+            nextProject.reconcileMediaFolders(previous: project, fromAgent: Self.isAgentMutation)
+            if before.mediaFolders != nextProject.timeline.mediaFolders {
+                appliedCommand = .batch([appliedCommand, .replaceTimeline(before: before, after: nextProject.timeline)])
             }
         }
 
@@ -702,6 +920,19 @@ final class EditorStore: ObservableObject {
                 agentUndoBatch?.project = nextProject
                 agentUndoBatch?.selection = safeSelection
             }
+        } else if registersUndo, let undoManager, let click = EditorSlider.clickID {
+            if let previous = lastSliderUndo, previous.click == click, previous.manager === undoManager,
+               previous.revision == revision, let combined = ProjectCommand.batching([appliedCommand.inverse, previous.inverse]) {
+                previous.inverse = combined
+                lastSliderUndo = nil
+            } else {
+                let undo = SliderUndo(click: click, revision: revision &+ 1, manager: undoManager, inverse: appliedCommand.inverse)
+                lastSliderUndo = undo
+                undoManager.registerUndo(withTarget: self) { store in
+                    store.performFromUndo(undo.inverse, actionName: actionName, restoredSelection: selectionBeforeApply)
+                }
+                undoManager.setActionName(actionName)
+            }
         } else if registersUndo, let undoManager {
             let inverse = appliedCommand.inverse
             undoManager.registerUndo(withTarget: self) { store in
@@ -736,6 +967,7 @@ final class EditorStore: ObservableObject {
     }
 
     private func endInteraction() {
+        guard interaction != nil else { return }
         interaction = nil
     }
 
@@ -750,6 +982,9 @@ final class EditorStore: ObservableObject {
         case let .commit(actionName):
             do {
                 _ = try commitInteraction(actionName: actionName)
+            } catch let error as LockedTimelineEdit {
+                endInteraction()
+                trackLocks.showNotice?(error.localizedDescription)
             } catch {
                 endInteraction()
                 assertionFailure("Failed to preserve interaction before replacement: \(error)")

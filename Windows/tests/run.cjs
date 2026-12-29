@@ -28,6 +28,31 @@ module.exports = async ({
   try {
     await new Promise((r) => main.webContents.once('did-finish-load', r))
     console.log('UI ready', await js('!!window.qa'))
+    if (process.argv.includes('--reference043')) {
+      const ref = path.join(__dirname, '..', 'qa', 'reference043.dogscwin', 'Windows.json')
+      const data = await openProject(ref)
+      assert.equal(data.state.title, '海风日历 · 北岬灯塔')
+      await js('qa.loadProject(' + JSON.stringify(data) + ')')
+      main.setBounds({ x: 24, y: 24, width: 1440, height: 940 })
+      await delay(1100)
+      await js('(' + reference.toString() + ')()')
+      await delay(750)
+      main.webContents.invalidate()
+      await screenshot('dogsc-editor-043')
+      await screenshot('dogsc-editor-043')
+      console.log('reference at', await js('qa.state.t'), await js('qa.state.page'))
+      assert(!main.isVisible())
+      console.log('Verified: opened isolated Beta 2 example, generated hidden editor preview')
+      clearTimeout(watchdog)
+      app.exit(0)
+      return
+    }
+    if (process.argv.includes('--v043')) {
+      await require('./release043.cjs')({ main, js, startFolder, fileInfo, setMode, screenshot, videos })
+      clearTimeout(watchdog)
+      app.exit(0)
+      return
+    }
     if (process.argv.includes('--export-demo')) {
       await require('./showcase-export.cjs')({ main, js, videos, openProject })
       clearTimeout(watchdog)
@@ -95,36 +120,64 @@ module.exports = async ({
       app.exit(0)
       return
     }
-    const target = new BrowserWindow({
-      width: 960,
-      height: 540,
-      frame: false,
-      show: false,
-      webPreferences: { backgroundThrottling: false },
-    })
-    await target.loadFile(path.join(__dirname, 'target.html'))
-    target.showInactive()
-    await delay(500)
-    await startCapture(
-      { fps: 30, system: false, mic: false },
-      { hwnd: target.getNativeWindowHandle().readUInt32LE() },
-    )
-    for (let j = 0; j < 120; j++) {
-      if (await js("document.getElementById('clock').textContent!=='00:00.00'")) break
-      await delay(100)
+    const quiet = process.argv.includes('--offline-editor')
+    if (quiet) {
+      const dir = await startFolder()
+      require('node:child_process').execFileSync(
+        'ffmpeg',
+        [
+          '-nostdin',
+          '-v',
+          'error',
+          '-f',
+          'lavfi',
+          '-i',
+          'testsrc2=s=640x360:r=30:d=4',
+          '-c:v',
+          'libx264',
+          '-preset',
+          'ultrafast',
+          path.join(dir, 'screen.mp4'),
+        ],
+        { windowsHide: true },
+      )
+      await js(
+        'qa.complete(' +
+          JSON.stringify({ media: [fileInfo('screen.mp4')], events: [], frames: 120, fps: 30 }) +
+          ')',
+      )
+    } else {
+      const target = new BrowserWindow({
+        width: 960,
+        height: 540,
+        frame: false,
+        show: false,
+        webPreferences: { backgroundThrottling: false },
+      })
+      await target.loadFile(path.join(__dirname, 'target.html'))
+      target.showInactive()
+      await delay(500)
+      await startCapture(
+        { fps: 30, system: false, mic: false },
+        { hwnd: target.getNativeWindowHandle().readUInt32LE() },
+      )
+      for (let j = 0; j < 120; j++) {
+        if (await js("document.getElementById('clock').textContent!=='00:00.00'")) break
+        await delay(100)
+      }
+      await delay(600)
+      command('p')
+      await delay(450)
+      command('r')
+      command('m')
+      await delay(2150)
+      command('q')
+      for (let i = 0; i < 120; i++) {
+        if (await js('!!window.qa.state.plan')) break
+        await delay(100)
+      }
+      target.destroy()
     }
-    await delay(600)
-    command('p')
-    await delay(450)
-    command('r')
-    command('m')
-    await delay(2150)
-    command('q')
-    for (let i = 0; i < 120; i++) {
-      if (await js('!!window.qa.state.plan')) break
-      await delay(100)
-    }
-    target.destroy()
     console.log(
       'project',
       folder(),
@@ -139,7 +192,7 @@ module.exports = async ({
     await js(
       "qa.state.seek(.42);qa.state.addEffect('字幕');qa.state.p.captions[0].text='Windows · 运镜与字幕测试';qa.state.p.captions[0].end=2.2;qa.state.select(null);qa.state.seek(1.1);document.querySelector('#motion').open=true;qa.save(false)",
     )
-    main.showInactive()
+    if (!quiet) main.showInactive()
     await delay(500)
     console.log(
       await js(
@@ -212,4 +265,26 @@ module.exports = async ({
     await screenshot('error')
     app.exit(1)
   }
+}
+
+async function reference() {
+  const s = qa.state,
+    p = s.p
+  const { uid } = await import('./model.mjs')
+  p.settings.capSize = 4.3
+  p.settings.capHeight = 88
+  p.settings.capBG = 81
+  p.settings.showWave = false
+  p.settings.showThumb = true
+  p.settings.preset = 1
+  p.captions = [
+    [0, 2.8, '点右上角的「星夜」', 'Switch to night mode.'],
+    [3.1, 6.1, '镜头会跟着点击放大', 'The camera follows your click.'],
+    [6.3, 9.1, '再点左下角的声音开关', 'Try the sound switch.'],
+    [9.5, 12.8, '录完以后，还能调整运镜', 'Fine-tune the zoom after recording.'],
+  ].map(([start, end, text, en]) => ({ start, end, type: '字幕', id: uid(), text: text + '\n' + en }))
+  s.$('tabs').querySelector('[data-page="字幕"]').click()
+  s.seek(4.2)
+  s.select(p.captions[1].id)
+  await s.updatePlan()
 }

@@ -18,7 +18,7 @@ const missing = rows.filter((x) => x.priority === 'P0' && x.status !== '通过')
 const stats = statuses.map((s) => s + ' ' + count(s)).join(' · ')
 const head = 'DogSC Windows 桌面版逐项验收'
 const desc =
-  '对照神烦老狗 DogSC v0.3.1 (24) · ' +
+  '对照神烦老狗 DogSC v0.4.3 (28) · ' +
   baseline.slice(0, 7) +
   '　｜　' +
   rows.length +
@@ -35,7 +35,9 @@ const at = run
     ' · 单元测试 ' +
     run.unitPassed +
     '/' +
-    run.unitCount
+    run.unitCount +
+    ' · ' +
+    (run.verification || '')
   : '尚未运行'
 const info =
   '本表只评估 Windows 桌面版。原 REC-18 外接 iPhone / iPad 直连已移出范围，未计作通过。Mac 工程验证采用同源 Swift 模型与合成媒体，真机差异另记。「通过」仅表示这一行的条件与断言通过。项目拆分的粒度不同，各行可能覆盖同一操作，不把行数折算为移植完成率。未测项不推断为正常。'

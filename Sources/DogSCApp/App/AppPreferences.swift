@@ -72,6 +72,7 @@ private func appTimelineTrackName(_ track: ProjectTimelineTrack) -> String {
     case .zoom: appLocalized("缩放")
     case .screenMotion: appLocalized("屏幕 3D")
     case .cameraMotion: appLocalized("摄像运动")
+    case .screenEffect: appLocalized("画面效果")
     case .mosaic: appLocalized("打码")
     case .sticker: appLocalized("贴图")
     case .animation: appLocalized("动效")
@@ -310,6 +311,7 @@ enum AppPreferences {
     static let appearancePreferenceKey = "app.appearance"
     static let exportCompletionSoundEnabledKey =
         "cn.laogou.dogsc.export-completion-sound-enabled"
+    static let recordsKeyboardHintsKey = "cn.laogou.dogsc.capture.keyboard-hints"
     static let audioLoudnessNormalizationEnabledKey =
         "cn.laogou.dogsc.audio-loudness-normalization-enabled"
     static let previewResolutionModeKey = "editor.previewResolutionMode"
@@ -353,13 +355,18 @@ enum AppPreferences {
         "editor.sticker.last-used-creation-defaults.v1"
     private static let zoomCreationScaleKey =
         "editor.zoom.last-used-creation-scale.v1"
+    private static let cursorThemeKey = "recording.last-picked-cursor-theme.v1"
     /// Same key the timeline's magnet toggle stores (default off).
     static let editorTimelineSnappingEnabledKey = "editorTimelineSnappingEnabled"
     /// Defaults for newly created recordings. Existing media keeps its authored timing.
     static let exportDefaultResolutionKey = "export.defaultResolution"
+    static let exportDefaultFrameRateKey = "export.defaultFrameRate"
+    static let exportDefaultCodecKey = "export.defaultCodec"
+    static let exportDefaultQualityKey = "export.defaultQuality"
     static let recordingFrameRateKey = "recording.frameRate"
     static let compactWindowRecordingKey = "recording.compactHEVCWindow"
     static let recordingCameraPreviewVisibleKey = "recording.cameraPreviewVisible"
+    static let recordingShowsPointerKey = "recording.showsPointer"
     static let recordingHidesDesktopIconsKey = "recording.hidesDesktopIcons"
     static let recordingHidesDockKey = "recording.hidesDock"
 
@@ -488,6 +495,19 @@ enum AppPreferences {
         return min(max(stored, 1), 6)
     }
 
+    /// Only an explicit choice in the cursor picker sets this value. Recorded
+    /// roles, visibility changes and opening a project never choose a theme.
+    static func rememberedCursorTheme(in defaults: UserDefaults = .standard) -> CursorAssetID? {
+        guard let raw = defaults.string(forKey: cursorThemeKey) else { return nil }
+        let id = CursorAssetID(rawValue: raw)
+        return CursorAssetLibrary.isSelectableTheme(id) ? id : nil
+    }
+
+    static func rememberCursorTheme(_ id: CursorAssetID, in defaults: UserDefaults = .standard) {
+        guard CursorAssetLibrary.isSelectableTheme(id) else { return }
+        defaults.set(id.rawValue, forKey: cursorThemeKey)
+    }
+
     static var rememberedScreenMotionCreationStyle: ScreenMotionCreationStyle? {
         guard let data = UserDefaults.standard.data(forKey: "editor.screenMotionCreationStyle"),
               let style = try? JSONDecoder().decode(ScreenMotionCreationStyle.self, from: data),
@@ -565,6 +585,8 @@ enum AppPreferences {
         let rawValue = UserDefaults.standard.string(
             forKey: CaptureDevicePreferenceKey.systemAudioScope
         )
+        // Older English builds persisted the visible label instead of the enum key.
+        if rawValue == "Selected Window App" { return .selectedApplication }
         return rawValue.flatMap(SystemAudioScope.init(rawValue:)) ?? .all
     }
 
@@ -666,6 +688,9 @@ struct RecordingDefaults {
     let hidesDock: Bool
     let showsCameraPreview: Bool
     let exportResolution: CanvasResolution?
+    private let exportFrameRate: OutputFrameRate?
+    private let exportCodec: ExportVideoCodec?
+    private let exportQuality: ExportQuality?
 
     init(_ defaults: UserDefaults = .standard) {
         hidesDesktopFiles = defaults.bool(forKey: AppPreferences.recordingHidesDesktopIconsKey)
@@ -673,11 +698,31 @@ struct RecordingDefaults {
         showsCameraPreview = defaults.object(forKey: AppPreferences.recordingCameraPreviewVisibleKey) as? Bool ?? true
         exportResolution = defaults.string(forKey: AppPreferences.exportDefaultResolutionKey)
             .flatMap(CanvasResolution.init(rawValue:))
+        let fps = defaults.integer(forKey: AppPreferences.exportDefaultFrameRateKey)
+        exportFrameRate = OutputFrameRate.exportProductChoices.first { $0.rawValue == fps }
+        exportCodec = defaults.string(forKey: AppPreferences.exportDefaultCodecKey)
+            .flatMap(ExportVideoCodec.init(rawValue:))
+        exportQuality = defaults.string(forKey: AppPreferences.exportDefaultQualityKey)
+            .flatMap(ExportQuality.init(rawValue:))
     }
 
     func applying(to settings: ExportSettings) -> ExportSettings {
         var next = settings
         if let exportResolution { next.resolution = exportResolution }
+        if let exportFrameRate { next.frameRate = exportFrameRate }
+        if let exportCodec { next.videoCodec = exportCodec }
+        if let exportQuality { next.quality = exportQuality }
         return next
+    }
+
+    /// A project-only adjustment must not become the baseline for the next take.
+    var exportSettings: ExportSettings { applying(to: ExportSettings()) }
+
+    static func rememberExport(_ settings: ExportSettings, in defaults: UserDefaults = .standard) {
+        guard OutputFrameRate.exportProductChoices.contains(settings.frameRate) else { return }
+        defaults.set(settings.resolution.rawValue, forKey: AppPreferences.exportDefaultResolutionKey)
+        defaults.set(settings.frameRate.rawValue, forKey: AppPreferences.exportDefaultFrameRateKey)
+        defaults.set((settings.videoCodec ?? .h264).rawValue, forKey: AppPreferences.exportDefaultCodecKey)
+        defaults.set(settings.quality.rawValue, forKey: AppPreferences.exportDefaultQualityKey)
     }
 }

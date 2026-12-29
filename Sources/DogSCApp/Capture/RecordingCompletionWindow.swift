@@ -1,16 +1,16 @@
 import AppKit
 import AVFoundation
 import QuartzCore
+import RecorderCore
 import SwiftUI
 
-/// One card: the take, Save / Edit, and a trash button. Closing keeps the
-/// take; deleting happens at once and can be undone for a few seconds. After
-/// Save or Delete the card shrinks to a strip that says what happened.
+/// Closing or preparing another take keeps this one. Only the trash action
+/// schedules deletion, after a short undo window.
 enum RecordingCompletionLayout {
-    static let width: CGFloat = 320
+    static let width: CGFloat = 358
     static let stripWidth: CGFloat = 288
-    static let inset: CGFloat = 8
-    static let radius: CGFloat = 14
+    static let inset: CGFloat = 10
+    static let radius: CGFloat = 18
     static let saveLinger: TimeInterval = 3
     static let undoWindow: TimeInterval = 5
 }
@@ -26,11 +26,13 @@ enum RecordingCompletionState: Equatable {
 final class RecordingCompletionCardModel: ObservableObject {
     @Published var state: RecordingCompletionState = .take
     @Published var thumbnail: CGImage?
+    let playback = EditorAssetPreviewPlayback()
 }
 
 /// A finished take stays outside the editor until the user chooses its next step.
 @MainActor
 final class RecordingCompletionWindowController {
+    static let windowIdentifier = NSUserInterfaceItemIdentifier("dogsc.recording-completion")
     private var panel: RecordingCompletionPanel?
     private var host: NSHostingView<RecordingCompletionCard>?
     private var sessionID: UUID?
@@ -49,11 +51,12 @@ final class RecordingCompletionWindowController {
         card.thumbnail = nil
         let visible = (preferredScreen ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
-        let width = min(RecordingCompletionLayout.width, visible.width - 40)
+        let maximum = min(visible.width - 40, max(290, (visible.height - 254) * 16 / 9))
+        let width = min(RecordingCompletionLayout.width, maximum).rounded(.down)
         let window = RecordingCompletionPanel(contentRect: .zero,
             styleMask: [.borderless], backing: .buffered, defer: false)
         appLocalizeWindowTitle(window, "录制完成")
-        window.identifier = NSUserInterfaceItemIdentifier("dogsc.recording-completion")
+        window.identifier = Self.windowIdentifier
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
@@ -71,6 +74,7 @@ final class RecordingCompletionWindowController {
         let view = RecordingCompletionCard(
             model: model, card: card, width: width,
             save: { [weak self] in self?.save() },
+            anotherTake: { [weak self] in self?.save(anotherTake: true) },
             edit: { [weak self] in self?.edit() },
             trash: { [weak self] in self?.trash() },
             undo: { [weak self] in self?.undoTrash() },
@@ -115,10 +119,21 @@ final class RecordingCompletionWindowController {
 
     // MARK: Actions
 
-    private func save() {
-        guard let model, card.state == .take else { return }
+    private func save(anotherTake: Bool = false) {
+        guard let model, card.state == .take, !model.isResolvingCompletedRecording else { return }
+        card.playback.unload()
+        let session = model.editorSessionID
+        let source = model.project.capture.source
         Task { @MainActor [weak self] in
-            guard await model.saveCompletedRecording(), let self, let url = model.lastSavedRecordingURL else { return }
+            guard let self, self.sessionID == session, self.card.state == .take,
+                  model.editorSessionID == session, await model.saveCompletedRecording(),
+                  model.phase == .setup, let url = model.lastSavedRecordingURL else { return }
+            if anotherTake {
+                // Saving resets the previous target. Go through the ordinary
+                // picker (or studio preview), even for a single display.
+                model.confirmRecorderChoice(source)
+                return
+            }
             self.showStrip(.saved(name: url.deletingPathExtension().lastPathComponent,
                                   folder: url.deletingLastPathComponent().lastPathComponent, url: url),
                            for: RecordingCompletionLayout.saveLinger)
@@ -126,8 +141,11 @@ final class RecordingCompletionWindowController {
     }
 
     private func edit() {
-        guard let model, card.state == .take else { return }
-        model.editCompletedRecording()
+        guard let model, card.state == .take, !model.isResolvingCompletedRecording else { return }
+        let position = card.playback.time
+        let duration = card.playback.duration
+        card.playback.unload()
+        model.editCompletedRecording(at: position, duration: duration)
     }
 
     private func escape() {
@@ -142,6 +160,7 @@ final class RecordingCompletionWindowController {
     /// the Trash only when the undo window ends.
     private func trash() {
         guard let model, card.state == .take, !model.isResolvingCompletedRecording else { return }
+        card.playback.unload()
         pendingTrash = true
         showStrip(.trashed(name: model.project.title), for: nil)
         undoTask = Task { @MainActor [weak self] in
@@ -224,10 +243,10 @@ final class RecordingCompletionWindowController {
             return
         }
         window.alphaValue = 0
-        window.setFrame(target.offsetBy(dx: 36, dy: 0), display: false)
+        window.setFrame(target.offsetBy(dx: 12, dy: 0), display: false)
         window.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.34
+            context.duration = 0.22
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.72, 0.18, 1)
             window.animator().setFrame(target, display: true)
             window.animator().alphaValue = 1
@@ -240,10 +259,10 @@ final class RecordingCompletionWindowController {
         lingerTask?.cancel()
         let reduces = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = reduces ? 0.12 : 0.2
+            context.duration = reduces ? 0.08 : 0.15
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            if !reduces {
-                let target = openingEditor ? panel.frame.offsetBy(dx: -12, dy: 10) : panel.frame.offsetBy(dx: 24, dy: 0)
+            if !reduces && !openingEditor {
+                let target = panel.frame.offsetBy(dx: 10, dy: 0)
                 panel.animator().setFrame(target, display: true)
             }
             panel.animator().alphaValue = 0
@@ -261,6 +280,7 @@ final class RecordingCompletionWindowController {
         undoTask = nil
         lingerTask = nil
         pendingTrash = false
+        card.playback.unload()
         card.state = .take
         panel?.onEscape = nil
         panel?.onReturn = nil
@@ -303,11 +323,21 @@ private final class RecordingCompletionPanel: NSPanel {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if mods == .command, event.charactersIgnoringModifiers == "z" { onUndo?(); return true }
         if mods == .command, event.charactersIgnoringModifiers == "w" { onEscape?(); return true }
-        if mods.isEmpty, event.keyCode == 36 || event.keyCode == 76 { onReturn?(); return true }
+        if mods.isEmpty, event.keyCode == 36 || event.keyCode == 76 {
+            if !event.isARepeat { onReturn?() }
+            return true
+        }
         return super.performKeyEquivalent(with: event)
     }
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { onEscape?() } else { super.keyDown(with: event) }
+        if event.keyCode == 53 {
+            if !event.isARepeat { onEscape?() }
+        } else if event.keyCode == 36 || event.keyCode == 76,
+                  event.modifierFlags.intersection([.command, .control, .shift, .option]).isEmpty {
+            if !event.isARepeat { onReturn?() }
+        } else {
+            super.keyDown(with: event)
+        }
     }
 }
 
@@ -316,6 +346,7 @@ private struct RecordingCompletionCard: View {
     @ObservedObject var card: RecordingCompletionCardModel
     let width: CGFloat
     let save: () -> Void
+    let anotherTake: () -> Void
     let edit: () -> Void
     let trash: () -> Void
     let undo: () -> Void
@@ -339,16 +370,16 @@ private struct RecordingCompletionCard: View {
                       seconds: RecordingCompletionLayout.undoWindow)
             }
         }
-        .background(RoundedRectangle(cornerRadius: RecordingCompletionLayout.radius, style: .continuous)
-            .fill(EditorTheme.panelRaised))
-        .overlay(RoundedRectangle(cornerRadius: RecordingCompletionLayout.radius, style: .continuous)
-            .strokeBorder(EditorTheme.hairline, lineWidth: 1).allowsHitTesting(false))
-        .clipShape(RoundedRectangle(cornerRadius: RecordingCompletionLayout.radius, style: .continuous))
+        .recorderSurface(radius: RecordingCompletionLayout.radius)
         .fixedSize(horizontal: false, vertical: true)
         .foregroundStyle(EditorTheme.primaryText)
         .appControlFocusAppearance()
         .accessibilityIdentifier("recording.completion.card")
-        .task(id: model.recordingURL) { await loadPreview() }
+        .task(id: model.recordingURL) {
+            guard card.state == .take else { return }
+            await loadPreview()
+        }
+        .onDisappear { card.playback.unload() }
         .onChange(of: model.errorMessage) { _, _ in DispatchQueue.main.async { layoutChanged() } }
     }
 
@@ -356,50 +387,27 @@ private struct RecordingCompletionCard: View {
 
     private var take: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(EditorTheme.controlWell)
-                if let image = card.thumbnail {
-                    Image(decorative: image, scale: 1).resizable().scaledToFit()
-                        .transition(RecorderMotion.reduces ? .opacity : .opacity.combined(with: .scale(scale: 0.975)))
-                } else if loadingPreview {
-                    ProgressView().controlSize(.small)
-                } else {
-                    AppLineIcon(kind: .film, size: 20).foregroundStyle(EditorTheme.tertiaryText)
-                }
-            }
-            .frame(width: width - RecordingCompletionLayout.inset * 2,
-                   height: (width - RecordingCompletionLayout.inset * 2) * 9 / 16)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(EditorTheme.hairline, lineWidth: 1))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(appLocalized("录制画面预览"))
-            .animation(.easeOut(duration: 0.2), value: card.thumbnail != nil)
-
-            HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(model.project.title)
-                        .font(.appUI(size: 15, weight: .semibold))
-                        .lineLimit(1).truncationMode(.middle)
-                    if !metadata.isEmpty {
-                        Text(metadata)
-                            .font(.appUI(size: 13).monospacedDigit())
-                            .foregroundStyle(EditorTheme.tertiaryText)
-                    }
-                }
+            HStack(spacing: 6) {
+                DogMark(size: 17)
+                Text(appLocalized("回看")).font(.appUI(size: 14, weight: .semibold)).fixedSize()
+                Rectangle().fill(EditorTheme.hairline).frame(width: 1, height: 13)
+                Text(model.project.title)
+                    .font(.appUI(size: 12, weight: .medium)).foregroundStyle(EditorTheme.secondaryText)
+                    .lineLimit(1).truncationMode(.middle)
+                    .help(model.project.title)
                 Spacer(minLength: 4)
-                Button(action: trash) {
-                    AppLineIcon(kind: .trash, size: 15)
-                        .foregroundStyle(EditorTheme.tertiaryText)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
+                EditorAppearanceToggleButton()
+                Button(action: save) {
+                    AppLineIcon(kind: .close, size: 13).frame(width: 27, height: 27)
                 }
                 .buttonStyle(CompletionIconButtonStyle())
-                .help(appLocalized("移到废纸篓"))
-                .accessibilityLabel(appLocalized("移到废纸篓"))
+                .accessibilityLabel(appLocalized("保存并关闭")).help(appLocalized("保存并关闭"))
                 .disabled(model.isResolvingCompletedRecording)
-            }
-            .padding(.horizontal, 6).padding(.top, 12)
+            }.padding(.bottom, 6)
+
+            RecordedTakeReview(model: model, playback: card.playback, poster: card.thumbnail,
+                               loading: loadingPreview, metadata: metadata, width: width - RecordingCompletionLayout.inset * 2)
+                .disabled(model.isResolvingCompletedRecording)
 
             if let error = model.errorMessage, !error.isEmpty {
                 ScrollView {
@@ -412,29 +420,74 @@ private struct RecordingCompletionCard: View {
                 .frame(height: 56).padding(.horizontal, 6).padding(.top, 8)
             }
 
-            HStack(spacing: 8) {
-                Button(action: save) {
-                    Text(model.recorderTransitionStage == .savingProject
-                        ? model.recorderTransitionStage.title : appLocalized("保存项目"))
-                        .lineLimit(1).frame(maxWidth: .infinity)
-                }
-                .buttonStyle(CompletionButtonStyle(primary: false))
-                .accessibilityIdentifier("recording.completion.save")
-                Button(action: edit) {
-                    HStack(spacing: 6) {
-                        Text(appLocalized("进入编辑"))
-                        AppLineIcon(kind: .arrowRight, size: 12)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(CompletionButtonStyle(primary: true))
-                .accessibilityIdentifier("recording.completion.edit")
+            Rectangle().fill(EditorTheme.hairline).frame(height: 1)
+            ViewThatFits(in: .horizontal) {
+                actions(.full)
+                actions(.labels)
+                actions(.compact)
+                actions(.icons)
             }
             .disabled(model.isResolvingCompletedRecording)
-            .padding(.top, 14)
+            .padding(.top, 8)
         }
         .padding(RecordingCompletionLayout.inset)
         .frame(width: width)
+    }
+
+    /// Omit decorative icons before abbreviating localized button labels.
+    private enum ActionLayout { case full, labels, compact, icons }
+
+    private func actions(_ layout: ActionLayout) -> some View {
+        let showAgainTitle = layout == .full || layout == .labels
+        let buttonInset: CGFloat = layout == .full ? 9 : 7
+        return HStack(spacing: 4) {
+            Button(action: trash) {
+                AppLineIcon(kind: .trash, size: 15)
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(CompletionIconButtonStyle())
+            .help(appLocalized("移到废纸篓")).accessibilityLabel(appLocalized("移到废纸篓"))
+            Button(action: anotherTake) {
+                HStack(spacing: 6) {
+                    if layout != .labels { AppLineIcon(kind: .refresh, size: 14) }
+                    if showAgainTitle {
+                        Text(appLocalized("再录一段")).font(.appUI(size: 12, weight: .medium))
+                            .lineLimit(1).minimumScaleFactor(0.84)
+                    }
+                }
+                .padding(.horizontal, showAgainTitle ? 4 : 9).frame(height: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(CompletionIconButtonStyle())
+            .appButtonKeyboardFocus(in: RoundedRectangle(cornerRadius: 7))
+            .help(appLocalized("保留本次录制，再确认下一段的录制范围"))
+            .accessibilityLabel(appLocalized("再录一段"))
+            .accessibilityIdentifier("recording.completion.again")
+            Spacer(minLength: 4)
+            Button(action: save) {
+                if layout == .icons {
+                    AppLineIcon(kind: .check, size: 15).frame(width: 36)
+                } else {
+                    Text(model.recorderTransitionStage == .savingProject
+                        ? model.recorderTransitionStage.title : appLocalized("保存项目"))
+                        .lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, buttonInset)
+                }
+            }
+            .buttonStyle(CompletionButtonStyle(primary: false))
+            .help(appLocalized("保存并关闭")).accessibilityLabel(appLocalized("保存项目"))
+            .accessibilityIdentifier("recording.completion.save")
+            Button(action: edit) {
+                HStack(spacing: 6) {
+                    Text(appLocalized("进入剪辑台")).lineLimit(1).minimumScaleFactor(0.82)
+                    if layout == .full { AppLineIcon(kind: .arrowRight, size: 12) }
+                }
+                .padding(.horizontal, buttonInset)
+            }
+            .buttonStyle(CompletionButtonStyle(primary: true))
+            .accessibilityIdentifier("recording.completion.edit")
+        }
     }
 
     // MARK: The strip after a choice
@@ -482,6 +535,7 @@ private struct RecordingCompletionCard: View {
 
     @MainActor
     private func loadPreview() async {
+        guard model.recordingURL != nil else { return }
         card.thumbnail = nil
         duration = nil
         dimensions = nil
@@ -529,16 +583,16 @@ private struct CompletionCountdown: View {
     }
 }
 
-/// Editor-sized buttons: 36 high, 8 corners; one filled accent action.
+/// Keep the edit action prominent in the compact review footer.
 private struct CompletionButtonStyle: ButtonStyle {
     let primary: Bool
-    var height: CGFloat = 36
+    var height: CGFloat = 32
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.appUI(size: primary || height >= 36 ? 14 : 13, weight: .semibold))
-            .foregroundStyle(primary ? Color.white : EditorTheme.primaryText)
+            .font(.appUI(size: 13, weight: .semibold))
+            .foregroundStyle(primary ? EditorTheme.onAccentFill : EditorTheme.primaryText)
             .frame(height: height)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(primary ? EditorTheme.accent : EditorTheme.controlWell))

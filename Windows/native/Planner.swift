@@ -12,6 +12,7 @@ struct Request: Decodable {
     let duration, scale, transition: Double
     let fps: Int
     let events: [[Double]]
+    let recordingCuts: [Double]?
     let manual: [Effect]
     let auto, hideIdle: Bool
     let cursor: String
@@ -65,12 +66,39 @@ struct ResultHeader: Encodable {
             events.append(.init(time:p[0],location:.init(x:p[1],y:p[2]),
                                kind:p[3] == 1 ? .leftClick : p[3] == 2 ? .rightClick : .move))
         }
-        let map = try TimelineMap(sourceSequence:.fullRecording,sourceDurations:[RecordingSource.primaryID:r.duration])
-        let track = ProjectPointerTrack(timelineMap:map,eventsBySource:[RecordingSource.primaryID:events])
-        // The Mac recorder stops on a physical click that its planner removes.
-        // Our hidden toolbar sends an IPC command, so represent that stop separately.
-        events.append(.init(time:r.duration + 2,location:.init(x:0.5,y:0.5),kind:.leftClick))
-        var clips = r.auto ? AutoZoomPlanner.makeAnimations(for:events, zoomScale:r.scale,
+        // JS has already retimed event times and applied per-occurrence
+        // exclusions. Give each recording run its own clock again. A shot in
+        // A cannot borrow B's first click or pointer position at the cut.
+        var bounds = [0.0]
+        for point in r.recordingCuts ?? [] where point > bounds.last! + 0.00001 && point < r.duration - 0.00001 {
+            bounds.append(point)
+        }
+        bounds.append(r.duration)
+        var segments = [RecordingSegment]()
+        var durations = [Foundation.UUID:Double]()
+        var grouped = [Foundation.UUID:[PointerEventRecord]]()
+        var offset = 0
+        for index in 0..<(bounds.count - 1) {
+            let a = bounds[index], b = bounds[index+1], d = b - a
+            let source = index == 0 ? RecordingSource.primaryID : Foundation.UUID()
+            durations[source] = d
+            segments.append(RecordingSegment(sourceStart:0,sourceDuration:d,sourceID:source))
+            var local = [PointerEventRecord]()
+            while offset < events.count && events[offset].time < b {
+                let event = events[offset]
+                local.append(.init(time:max(0,event.time-a),location:event.location,kind:event.kind))
+                offset += 1
+            }
+            grouped[source] = local
+        }
+        let map = try TimelineMap(sourceSequence:.edited(segments),sourceDurations:durations)
+        let track = ProjectPointerTrack(timelineMap:map,eventsBySource:grouped)
+        // The Windows toolbar is excluded from the source. Add a synthetic
+        // stop per recording for the original planner's stop-click removal.
+        for (id,d) in durations {
+            grouped[id, default:[]].append(.init(time:d + 2,location:.init(x:0.5,y:0.5),kind:.leftClick))
+        }
+        var clips = r.auto ? AutoZoomPlanner.makeAnimations(in:map,eventsBySource:grouped,zoomScale:r.scale,
             transitionDuration:r.transition) : []
         clips += r.manual.map { e in
             ZoomAnimationClip(startTime:e.start,endTime:e.end,scale:e.scale,focus:.init(x:e.x,y:e.y),

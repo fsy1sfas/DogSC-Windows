@@ -2,18 +2,29 @@ import AppKit
 import RecorderCore
 import SwiftUI
 
+enum EditorTitleMetrics {
+    // Leave one character of typing room. Replacing a selected name must
+    // not collapse the field and move the confirmation button to the left.
+    static func inputWidth(original: String, draft: String, limit: CGFloat) -> CGFloat {
+        let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        func width(_ text: String) -> CGFloat {
+            (text as NSString).size(withAttributes: [.font: font]).width
+        }
+        return min(limit, max(96, ceil(max(width(original), width(draft))) + 28))
+    }
+}
+
 extension EditorView {
     func editorStage(size: CGSize, layout: EditorWorkspaceLayout) -> some View {
-        let inset = layout.value(regular: 28, compact: 16)
-        let barHeight: CGFloat = EditorCanvasBarMetrics.height + EditorCanvasBarMetrics.progressHitHeight
-        let barGap: CGFloat = EditorCanvasBarMetrics.gap * 2
+        let inset = monitorFocused ? 12 : layout.value(regular: 22, compact: 12)
+        let stacked = EditorCanvasBarMetrics.stacked(width: size.width - inset * 2, focused: monitorFocused)
         var workspaceCanvas = editorStore.previewProject.canvas
         if isCropping {
             workspaceCanvas.aspectRatio = .adaptive
             workspaceCanvas.crop = .full
         }
         let stageSourceSize = isCropping
-            ? mediaSession.cropDisplaySize(sourceID: cropSourceID, segmentID: EditorCropScope.shared.segmentID)
+            ? editorStore.cropSession.sourceSize
             : mediaSession.primarySourceDisplaySize
         let targetRatio = EditorWorkspaceGeometry.aspectRatio(canvas: workspaceCanvas, sourceSize: stageSourceSize)
         let aspectInput = EditorStageAspectInput(
@@ -35,8 +46,7 @@ extension EditorView {
             editorStageContent(
                 size: size,
                 inset: inset,
-                barHeight: barHeight,
-                barGap: barGap,
+                stacked: stacked,
                 ratio: ratio,
                 transientAspect: ratio == targetRatio ? nil : ratio
             )
@@ -64,37 +74,37 @@ extension EditorView {
         }
     }
 
+    private func clearStageSelection() {
+        guard !isCropping else { return }
+        if editorStore.cameraSyncSelection != nil { playbackController.cancelCameraSyncAudition() }
+        editorStore.clearWorkspaceSelection()
+        playbackController.endHoverPreview()
+    }
+
     func editorStageContent(
         size: CGSize,
         inset: CGFloat,
-        barHeight: CGFloat,
-        barGap: CGFloat,
+        stacked: Bool,
         ratio: CGFloat,
         transientAspect: CGFloat?
     ) -> some View {
         let availableWidth = max(size.width - inset * 2, 0)
-        let availableHeight = max(size.height - inset * 2 - barHeight - barGap, 120)
-        let canvasWidth = min(max(availableWidth, 160), availableHeight * ratio)
+        let footerHeight = EditorCanvasBarMetrics.footerHeight(stacked: stacked)
+        let availableHeight = max(size.height - (monitorFocused ? 8 : 20) - footerHeight, 40)
+        let canvasWidth = min(max(availableWidth, 1), availableHeight * ratio)
         let canvasHeight = canvasWidth / ratio
         return ZStack {
             EditorTheme.stage
             Color.clear
                 .contentShape(Rectangle())
-                .onTapGesture {
-                    guard !isCropping else { return }
-                    // Clicking the field around the picture puts the
-                    // programme back, as clicking the timeline does.
-                    assetMonitor.returnToProgramme()
-                    selectedPrimarySegmentIDs.removeAll()
-                    editorStore.selection = nil
-                }
+                .onTapGesture(perform: clearStageSelection)
             if showsQuickPrompt {
                 VStack {
                     EditorQuickPrompt(
                         onSend: {
                             showsQuickPrompt = false
-                            EditorLibraryPanel.remember(.ai)
-                            if !showsLibraryPanel { performWorkspaceReflow { showsLibraryPanel = true } }
+                            editorStore.libraryPage = .ai
+                            setBinVisible(true)
                         },
                         onClose: { withAnimation(SpringMotion.fade) { showsQuickPrompt = false } }
                     )
@@ -109,9 +119,18 @@ extension EditorView {
                     .frame(width: canvasWidth, height: canvasHeight)
                     .clipped()
                     .overlay {
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .strokeBorder(EditorTheme.islandOutline, lineWidth: 1)
-                            .allowsHitTesting(false)
+                        if showsCompositionGrid && !monitorFocused && !isCropping && !assetMonitor.isPreviewing {
+                            EditorCompositionGrid().transition(.opacity)
+                        }
+                    }
+                    .overlay {
+                        if monitorFocused {
+                            Color.clear.contentShape(Rectangle())
+                                .onTapGesture(count: 2, perform: toggleFocusedMonitor)
+                                .onTapGesture {
+                                    playbackController.togglePlaybackFromUserIntent(for: editorStore.project.timeline.sourceSequence)
+                                }
+                        }
                     }
                     .overlay { EditorConsoleHUDOverlay() }
                     // Previewing one asset takes over the monitor; the
@@ -133,7 +152,7 @@ extension EditorView {
                             HStack(spacing: 10) {
                                 AppLineIcon(kind: .check, size: 14).foregroundStyle(EditorTheme.accent)
                                 Text(message).font(.appUI(size: 12)).lineLimit(2)
-                                if stylePresetAppliedRevision == editorStore.revision, canUndo {
+                                if stylePresetAppliedRevision == editorStore.revision, history.canUndo {
                                     Button("撤销") { undoManager?.undo(); stylePresetAppliedNotice = nil }.buttonStyle(.editorGhost)
                                 }
                                 Button { stylePresetAppliedNotice = nil } label: {
@@ -146,11 +165,13 @@ extension EditorView {
                                 .padding(.horizontal, 12).padding(.bottom, 14).transition(.opacity)
                         }
                     }
-                    .animation(.easeInOut(duration: 0.18), value: stylePresetAppliedNotice)
+                    .animation(SpringMotion.fade, value: stylePresetAppliedNotice)
                     .animation(SpringMotion.fade, value: undoToast?.id)
                     // Clipping trims pixels, not the hit regions of enlarged
                     // screen/camera overlays. Fence them inside the monitor.
                     .contentShape(Rectangle())
+                    .modifier(EditorMonitorFit(width: canvasWidth, height: canvasHeight))
+                    .padding(.horizontal, inset)
                 // The one thin progress line between the picture and the
                 // transport: the accent shows what has played; drag to seek.
                 Group {
@@ -159,31 +180,34 @@ extension EditorView {
                     } else {
                         NativeMonitorProgressView(
                             playbackController: playbackController,
-                            duration: mediaSession.outputDuration
+                            duration: isCropping ? editorStore.cropSession.duration : transportDuration,
+                            clipStart: isCropping ? editorStore.cropSession.start : nil
                         )
+                        .overlay {
+                            if !isCropping { EditorMonitorMarkers(store: editorStore, media: mediaSession) }
+                        }
                         .padding(.horizontal, 2)
-                        .help(appLocalized("拖动定位"))
+                        .help(appLocalized(isCropping ? "在当前片段内定位" : "拖动定位"))
                     }
                 }
-                .frame(width: canvasWidth, height: EditorCanvasBarMetrics.progressHitHeight)
-                canvasBar(canvasWidth: canvasWidth, availableWidth: availableWidth)
+                .frame(height: EditorCanvasBarMetrics.progressHitHeight)
+                .padding(.horizontal, inset)
+                // The video keeps its backing size during a window zoom. Its
+                // controls must still fit the live space between the columns.
+                monitorFooter
+                    .padding(.horizontal, inset)
                     .firstUseTourTarget("editor.canvasbar", in: .editor, highlight: .rounded(EditorInterfaceRadius.group))
                     .zIndex(1)
             }
-            .frame(width: size.width, height: size.height)
+            .padding(.vertical, monitorFocused ? 4 : 10)
         }
-    }
-
-    /// The colour identity of the current inspector tab.
-    var inspectorPalette: EditorConsolePalette {
-        EditorConsole.palette(for: selectedInspector)
     }
 
     func refreshUndoAvailability() {
         let undo = undoManager?.canUndo == true || editorStore.hasPendingAgentUndoChanges
         let redo = undoManager?.canRedo == true
-        if canUndo != undo { canUndo = undo }
-        if canRedo != redo { canRedo = redo }
+        if history.canUndo != undo { history.canUndo = undo }
+        if history.canRedo != redo { history.canRedo = redo }
     }
 
     func presentUndoToast(redo: Bool, actionName: String) {
@@ -198,11 +222,25 @@ extension EditorView {
     /// Every workspace divider behaves the same: drag writes memory only and
     /// freezes the canvas raster, release persists, double-click restores.
     func beginSplitterDrag() {
+        reflowGeneration &+= 1
         workspaceReflowTask?.cancel()
         if !isWorkspaceReflowing { isWorkspaceReflowing = true }
     }
 
+    /// A divider can lose its mouse-up when the editor resigns key. Settle
+    /// the last visible size once, whichever callback arrives first.
     func endSplitterDrag() {
+        guard libraryResizeOrigin != nil || inspectorResizeOrigin != nil || timelineResizeOrigin != nil else { return }
+        EditorDragFrameCoalescer.shared.flush()
+        if let libraryResizeDraft { libraryPanelWidth = libraryResizeDraft }
+        if let inspectorResizeDraft { inspectorWidth = inspectorResizeDraft }
+        if let timelineHeightDraft { userTimelineHeight = timelineHeightDraft }
+        libraryResizeDraft = nil
+        inspectorResizeDraft = nil
+        timelineHeightDraft = nil
+        libraryResizeOrigin = nil
+        inspectorResizeOrigin = nil
+        timelineResizeOrigin = nil
         workspaceReflowTask?.cancel()
         workspaceReflowTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(80))
@@ -217,8 +255,35 @@ extension EditorView {
         withTransaction(instant, change)
     }
 
-    /// Drag the library's right edge to resize it (240–480 pt). The floor is
-    /// what the panel's own tab row needs; below it the header would clip.
+    func panelLayout(width: CGFloat) -> EditorPanelLayout {
+        EditorPanelLayout(width: width, rail: EditorLibraryRail.width,
+            library: showsLibraryPanel ? CGFloat(libraryResizeDraft ?? libraryPanelWidth) : nil,
+            inspector: showsInspector ? resolvedInspectorWidth : nil,
+            preferBin: prefersBin && !isCropping)
+    }
+
+    var currentPanels: EditorPanelLayout {
+        panelLayout(width: editorWindow?.contentView?.bounds.width ?? 1280)
+    }
+
+    func setBinVisible(_ visible: Bool) {
+        guard visible != currentPanels.hasBin || editorStore.monitorMode.hidesSides else { return }
+        performWorkspaceReflow {
+            editorStore.monitorMode = .init()
+            showsLibraryPanel = visible
+            prefersBin = visible
+        }
+    }
+
+    func toggleInspector() {
+        let visible = editorStore.monitorMode.hidesSides || !currentPanels.hasInspector
+        performWorkspaceReflow {
+            editorStore.monitorMode = .init()
+            showsInspector = visible
+            prefersBin = !visible
+        }
+    }
+
     var libraryResizeHandle: some View {
         Color.clear
             .frame(width: 8)
@@ -230,25 +295,17 @@ extension EditorView {
                         beginSplitterDrag()
                         let origin = libraryResizeOrigin ?? libraryResizeDraft ?? libraryPanelWidth
                         libraryResizeOrigin = origin
-                        let nextWidth = min(max(origin + value.translation.width, 240), 480)
+                        let nextWidth = min(max(origin + value.translation.width, 250), 480)
                         EditorDragFrameCoalescer.shared.submit {
                             instantly { libraryResizeDraft = nextWidth }
                         }
                     }
-                    .onEnded { _ in
-                        EditorDragFrameCoalescer.shared.flush()
-                        if let draft = libraryResizeDraft {
-                            libraryPanelWidth = draft
-                            libraryResizeDraft = nil
-                        }
-                        libraryResizeOrigin = nil
-                        endSplitterDrag()
-                    }
+                    .onEnded { _ in endSplitterDrag() }
             )
             .simultaneousGesture(TapGesture(count: 2).onEnded {
                 instantly {
                     libraryResizeDraft = nil
-                    libraryPanelWidth = 280
+                    libraryPanelWidth = EditorPanelLayout.defaultLibraryWidth
                 }
             })
             .help(appLocalized("拖动调整宽度，双击恢复默认"))
@@ -273,15 +330,7 @@ extension EditorView {
                             instantly { inspectorResizeDraft = nextWidth }
                         }
                     }
-                    .onEnded { _ in
-                        EditorDragFrameCoalescer.shared.flush()
-                        if let draft = inspectorResizeDraft {
-                            inspectorWidth = draft
-                            inspectorResizeDraft = nil
-                        }
-                        inspectorResizeOrigin = nil
-                        endSplitterDrag()
-                    }
+                    .onEnded { _ in endSplitterDrag() }
             )
             .simultaneousGesture(TapGesture(count: 2).onEnded {
                 instantly {
@@ -297,12 +346,12 @@ extension EditorView {
         EditorInspectorSizing.clampedContentWidth(CGFloat(inspectorResizeDraft ?? inspectorWidth))
     }
 
-    func editorInspectorColumn() -> some View {
+    func editorInspectorColumn(width: CGFloat) -> some View {
         // Freeze the width passed into `EditorInspectorView` during active
         // splitter dragging so `.equatable()` skips diffing the 2,200-line
         // inspector tree on every drag pixel; the outer container clips smoothly
         // and commits the exact width once on release.
-        let stableContentWidth = EditorInspectorSizing.clampedContentWidth(CGFloat(inspectorWidth))
+        let stableContentWidth = inspectorResizeDraft == nil ? width : EditorInspectorSizing.clampedContentWidth(CGFloat(inspectorWidth))
         return GeometryReader { column in
             VStack(spacing: 0) {
                 // EditorInspectorView only branches on `contentHeight < 340`;
@@ -316,21 +365,27 @@ extension EditorView {
                 .firstUseTourTarget("editor.inspector", in: .editor, highlight: .rounded(0))
             }
         }
-        .frame(width: resolvedInspectorWidth)
-        .environment(\.consolePalette, inspectorPalette)
+        .frame(width: width)
         .background(EditorTheme.panelSurface)
         .clipped()
+    }
+
+    private var canDeleteCurrentProject: Bool {
+        context.projectIdentity.packageURL != nil && !isEditingTitle && !isCropping
+            && !showsExportSheet && !context.exporter.preparation.exporting
+            && !playbackController.voiceover.isActive
     }
 
     var projectMenu: some View {
         EditorActionMenu(title: "项目", items: [
             .action("打开项目…") { hostActions.openProject() },
-            .action("在 Finder 中显示项目包") { hostActions.revealProjectInFinder() },
             .action("打开导出文件夹") { AppPreferences.openFolderInFinder(AppPreferences.exportDirectoryURL) },
             .separator,
             .action("导出项目源文件…", isEnabled: context.media.source != nil) { hostActions.exportProjectSourceMedia() },
             .separator,
-            .action("键盘快捷键") { showsShortcutCheatsheet = true }
+            .action("键盘快捷键", systemImage: "keyboard") { showsShortcutCheatsheet = true },
+            .separator,
+            .action("删除当前项目…", systemImage: "trash", isEnabled: canDeleteCurrentProject) { hostActions.deleteProject() }
         ]) {
             AppLineIcon(kind: .chevronDown, size: 10)
                 .foregroundStyle(EditorTheme.secondaryText)
@@ -340,131 +395,241 @@ extension EditorView {
         .accessibilityIdentifier("editor.project.menu")
     }
 
-    /// The title bar: project identity and history on the left, scene and
-    /// app actions on the right, and the one solid action — Export — last.
-    /// It leaves room for the native traffic lights and stays one flat band.
-    func editorToolbar(layout: EditorWorkspaceLayout) -> some View {
-        ZStack {
+    /// The order of title, disclosure and pencil doesn't change while typing.
+    func editorToolbar(layout: EditorWorkspaceLayout, width: CGFloat) -> some View {
+        let compact = width < 1120
+        let inspectorShown = !editorStore.monitorMode.hidesSides && panelLayout(width: width).hasInspector
+        return ZStack {
             EditorWindowChromeInteraction().accessibilityHidden(true)
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
+                EditorWindowButtons { editorWindow }
+                DogMark(size: 21)
                 HStack(spacing: 0) {
-                    titleEditor
+                    EditorViewScope { titleEditor(compact: compact) }
                     projectMenu
+                    Button {
+                        if isEditingTitle { commitTitleEdit() } else { beginTitleEditing() }
+                    } label: {
+                        AppLineIcon(kind: isEditingTitle ? .check : .pencil, size: 15)
+                            .foregroundStyle(isEditingTitle ? EditorTheme.focus : EditorTheme.bodyText)
+                            .frame(width: 28, height: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.editorToolbarPress)
+                    .help(appLocalized(isEditingTitle ? "完成" : "重命名项目"))
+                    .accessibilityLabel(appLocalized(isEditingTitle ? "完成" : "重命名项目"))
+                    .accessibilityIdentifier("editor.project.pencil")
                 }
-                .frame(maxWidth: layout.value(regular: 420, compact: 260), alignment: .leading)
-                .fixedSize(horizontal: true, vertical: false)
-                persistenceIndicator
-                EditorToolbarDivider()
-                Button { editorStore.prepareForUserUndoOrRedo(); undoManager?.undo() } label: {
-                    EditorToolbarIconSurface(systemName: "arrow.uturn.backward")
+                .background(EditorTextInputRegionAnchor(region: titleInputRegion))
+                EditorPersistenceIndicator(hostActions: hostActions, editorStore: editorStore)
+                Button { hostActions.revealProjectInFinder() } label: {
+                    AppLineIcon(kind: .folder, size: 17)
+                        .foregroundStyle(EditorTheme.bodyText)
+                        .frame(width: 30, height: 30).contentShape(Rectangle())
                 }
-                .buttonStyle(EditorToolbarPressButtonStyle())
-                .disabled(isCropping || !canUndo)
-                .help("撤销（⌘Z）").accessibilityLabel("撤销")
-                Button { editorStore.prepareForUserUndoOrRedo(); undoManager?.redo() } label: {
-                    EditorToolbarIconSurface(systemName: "arrow.uturn.forward")
+                .buttonStyle(.editorToolbarPress)
+                .disabled(isEditingTitle || context.projectIdentity.packageURL == nil)
+                .help(appLocalized("在访达中显示当前项目"))
+                .accessibilityLabel(appLocalized("在访达中显示当前项目"))
+                .accessibilityIdentifier("editor.project.reveal")
+                Spacer(minLength: 4)
+                if !inspectorShown {
+                    Button(action: toggleInspector) {
+                        EditorToolbarIconSurface(systemName: "sidebar.right", isActive: false)
+                    }
+                    .buttonStyle(.editorToolbarPress)
+                    .help(appLocalized("显示检查器"))
+                    .accessibilityLabel(appLocalized("显示检查器"))
+                    .accessibilityIdentifier("editor.inspector.toggle")
+                    .firstUseTourTarget("editor.inspector.button", in: .editor, highlight: .rounded(7))
                 }
-                .buttonStyle(EditorToolbarPressButtonStyle())
-                .disabled(isCropping || !canRedo)
-                .help("重做（⌘⇧Z）").accessibilityLabel("重做")
-                Spacer(minLength: 16)
-                stylePresetControl()
-                    .disabled(isCropping || isSavingStylePreset)
-                    .help("保存或复用完整场景配置")
-                EditorAppearanceToggleButton()
-                Button { AppSettingsWindowController.shared.show() } label: {
-                    EditorToolbarIconSurface(systemName: "gearshape")
+                stylePresetControl(compact: compact)
+                EditorAppearanceToggleButton(iconSize: 16)
+                Button(role: .destructive) { hostActions.deleteProject() } label: {
+                    AppLineIcon(kind: .trash, size: 16)
+                        .foregroundStyle(EditorTheme.bodyText)
+                        .frame(width: 30, height: 30).contentShape(Rectangle())
+                }
+                .buttonStyle(.editorToolbarPress)
+                .disabled(!canDeleteCurrentProject)
+                .help(appLocalized("删除当前项目…"))
+                .accessibilityLabel(appLocalized("删除当前项目…"))
+                .accessibilityIdentifier("editor.project.delete")
+                Button { AppSettingsWindowController.shared.show(relativeTo: editorWindow) } label: {
+                    AppLineIcon(kind: .settings, size: 16)
+                        .foregroundStyle(EditorTheme.bodyText)
+                        .frame(width: 30, height: 30).contentShape(Rectangle())
                 }
                 .buttonStyle(EditorToolbarPressButtonStyle())
                 .help("设置（⌘,）").accessibilityLabel("设置")
                 .accessibilityIdentifier("editor.app-settings")
-                Button { hostActions.deleteProject() } label: {
-                    EditorToolbarIconSurface(systemName: "trash")
-                }
-                .buttonStyle(EditorToolbarPressButtonStyle())
-                .disabled(isCropping || isEditingTitle)
-                .help("删除当前项目…")
-                .accessibilityLabel("删除当前项目")
-                .accessibilityIdentifier("editor.project.delete")
                 EditorToolbarDivider()
+                EditorExportPreferencesButton(context: context, store: editorStore, media: mediaSession,
+                    playback: playbackController, session: exportPreferences,
+                    suppressHint: isCropping || showsExportSheet || showsScenePresetPopover || isNamingStylePreset
+                        || showsShortcutCheatsheet || pendingRecordingImport != nil || assetMonitor.previewing != nil
+                        || isEditingTitle || pendingStylePreset != nil || stylePresetNotice != nil || hostActions.errorMessage != nil,
+                    compact: compact)
+                    .disabled(isCropping)
+                    .zIndex(1)
                 Button { presentExport(scope: .fullProject) } label: {
-                    HStack(spacing: 6) {
-                        AppLineIcon(kind: .share, size: 14)
-                        Text("导出")
-                    }
+                    DeliveryActionLabel(exporter: context.exporter)
                 }
                 .buttonStyle(EditorPrimaryPillButtonStyle())
+                .background(EditorPopoverCompanion.Marker(companion: exportPreferences.companion))
                 .disabled(isCropping)
                 .help(appLocalized(isCropping ? "请先完成或取消裁切" : "导出成片（⌘E）"))
-                .accessibilityLabel("导出")
                 .firstUseTourTarget("editor.export", in: .editor, highlight: .rounded(8))
             }
-            .padding(.leading, 78)
             .padding(.trailing, 12)
         }
         .frame(height: EditorChromeMetrics.titleBarHeight)
         .background(EditorTheme.chromeBar)
     }
 
-    /// The canvas bar sits flush under the picture in three fixed groups:
-    /// what is on the canvas (ratio, crop, add) on the left, transport in the
-    /// centre, time and preview quality on the right. Cropping swaps only the
-    /// left group, so the playhead stays reachable while framing. Previewing a
-    /// bin file swaps all three: the one bar under the monitor always drives
-    /// whatever the monitor is showing.
-    func canvasBar(canvasWidth: CGFloat, availableWidth: CGFloat) -> some View {
-        let layout = EditorMonitorBarLayout(canvasWidth: canvasWidth, availableWidth: availableWidth)
-        return ScrollView(.horizontal) {
-            Group {
-                if let previewing = assetMonitor.previewing, !isCropping {
-                    layout {
-                        EditorAssetPreviewBarLeading(previewing: previewing)
-                        HStack(spacing: 0) {
-                            // Still images leave the transport slot empty.
-                            EditorAssetPreviewBarCenter(playback: assetMonitor.playback)
-                        }
-                        EditorAssetPreviewBarTrailing(playback: assetMonitor.playback) {
-                            assetMonitor.returnToProgramme()
-                        }
-                    }
-                } else {
-                    layout {
-                        programmeBarLeading
-                        transportButtons
-                        HStack(spacing: 10) {
-                            transportTime
-                            if !isCropping {
-                                EditorPreviewQualityToggle(mode: $previewResolutionMode)
-                            }
-                        }
+    private var framingTools: some View {
+        HStack(spacing: 3) {
+            programmeBarLeading
+            Button {
+                withAnimation(SpringMotion.fade) { showsCompositionGrid.toggle() }
+            } label: {
+                AppLineIcon(kind: .grid, size: 16)
+                    .foregroundStyle(showsCompositionGrid ? EditorTheme.focus : EditorTheme.bodyText)
+                    .frame(width: 29, height: 29)
+                    .background(showsCompositionGrid ? EditorTheme.selectionWash : .clear,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.editorToolbarPress)
+            .help(appLocalized("构图参考线，仅预览"))
+            .accessibilityLabel(appLocalized("构图参考线"))
+            .accessibilityAddTraits(showsCompositionGrid ? .isSelected : [])
+            .accessibilityIdentifier("editor.monitor.grid")
+        }
+    }
+
+    private func reviewTools(width: CGFloat) -> some View {
+        HStack(spacing: 3) {
+            EditorReviewTools(player: playbackController)
+            EditorPreviewQualityToggle(compact: width < 480, mode: $previewResolutionMode)
+            if width >= 452 { EditorToolbarDivider() }
+            monitorSizeControls
+        }
+    }
+
+    @ViewBuilder private var monitorFooter: some View {
+        if isCropping || assetMonitor.isPreviewing || monitorFocused {
+            constrainedFooter
+        } else {
+            ViewThatFits(in: .horizontal) {
+                EditorProgrammeBarLayout {
+                    transportTime(compact: false)
+                    transportButtons
+                    EditorListeningLevel(playback: playbackController, compact: false)
+                    framingTools
+                    reviewTools(width: .infinity)
+                    Rectangle().fill(EditorTheme.hairline).accessibilityHidden(true)
+                    Rectangle().fill(EditorTheme.hairline).accessibilityHidden(true)
+                }
+                .background { Color.clear.contentShape(Rectangle()).onTapGesture(perform: clearStageSelection) }
+                constrainedFooter
+            }
+            .clipped()
+        }
+    }
+
+    private var constrainedFooter: some View {
+        EditorMonitorFooterLayout(focused: monitorFocused) {
+            GeometryReader { area in
+                canvasBar(
+                    width: area.size.width,
+                    stacked: EditorCanvasBarMetrics.stacked(width: area.size.width, focused: monitorFocused)
+                )
+                .frame(minWidth: 0, maxWidth: .infinity)
+            }
+        }
+    }
+
+    private func canvasBar(width: CGFloat, stacked: Bool) -> some View {
+        let height = EditorCanvasBarMetrics.height
+        return VStack(spacing: EditorCanvasBarMetrics.gap) {
+            if isCropping {
+                let session = editorStore.cropSession
+                monitorStrip(width: width) {
+                    EditorCropTransportControls(
+                        store: editorStore, draft: cropDraftBinding, width: width, stacked: stacked,
+                        onReset: resetCrop, onCancel: discardCrop, onConfirm: confirmCrop
+                    ) {
+                        transportTime(compact: width < (session.offersChoice ? 510 : 455),
+                                      clipStart: session.start, clipDuration: session.duration)
                     }
                 }
+            } else if let previewing = assetMonitor.previewing {
+                monitorStrip(width: width) {
+                    EditorAssetPreviewControls(previewing: previewing, playback: assetMonitor.playback,
+                                               playKey: editorStore.shortcuts[.play].label,
+                                               width: width, stacked: stacked) {
+                        assetMonitor.returnToProgramme()
+                    }
+                }
+            } else {
+                let controls = EditorMonitorBarLayout(width: width) {
+                    transportTime(compact: width < 438)
+                    transportButtons
+                    HStack(spacing: 6) {
+                        EditorListeningLevel(playback: playbackController, compact: width < 390)
+                        if monitorFocused { leaveScreeningButton }
+                    }
+                }
+                if stacked {
+                    monitorStrip(width: width) { controls }
+                        .frame(height: height)
+                } else {
+                    controls
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                        .background { Color.clear.contentShape(Rectangle()).onTapGesture(perform: clearStageSelection) }
+                        .clipped()
+                }
+                if stacked {
+                    monitorStrip(width: width) {
+                        HStack(spacing: 0) {
+                            framingTools
+                            Spacer(minLength: 4)
+                            reviewTools(width: width)
+                        }
+                        .frame(minWidth: width, idealWidth: width)
+                    }
+                    .frame(height: EditorCanvasBarMetrics.tools)
+                }
             }
-            .frame(minWidth: availableWidth)
         }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .frame(width: availableWidth, height: EditorCanvasBarMetrics.height)
+        .frame(height: EditorCanvasBarMetrics.controlsHeight(stacked: stacked))
         .transaction(value: isCropping) { $0.animation = nil }
+    }
+
+    private func monitorStrip<Content: View>(width: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+        ScrollView(.horizontal) {
+            content()
+                .frame(minWidth: width)
+                .background { Color.clear.contentShape(Rectangle()).onTapGesture(perform: clearStageSelection) }
+        }
+        .scrollIndicators(.never)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .frame(width: width)
     }
 
     var programmeBarLeading: some View {
         HStack(spacing: 2) {
             previewControls
-            if !isCropping {
-                EditorActionMenu(title: "添加到画面", items: [
-                    .action("柔化或突出", systemImage: "camera.metering.spot") { addMosaicAtPlayhead() },
-                    .action("导入贴图…", systemImage: "photo.badge.plus") { addStickerAtPlayhead() },
-                    .action("粘贴图片", systemImage: "doc.on.clipboard", isEnabled: canPasteOverlayImage) { addPastedSticker() }
-                ]) {
-                    EditorMonitorBarButtonSurface(accessibilityTitle: "添加到画面") {
-                        HStack(spacing: 6) {
-                            AppLineIcon(kind: .plus, size: 16)
-                            Text("添加")
-                        }
-                    }
+            EditorActionMenu(title: "添加到画面", items: [
+                .action("柔化或突出", systemImage: "camera.metering.spot") { addMosaicAtPlayhead() },
+                .action("导入贴图…", systemImage: "photo.badge.plus") { addStickerAtPlayhead() },
+                .action("粘贴图片", systemImage: "doc.on.clipboard", isEnabled: canPasteOverlayImage) { addPastedSticker() }
+            ]) {
+                EditorMonitorBarButtonSurface(accessibilityTitle: "添加到画面", iconOnly: true) {
+                    AppLineIcon(kind: .plus, size: 16)
                 }
-                .disabled(mediaSession.outputDuration <= 0)
             }
+            .disabled(transportDuration <= 0)
         }
     }
 
@@ -474,7 +639,7 @@ extension EditorView {
     }
 
     func stepTransport(byFrames frames: Int) {
-        let duration = max(mediaSession.outputDuration, 0)
+        let duration = max(transportDuration, 0)
         let target = min(max(playbackController.outputTime + Double(frames) * transportFrameDuration, 0), duration)
         playbackController.seek(to: target, pausing: true)
     }
@@ -483,46 +648,58 @@ extension EditorView {
         HStack(spacing: 6) {
             Button { stepTransport(byFrames: -1) } label: {
                 EditorMonitorBarButtonSurface(accessibilityTitle: "上一帧", iconOnly: true) {
-                    AppLineIcon(kind: .previousFrame, size: 16)
+                    AppLineIcon(kind: .previousFrame, size: 13.2)
                 }
             }
             .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))
-            .help("上一帧（←；Shift+← 移动 5 帧）")
+            .help(String(format: appLocalized("上一帧（%@） · 后退 5 帧（%@）"),
+                         editorStore.shortcuts[.previousFrame].label, editorStore.shortcuts[.backFive].label))
             .accessibilityLabel("上一帧")
             // The one solid control: an ink disc, the glyph in the panel tone.
-            Button { playbackController.togglePlayback() } label: {
+            Button {
+                playbackController.togglePlaybackFromUserIntent(for: editorStore.project.timeline.sourceSequence)
+            } label: {
                 AppLineIcon(kind: playbackController.isPlaying ? .pause : .play, size: 18)
-                    .foregroundStyle(EditorTheme.onAccent)
-                    .frame(width: 40, height: 40)
-                    .background(EditorTheme.platinumAccent, in: Circle())
+                    .foregroundStyle(EditorTheme.panelSurface)
+                    .frame(width: 36, height: 36)
+                    .background(EditorTheme.primaryText, in: Circle())
             }
             .buttonStyle(EditorMonitorPlayButtonStyle())
-            .disabled(!playbackController.canPlay)
-            .help(appLocalized(playbackController.isPlaying ? "暂停（空格）" : "播放（空格）"))
+            .onHover { inside in if inside { playbackController.anticipatePlayback() } }
+            .disabled(!playbackController.acceptsPlaybackIntent)
+            .help(String(format: appLocalized(playbackController.isPlaying ? "暂停（%@）" : "播放（%@）"), editorStore.shortcuts[.play].label))
             .accessibilityLabel(appLocalized(playbackController.isPlaying ? "暂停" : "播放"))
             Button { stepTransport(byFrames: 1) } label: {
                 EditorMonitorBarButtonSurface(accessibilityTitle: "下一帧", iconOnly: true) {
-                    AppLineIcon(kind: .nextFrame, size: 16)
+                    AppLineIcon(kind: .nextFrame, size: 13.2)
                 }
             }
             .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))
-            .help("下一帧（→；Shift+→ 移动 5 帧）")
+            .help(String(format: appLocalized("下一帧（%@） · 前进 5 帧（%@）"),
+                         editorStore.shortcuts[.nextFrame].label, editorStore.shortcuts[.forwardFive].label))
             .accessibilityLabel("下一帧")
         }
     }
 
-    var transportTime: some View {
-        let duration = Self.transportTimestamp(mediaSession.outputDuration)
+    var transportDuration: TimeInterval {
+        mediaSession.displayDuration(for: editorStore.project.timeline.sourceSequence)
+    }
+
+    func transportTime(compact: Bool, clipStart: TimeInterval = 0, clipDuration: TimeInterval? = nil) -> some View {
+        let total = clipDuration ?? transportDuration
+        let duration = Self.transportTimestamp(total)
         return HStack(spacing: 4) {
             // Reserve enough digits for the whole programme without laying out the bar on each tick.
             Text(duration)
                 .hidden()
                 .fixedSize()
                 .frame(minWidth: 70, minHeight: 20)
-                .overlay { NativePlaybackTimeView(playbackController: playbackController) }
-            Text("/ " + duration)
-                .foregroundStyle(EditorTheme.tertiaryText)
-                .fixedSize()
+                .overlay { NativePlaybackTimeView(playbackController: playbackController, duration: total, start: clipStart) }
+            if !compact {
+                Text("/ " + duration)
+                    .foregroundStyle(EditorTheme.secondaryText)
+                    .fixedSize()
+            }
         }
         .font(.system(size: 14, weight: .medium, design: .monospaced))
     }
@@ -532,34 +709,25 @@ extension EditorView {
         return String(format: "%02d:%02d.%02d", centiseconds / 6_000, (centiseconds / 100) % 60, centiseconds % 100)
     }
 
-    @ViewBuilder
-    var persistenceIndicator: some View {
-        let state = EditorPersistenceBadgeState(
-            status: hostActions.persistenceStatus, hasDraft: editorStore.interaction != nil
-        )
-        if case let .failed(message) = hostActions.persistenceStatus {
-            Button {
-                hostActions.reportError(String(format: appLocalized("自动保存失败：%@"), message))
-            } label: {
-                EditorPersistenceBadge(state: state)
-            }
-            .buttonStyle(.editorToolbarPress)
-            .help("自动保存失败：\(message)；点击查看")
-            .accessibilityLabel("查看自动保存失败原因")
-        } else {
-            EditorPersistenceBadge(state: state)
-        }
+    private func beginTitleEditing() {
+        guard !isEditingTitle else { return }
+        titleDraft = context.projectIdentity.titleDraft(for: editorStore.project.title)
+        isEditingTitle = true
+        titleFieldFocused = true
     }
 
     @ViewBuilder
-    var titleEditor: some View {
+    private func titleEditor(compact: Bool) -> some View {
+        let limit: CGFloat = compact ? 145 : 240
         if isEditingTitle {
             TextField(appLocalized("项目名称"), text: $titleDraft)
-                .textFieldStyle(.plain).font(.appUI(size: 13, weight: .medium))
-                .tint(nil)
-                .padding(.horizontal, 8).frame(height: 28)
+                .textFieldStyle(.plain).font(.appUI(size: 13, weight: .semibold))
+                .tint(EditorTheme.focus)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(width: EditorTitleMetrics.inputWidth(original: projectDisplayTitle, draft: titleDraft, limit: limit),
+                       height: 28)
                 .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
-                .background(EditorTextInputRegionAnchor(region: titleInputRegion))
                 .overlay {
                     RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous)
                         .strokeBorder(EditorTheme.selectionTint.opacity(0.5))
@@ -574,11 +742,7 @@ extension EditorView {
                     if !focused { commitTitleEdit() }
                 }
         } else {
-            Button {
-                titleDraft = context.projectIdentity.titleDraft(for: editorStore.project.title)
-                isEditingTitle = true
-                titleFieldFocused = true
-            } label: {
+            Button(action: beginTitleEditing) {
                 Text(projectDisplayTitle)
                     .font(.appUI(size: 13, weight: .semibold))
                     .foregroundStyle(EditorTheme.primaryText)
@@ -587,6 +751,8 @@ extension EditorView {
                     .contentShape(Rectangle())
             }
             .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: EditorInterfaceRadius.control))
+            .frame(maxWidth: limit, alignment: .leading)
+            .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel("重命名项目").accessibilityValue(projectDisplayTitle)
             .help("点击重命名项目")
         }
@@ -598,36 +764,24 @@ extension EditorView {
 
     var previewControls: some View {
         HStack(spacing: 4) {
-            if cropPresentation.toolbarMode == .cropControls {
-                EditorCropTransportControls(
-                    canReset: cropDraftBinding.wrappedValue.clamped() != .full,
-                    onReset: resetCrop,
-                    onCancel: discardCrop,
-                    onConfirm: confirmCrop
-                )
-            } else {
-                EditorCanvasRatioSelector(canvas: Binding(
-                    get: { editorStore.project.canvas },
-                    set: { value in
-                        guard cropPresentation.permits(.changeCanvasAspectRatio) else { return }
-                        performEditorCommand {
-                            try editorStore.replaceCanvas(with: value, actionName: "调整画布比例")
-                        }
-                    }))
-                    .accessibilityIdentifier("editor.canvas.aspect-ratio")
-
-                Button { beginCrop() } label: {
-                    EditorMonitorBarButtonSurface(accessibilityTitle: "裁切") {
-                        HStack(spacing: 6) {
-                            AppLineIcon(kind: .crop, size: 16)
-                            Text("裁切")
-                        }
+            EditorCanvasRatioSelector(canvas: Binding(
+                get: { editorStore.project.canvas },
+                set: { value in
+                    guard cropPresentation.permits(.changeCanvasAspectRatio) else { return }
+                    performEditorCommand {
+                        try editorStore.changeProgrammeAspect(value.aspectRatio, custom: value.customAspectRatio)
                     }
+                }))
+                .accessibilityIdentifier("editor.canvas.aspect-ratio")
+
+            Button { beginCrop() } label: {
+                EditorMonitorBarButtonSurface(accessibilityTitle: "裁切", iconOnly: true) {
+                    AppLineIcon(kind: .crop, size: 17)
                 }
-                .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))
-                .accessibilityIdentifier("editor.crop.begin")
-                .help("直接拖动八个控制点裁切素材；按 Esc 取消")
             }
+            .buttonStyle(EditorToolbarPressButtonStyle(cornerRadius: 8, showsHover: false))
+            .accessibilityIdentifier("editor.crop.begin")
+            .help(appLocalized("拖动边角裁剪录制画面，按 Esc 取消"))
         }
     }
 
@@ -648,12 +802,26 @@ extension EditorView {
                 transientAspectRatio: transientAspect,
                 previewResolutionMode: $previewResolutionMode,
                 isCropping: cropPresentation.canvasMode == .cropEditor,
-                isSplitterResizing: isWorkspaceReflowing || isWindowResizing,
-                cropDraft: cropDraftBinding, cropSourceID: cropSourceID,
+                isSplitterResizing: isResizingMonitor,
+                showsEditingControls: !monitorFocused,
+                cropDraft: cropDraftBinding,
                 wallpaperURLResolver: context.wallpaperURL,
                 projectAssetURLResolver: context.projectAssetURL,
                 assetRootURL: hostActions.projectPackageURL(),
                 onCanvasFocused: { previewCanvasFocused = true },
+                onBackgroundSelected: {
+                    if editorStore.cameraSyncSelection != nil { playbackController.cancelCameraSyncAudition() }
+                    editorStore.claimTimelineKeyboardFocus()
+                    editorStore.groupSelection.removeAll()
+                    inspectorRoute.openMonitorBackground()
+                    if !currentPanels.hasInspector { toggleInspector() }
+                },
+                onKeyboardSelected: {
+                    // A second click can come from another settings page even
+                    // when the timeline selection itself hasn't changed.
+                    inspectorRoute.followSelection(from: nil, to: editorStore.selection, in: editorStore.previewProject)
+                    if !currentPanels.hasInspector { toggleInspector() }
+                },
                 onError: hostActions.reportError
             )
             .focusable(true)
@@ -663,163 +831,55 @@ extension EditorView {
                 addPastedSticker()
             }
 
-            ZStack(alignment: .topTrailing) {
-                previewPreparationOverlay
-                    .padding(14)
-            }
-            .animation(SpringMotion.fade, value: previewStatusKey)
+            EditorPreviewReadiness(mediaSession: mediaSession, playbackController: playbackController)
+                .equatable()
+                .padding(14)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: isPreviewUpdating) {
-            isPreviewUpdateStatusRevealed = false
-            guard isPreviewUpdating else { return }
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            isPreviewUpdateStatusRevealed = true
-        }
     }
 
-    /// One value for the status card's single fade.
-    var previewStatusKey: String {
-        "\(mediaSession.lifecycle)|\(playbackController.lifecycle)|\(isPreviewUpdateStatusRevealed)"
-    }
-
-    var isPreviewUpdating: Bool {
-        switch (mediaSession.lifecycle, playbackController.lifecycle) {
-        case (_, .failed):
-            false
-        case (.preparing, _):
-            mediaSession.prepared != nil
-        case (.ready, .empty), (.ready, .preparing):
-            playbackController.endpoints != nil || playbackController.hasPausedScreenFrame
-        default:
-            false
-        }
-    }
-
-    @ViewBuilder
-    var previewPreparationOverlay: some View {
-        if isPreviewUpdating && !isPreviewUpdateStatusRevealed {
-            EmptyView()
-        } else {
-            previewPreparationStatus
-        }
-    }
-
-    @ViewBuilder
-    var previewPreparationStatus: some View {
-        switch (mediaSession.lifecycle, playbackController.lifecycle) {
-        case (.ready, .ready):
-            EmptyView()
-        case (_, let .failed(message)):
-            previewStatusCard(
-                title: "预览准备失败",
-                detail: message,
-                systemImage: "exclamationmark.triangle.fill",
-                showsProgress: false,
-                isBlocking: true
-            )
-        case (.empty, _):
-            previewStatusCard(
-                title: "正在载入项目",
-                detail: "",
-                systemImage: nil,
-                showsProgress: true,
-                isBlocking: true
-            )
-        case (.preparing, _):
-            previewStatusCard(
-                title: mediaSession.prepared == nil ? "正在准备预览" : "正在更新预览",
-                detail: "",
-                systemImage: nil,
-                showsProgress: true,
-                isBlocking: mediaSession.prepared == nil
-            )
-        case (.failed, _):
-            previewStatusCard(
-                title: "预览准备失败",
-                detail: mediaSession.errorMessage ?? "无法读取当前项目素材",
-                systemImage: "exclamationmark.triangle.fill",
-                showsProgress: false,
-                isBlocking: true
-            )
-        case (.ready, .empty), (.ready, .preparing):
-            previewStatusCard(
-                title: !playbackController.hasPausedScreenFrame ? "正在准备预览" : "正在准备声音",
-                detail: "",
-                systemImage: nil,
-                showsProgress: true,
-                isBlocking: playbackController.endpoints == nil && !playbackController.hasPausedScreenFrame
-            )
-        }
-    }
-
-    func previewStatusCard(
-        title: String,
-        detail: String,
-        systemImage: String?,
-        showsProgress: Bool,
-        isBlocking: Bool
-    ) -> some View {
-        return HStack(alignment: detail.isEmpty ? .center : .top, spacing: 10) {
-            Group {
-                if showsProgress {
-                    ProgressView().controlSize(.small)
-                } else {
-                    AppLineIcon(kind: .warning, size: 14).foregroundStyle(RecorderStyle.amberInk)
-                }
-            }
-            .frame(width: 16, height: 16)
-            .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(appLocalized(title))
-                    .font(.appUI(size: 13, weight: .medium))
-                    .foregroundStyle(EditorTheme.primaryText)
-                if !detail.isEmpty {
-                    Text(appLocalized(detail))
-                        .font(EditorTypography.helper)
-                        .foregroundStyle(EditorTheme.secondaryText)
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(maxWidth: isBlocking ? 320 : 260, alignment: .leading)
-        .fixedSize(horizontal: detail.isEmpty, vertical: false)
-        .modifier(EditorFloatingSurface())
-        .transition(.opacity)
-        .frame(
-            maxWidth: .infinity,
-            maxHeight: .infinity,
-            alignment: isBlocking ? .center : .topTrailing
-        )
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(detail.isEmpty
-            ? String(format: appLocalized("预览状态 · %@"), appLocalized(title))
-            : String(format: appLocalized("预览状态 · %@，%@"), appLocalized(title), appLocalized(detail)))
-        .accessibilityValue(appLocalized(showsProgress ? "处理中" : "需要注意"))
+    /// Pass actual layout inputs across the workspace boundary. The bindings
+    /// and callbacks read live @State locations throughout this session.
+    private struct TimelineInputs: Equatable {
+        let session: EditorSessionID
+        let store: ObjectIdentifier
+        let media: ObjectIdentifier
+        let playback: ObjectIdentifier
+        let cameraSync: Bool
+        let deactivation: UInt64
+        let height: CGFloat
+        let layout: EditorWorkspaceLayout
+        let tracks: EditorTimelineTrackVisibility
+        let history: ObjectIdentifier
+        let resizing: Bool
     }
 
     func timeline(panelHeight: CGFloat, layout: EditorWorkspaceLayout) -> some View {
-        EditorTimelineView(
-            context: context,
-            editorStore: editorStore,
-            mediaSession: mediaSession,
-            playbackController: playbackController,
-            isCameraSyncEditing: isCameraSyncEditing && selectedInspector == .camera,
-            windowDeactivationRevision: windowDeactivationRevision,
-            panelHeight: panelHeight,
-            layout: layout,
-            visibleTracks: timelineTrackVisibilityBinding,
-            selectedPrimarySegmentIDs: $selectedPrimarySegmentIDs,
-            onError: hostActions.reportError,
-            isLayoutTransitioning: isWorkspaceReflowing || isWindowResizing,
-            onPreferredHeightChange: updatePreferredTimelineHeight
+        let inputs = TimelineInputs(
+            session: context.id, store: ObjectIdentifier(editorStore), media: ObjectIdentifier(mediaSession),
+            playback: ObjectIdentifier(playbackController), cameraSync: isCameraSyncEditing && selectedInspector == .camera,
+            deactivation: windowDeactivationRevision, height: panelHeight, layout: layout,
+            tracks: timelineTrackVisibility, history: ObjectIdentifier(history), resizing: isResizingMonitor
         )
-        .disabled(isCropping)
+        return EditorTimelineCell(key: inputs) {
+            EditorTimelineView(
+                context: context,
+                editorStore: editorStore,
+                mediaSession: mediaSession,
+                playbackController: playbackController,
+                isCameraSyncEditing: inputs.cameraSync,
+                windowDeactivationRevision: inputs.deactivation,
+                panelHeight: panelHeight,
+                layout: layout,
+                visibleTracks: timelineTrackVisibilityBinding,
+                history: history,
+                onError: hostActions.reportError,
+                isLayoutTransitioning: inputs.resizing,
+                onPreferredHeightChange: updatePreferredTimelineHeight
+            )
+        }
+        .equatable()
+        .disabled(isCropping || monitorFocused)
     }
 
     /// Drag the line above the timeline to give the picture or the tracks
@@ -840,15 +900,7 @@ extension EditorView {
                             instantly { timelineHeightDraft = nextHeight }
                         }
                     }
-                    .onEnded { _ in
-                        EditorDragFrameCoalescer.shared.flush()
-                        if let draft = timelineHeightDraft {
-                            userTimelineHeight = draft
-                            timelineHeightDraft = nil
-                        }
-                        timelineResizeOrigin = nil
-                        endSplitterDrag()
-                    }
+                    .onEnded { _ in endSplitterDrag() }
             )
             .simultaneousGesture(TapGesture(count: 2).onEnded {
                 performWorkspaceReflow {
@@ -875,5 +927,62 @@ extension EditorView {
             guard visibility != timelineTrackVisibility else { return }
             performWorkspaceReflow { timelineTrackVisibility = visibility }
         })
+    }
+}
+
+/// Keep the controls independent of per-frame playhead observation.
+private struct EditorReviewTools: View {
+    let player: EditorPlaybackController
+
+    var body: some View {
+        let speed = player.reviewSpeed
+        let repeats = player.repeatsPreview
+        HStack(spacing: 1) {
+            EditorActionMenu(title: "预览倍速，不影响成片", items:
+                EditorPlaybackController.ReviewSpeed.allCases.map { choice in
+                    .action(choice.label, isOn: choice == speed) { player.setReviewSpeed(choice) }
+                }, arrowEdge: .top
+            ) {
+                Text(speed.label)
+                    .font(.appUI(size: 12.5, weight: .semibold))
+                    .monospacedDigit().contentTransition(.numericText())
+                    .foregroundStyle(speed == .normal ? EditorTheme.bodyText : EditorTheme.focus)
+                    .frame(minWidth: 39, minHeight: 29).contentShape(Rectangle())
+                    .animation(SpringMotion.fade, value: speed)
+            }
+            .accessibilityValue(speed.label)
+            .accessibilityIdentifier("editor.monitor.speed")
+            Button { player.repeatsPreview.toggle() } label: {
+                AppLineIcon(kind: .repeatPlayback, size: 16)
+                    .foregroundStyle(repeats ? EditorTheme.focus : EditorTheme.bodyText)
+                    .frame(width: 29, height: 29)
+                    .background(repeats ? EditorTheme.selectionWash : .clear,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(Rectangle())
+                    .animation(SpringMotion.fade, value: repeats)
+            }
+            .buttonStyle(.editorToolbarPress)
+            .help(appLocalized("循环播放"))
+            .accessibilityLabel(appLocalized("循环播放"))
+            .accessibilityAddTraits(repeats ? .isSelected : [])
+            .accessibilityIdentifier("editor.monitor.repeat")
+            Rectangle().fill(EditorTheme.hairline).frame(width: 1, height: 15).padding(.horizontal, 6)
+        }
+    }
+}
+
+/// During title-bar zoom only this outer fit changes. The renderer, grid,
+/// crop handles and other overlays keep a single source aspect and centre.
+private struct EditorMonitorFit: ViewModifier {
+    let width: CGFloat
+    let height: CGFloat
+
+    func body(content: Content) -> some View {
+        GeometryReader { area in
+            let scale = min(area.size.width / max(width, 1), area.size.height / max(height, 1))
+            content
+                .scaleEffect(scale)
+                .position(x: area.size.width / 2, y: area.size.height / 2)
+        }
     }
 }

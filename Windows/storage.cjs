@@ -8,7 +8,7 @@ const manifest = (dir) => path.join(dir, 'Windows.json')
 function mediaPath(dir, name) {
   if (
     typeof name !== 'string' ||
-    !/^[a-z0-9_-]+\.(mp4|mov|webm|m4a|wav|mp3|ogg|flac|png|jpg|jpeg|webp|gif)$/i.test(name)
+    !/^[a-z0-9_-]+\.(mp4|mov|webm|weba|m4a|wav|mp3|ogg|flac|png|jpg|jpeg|webp|gif)$/i.test(name)
   )
     throw Error('素材名称无效')
   const filename = path.join(dir, name),

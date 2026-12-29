@@ -67,7 +67,9 @@ module.exports = async ({ js, main, videos, startFolder, fileInfo }) => {
   await until('!!qa.state.analysis')
   const analysis = await call('audio_transcribe')
   assert(analysis.words.length > 2 && analysis.words.at(-1).end > 2)
-  assert(analysis.words.every((w, i) => w.end > w.start && (!i || w.start >= analysis.words[i - 1].end - 0.01)))
+  assert(
+    analysis.words.every((w, i) => w.end > w.start && (!i || w.start >= analysis.words[i - 1].end - 0.01)),
+  )
   console.log('CHECK MCP-32 本机合成两句语音，经实际会话读回递增的逐词时间码')
   const pauses = await call('audio_analyze_edits')
   assert(pauses.pauses.some((g) => g.end - g.start >= 0.8))
@@ -102,7 +104,9 @@ module.exports = async ({ js, main, videos, startFolder, fileInfo }) => {
   const html = fs.readFileSync(path.join(__dirname, 'motion.dmhtml'), 'utf8')
   await accept('html_create', { name: '小标题', html, placement: 'overlay', start: 1 })
   await until("!!document.getElementById('bake')?.onclick")
+  await click('allowBackground')
   await click('bake')
+  assert(await js("!document.querySelector('dialog').open"))
   await until('qa.state.p.overlays.length===1&&!document.querySelector("dialog").open')
   const item = (await call('timeline_get')).overlays[0]
   assert.equal(item.start, 1)

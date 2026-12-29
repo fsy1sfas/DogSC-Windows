@@ -132,7 +132,7 @@ extension EditorInspectorView {
             where: { $0.id == id }
         ) {
             VStack(alignment: .leading, spacing: 14) {
-                EditorInspectorSection("区域效果") {
+                EditorInspectorSection("区域效果", icon: .regionBlur) {
                     EditorSegmentedControl(
                         options: [MosaicEffectStyle.blur, MosaicEffectStyle.spotlight],
                         title: { $0 == .blur ? "柔化" : "突出" },
@@ -146,6 +146,7 @@ extension EditorInspectorView {
                                 keyPath: \.intensity,
                                 fallback: clip.intensity
                             ),
+                            resetValue: MosaicClip.inspectorDefaults.intensity,
                             range: 0...1,
                             format: .percent
                         )
@@ -157,6 +158,7 @@ extension EditorInspectorView {
                                 keyPath: \.spotlightDimming,
                                 fallback: clip.spotlightDimming
                             ),
+                            resetValue: MosaicClip.inspectorDefaults.spotlightDimming,
                             range: 0...0.75,
                             format: .percent
                         )
@@ -168,12 +170,13 @@ extension EditorInspectorView {
                             keyPath: \.cornerRadius,
                             fallback: clip.cornerRadius
                         ),
+                        resetValue: MosaicClip.inspectorDefaults.cornerRadius,
                         range: 0...0.5,
                         format: .percent
                     )
                 }
 
-                EditorInspectorSection("过渡") {
+                EditorInspectorSection("过渡", icon: .swap) {
                     EditorSegmentedControl(
                         options: [MosaicTransitionStyle.none, MosaicTransitionStyle.linear, MosaicTransitionStyle.smooth],
                         title: {
@@ -197,6 +200,7 @@ extension EditorInspectorView {
                                 keyPath: \.transitionInDuration,
                                 fallback: clip.transitionInDuration
                             ),
+                            resetValue: MosaicClip.inspectorDefaults.transitionInDuration,
                             range: 0...2,
                             format: .seconds
                         )
@@ -207,13 +211,14 @@ extension EditorInspectorView {
                                 keyPath: \.transitionOutDuration,
                                 fallback: clip.transitionOutDuration
                             ),
+                            resetValue: MosaicClip.inspectorDefaults.transitionOutDuration,
                             range: 0...2,
                             format: .seconds
                         )
                     }
                 }
 
-                EditorInspectorSection("位置与尺寸") {
+                EditorInspectorSection("位置与尺寸", icon: .move) {
                     EditorPositionPad(
                         title: "位置",
                         point: NormalizedPoint(
@@ -236,8 +241,8 @@ extension EditorInspectorView {
                         },
                         snapsToGrid: false
                     )
-                    overlaySlider("宽度", value: mosaicRectBinding(id: id, keyPath: \.width, fallback: clip.sourceRect.width), range: 0.01...1, format: .percent)
-                    overlaySlider("高度", value: mosaicRectBinding(id: id, keyPath: \.height, fallback: clip.sourceRect.height), range: 0.01...1, format: .percent)
+                    overlaySlider("宽度", value: mosaicRectBinding(id: id, keyPath: \.width, fallback: clip.sourceRect.width), resetValue: NormalizedOverlayRect.centered.width, range: 0.01...1, format: .percent)
+                    overlaySlider("高度", value: mosaicRectBinding(id: id, keyPath: \.height, fallback: clip.sourceRect.height), resetValue: NormalizedOverlayRect.centered.height, range: 0.01...1, format: .percent)
                 }
 
                 removeOverlayButton(title: clip.style == .spotlight ? "删除突出" : "删除柔化")
@@ -253,31 +258,37 @@ extension EditorInspectorView {
             where: { $0.id == id }
         ) {
             VStack(alignment: .leading, spacing: 0) {
-                EditorInspectorSection("外观") {
-                    overlaySlider("圆角", value: stickerBinding(id: id, keyPath: \.cornerRadius, fallback: clip.cornerRadius), range: 0...160, format: .points)
-                    overlaySlider("阴影", value: stickerBinding(id: id, keyPath: \.shadowOpacity, fallback: clip.shadowOpacity), range: 0...1, format: .percent)
-                    overlaySlider("描边", value: stickerBinding(id: id, keyPath: \.borderWidth, fallback: clip.borderWidth), range: 0...40, format: .points)
-                    if clip.borderWidth > 0 {
-                        EditorTransactionalColorInput(
-                            editorStore: editorStore,
-                            title: "描边颜色",
-                            value: stickerBinding(
-                                id: id,
-                                keyPath: \.borderColor,
-                                fallback: clip.borderColor
-                            ),
-                            commandScope: .selection,
-                            selection: .sticker(id),
-                            actionName: "调整贴图描边",
-                            onError: onError
-                        )
+                if let title = clip.titleCard {
+                    EditorTitleInspector(store: editorStore, id: id, title: title, onError: onError)
+                        .id(id)
+                }
+                EditorInspectorSection("外观", icon: .halfCircle) {
+                    overlaySlider("阴影", value: stickerBinding(id: id, keyPath: \.shadowOpacity, fallback: clip.shadowOpacity), resetValue: StickerClip.inspectorDefaults.shadowOpacity, range: 0...1, format: .percent)
+                    if clip.titleCard == nil || clip.borderWidth > 0 || clip.cornerRadius > 0 {
+                        overlaySlider("圆角", value: stickerBinding(id: id, keyPath: \.cornerRadius, fallback: clip.cornerRadius), resetValue: StickerClip.inspectorDefaults.cornerRadius, range: 0...160, format: .points)
+                        overlaySlider("描边", value: stickerBinding(id: id, keyPath: \.borderWidth, fallback: clip.borderWidth), resetValue: StickerClip.inspectorDefaults.borderWidth, range: 0...40, format: .points)
+                        if clip.borderWidth > 0 {
+                            EditorTransactionalColorInput(
+                                editorStore: editorStore,
+                                title: "描边颜色",
+                                value: stickerBinding(
+                                    id: id,
+                                    keyPath: \.borderColor,
+                                    fallback: clip.borderColor
+                                ),
+                                commandScope: .selection,
+                                selection: .sticker(id),
+                                actionName: "调整贴图描边",
+                                onError: onError
+                            )
+                        }
                     }
-                    overlaySlider("透明度", value: stickerBinding(id: id, keyPath: \.opacity, fallback: clip.opacity), range: 0...1, format: .percent)
+                    overlaySlider("透明度", value: stickerBinding(id: id, keyPath: \.opacity, fallback: clip.opacity), resetValue: StickerClip.inspectorDefaults.opacity, range: 0...1, format: .percent)
                 }
 
-                EditorInspectorSection("背景") {
+                EditorInspectorSection("背景", icon: .layers) {
                     if !clip.hidesScreen {
-                        overlaySlider("虚化", value: stickerBinding(id: id, keyPath: \.backdropBlur, fallback: clip.backdropBlur), range: 0...60, format: .points)
+                        overlaySlider("虚化", value: stickerBinding(id: id, keyPath: \.backdropBlur, fallback: clip.backdropBlur), resetValue: StickerClip.inspectorDefaults.backdropBlur, range: 0...60, format: .points)
                         if clip.backdropBlur > 0.01 {
                             EditorToggle(
                                 isOn: stickerBinding(
@@ -309,7 +320,7 @@ extension EditorInspectorView {
                     .help(appLocalized("贴图期间隐藏摄像头"))
                 }
 
-                EditorInspectorSection("位置与尺寸") {
+                EditorInspectorSection("位置与尺寸", icon: .move) {
                     EditorPositionPad(
                         title: "位置",
                         point: clip.position,
@@ -330,20 +341,20 @@ extension EditorInspectorView {
                         snapsToGrid: false,
                         anchorSteps: [0.15, 0.5, 0.85]
                     )
-                    overlaySlider("大小", value: stickerBinding(id: id, keyPath: \.width, fallback: clip.width), range: 0.02...1.5, format: .percent)
-                    overlaySlider("旋转", value: stickerBinding(id: id, keyPath: \.rotationDegrees, fallback: clip.rotationDegrees), range: -180...180, format: .degrees)
+                    overlaySlider("大小", value: stickerBinding(id: id, keyPath: \.width, fallback: clip.width), resetValue: StickerClip.inspectorDefaults.width, range: 0.02...1.5, format: .percent)
+                    overlaySlider("旋转", value: stickerBinding(id: id, keyPath: \.rotationDegrees, fallback: clip.rotationDegrees), resetValue: StickerClip.inspectorDefaults.rotationDegrees, range: -180...180, format: .degrees)
                     if editorStore.previewProject.timeline.stickerClips.count > 1 {
                         stickerLayerRow(id: id)
                     }
                 }
 
-                EditorInspectorSection("动画") {
+                EditorInspectorSection("动画", icon: .sparkle) {
                     stickerEntranceRows(id: id, clip: clip)
                     stickerExitRow(id: id, clip: clip)
                     stickerDurationRow(id: id, clip: clip)
                 }
 
-                removeOverlayButton(title: "删除贴图")
+                removeOverlayButton(title: clip.titleCard == nil ? "删除贴图" : "删除标题")
                     .padding(.top, 14)
             }
         } else {
@@ -354,12 +365,14 @@ extension EditorInspectorView {
     func overlaySlider(
         _ title: String,
         value: Binding<Double>,
+        resetValue: Double,
         range: ClosedRange<Double>,
         format: EditorSliderValueFormat
     ) -> some View {
         sliderRow(
             title,
             value: value,
+            resetValue: resetValue,
             range: range,
             interactionScope: .selection,
             format: format
@@ -738,4 +751,12 @@ extension EditorInspectorView {
         }
     }
 
+}
+
+extension MosaicClip {
+    static let inspectorDefaults = MosaicClip(timing: .init(startTime: 0))
+}
+
+extension StickerClip {
+    static let inspectorDefaults = StickerClip(timing: .init(startTime: 0), relativePath: "")
 }

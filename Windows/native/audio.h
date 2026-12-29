@@ -122,7 +122,7 @@ public:
         file.open(mic?"mic.wav":"system.wav",std::ios::binary); header();
         check_hresult(client->Start());
     }
-    void pull(double time, bool paused) {
+    void pull(double time, bool paused, bool muted=false) {
         if (!input) return;
         using namespace winrt;
         uint32_t available=0;
@@ -134,7 +134,7 @@ public:
             if(!paused) for(uint32_t i=0;i<n;i++) for(int c=0;c<2;c++) {
                 auto j=i*channels+(channels==1?0:c);
                 short value=0;
-                if(!(flags&AUDCLNT_BUFFERFLAGS_SILENT))
+                if(!muted && !(flags&AUDCLNT_BUFFERFLAGS_SILENT))
                     value=floating?short(std::clamp(((float*)data)[j],-1.f,1.f)*32767):((short*)data)[j];
                 packets.push_back(value);
             }

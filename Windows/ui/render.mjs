@@ -30,7 +30,10 @@ function fit(sw, sh, w, h) {
   const k = Math.min(w / sw, h / sh)
   return [sw * k, sh * k]
 }
-const srcSize = (i) => [i.videoWidth || i.naturalWidth || i.width, i.videoHeight || i.naturalHeight || i.height]
+const srcSize = (i) => [
+  i.videoWidth || i.naturalWidth || i.width,
+  i.videoHeight || i.naturalHeight || i.height,
+]
 function cover(g, img, x, y, w, h) {
   const [iw, ih] = srcSize(img),
     k = Math.max(w / iw, h / ih),
@@ -109,6 +112,7 @@ function pointer(g, x, y, u, s, progress, rot, press) {
 }
 // Match RecorderCore.ScreenProjection's X/Y/Z rotation order and camera distance.
 // Perspective-correct interpolation is performed by the rasterizer.
+import { lensShader, opticsAt, textures } from './optics.mjs'
 class Tilt {
   constructor() {
     this.c = canvas()
@@ -124,10 +128,7 @@ class Tilt {
         gl.VERTEX_SHADER,
         '#version 300 es\nin vec2 p;uniform vec3 r;uniform vec2 size;uniform float lens;out vec2 uv;void main(){uv=p;vec3 a=vec3((p-.5)*size,0.);vec3 c=cos(r),s=sin(r);a.yz=mat2(c.x,s.x,-s.x,c.x)*a.yz;a.xz=mat2(c.y,-s.y,s.y,c.y)*a.xz;a.xy=mat2(c.z,s.z,-s.z,c.z)*a.xy;gl_Position=vec4(a.xy/size*vec2(2.,-2.),0.,max(.12,1.-a.z*lens));}',
       ],
-      [
-        gl.FRAGMENT_SHADER,
-        '#version 300 es\nprecision highp float;uniform sampler2D tex;in vec2 uv;out vec4 frag;void main(){frag=texture(tex,uv);}',
-      ],
+      [gl.FRAGMENT_SHADER, lensShader],
     ]) {
       const shader = gl.createShader(type)
       gl.shaderSource(shader, src)
@@ -143,12 +144,13 @@ class Tilt {
     gl.enableVertexAttribArray(p)
     gl.vertexAttribPointer(p, 2, gl.FLOAT, false, 0, 0)
     gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
-    for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE)
+    for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T])
+      gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
     this.loc = (k) => gl.getUniformLocation(program, k)
   }
-  render(src, rx, ry, rz, lens) {
+  render(src, rx, ry, rz, lens, fx, at) {
     const gl = this.gl,
       w = src.width,
       h = src.height
@@ -158,14 +160,23 @@ class Tilt {
     gl.uniform3f(this.loc('r'), radians(rx), radians(ry), radians(rz))
     gl.uniform2f(this.loc('size'), w, h)
     gl.uniform1f(this.loc('lens'), lens / (2 * Math.max(w, h)))
+    const angle = radians(fx?.focusAngle ?? -18)
+    gl.uniform4f(this.loc('lensFx'), fx?.focusOn ? fx.depth : 0, fx?.vignetteOn ? fx.vignette : 0, 0, at)
+    gl.uniform4f(this.loc('focusFx'), fx?.focusX ?? 0.5, fx?.focusY ?? 0.5, -Math.sin(angle), Math.cos(angle))
+    gl.uniform3f(
+      this.loc('textureFx'),
+      fx ? textures.indexOf(fx.texture) : 0,
+      fx?.textureStrength ?? 0,
+      fx?.scanline ?? 0,
+    )
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src)
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
     return this.c
   }
 }
-function caption(g, text, w, h, x, y, size, color, opacity, font = 'PuHui') {
+function caption(g, text, w, h, x, y, size, color, opacity, font = 'PuHui', bold = true) {
   const lines = []
-  g.font = '600 ' + size + 'px ' + font + ', Microsoft YaHei UI, sans-serif'
+  g.font = (bold ? '600 ' : '400 ') + size + 'px ' + font + ', Microsoft YaHei UI, sans-serif'
   g.textAlign = 'center'
   g.textBaseline = 'middle'
   for (const part of text.split(/\r?\n/)) {
@@ -208,8 +219,8 @@ export function makeRenderer() {
       w = out.width,
       h = out.height,
       u = Math.min(w, h) / 1080
-    const s = p.settings,
-      seq = position(p, t),
+    const seq = position(p, t),
+      s = seq.c.crop || seq.c.scene ? { ...p.settings, ...seq.c.scene, ...seq.c.crop } : p.settings,
       a = p.assets.find((x) => x.name === seq.c.asset)
     const active = p.overlays.filter((o) => t >= o.start && t < o.end)
     const src = override || media.get(a.name)?.el
@@ -357,7 +368,12 @@ export function makeRenderer() {
     const ax = s.tiltX + (spin?.rx || 0) * strength,
       ay = s.tiltY + (spin?.ry || 0) * strength,
       az = s.tiltZ + (spin?.rz || 0) * strength
-    g.drawImage(ax || ay || az ? (tilt ??= new Tilt()).render(layer, ax, ay, az, s.perspective) : layer, 0, 0)
+    const fx = opticsAt(s, seq.c, active, z)
+    g.drawImage(
+      ax || ay || az || fx ? (tilt ??= new Tilt()).render(layer, ax, ay, az, s.perspective, fx, t) : layer,
+      0,
+      0,
+    )
     if (co.includes('手机') || co.includes('平板')) {
       l.save()
       l.fillStyle = '#080909'
@@ -460,10 +476,32 @@ export function makeRenderer() {
       }
     }
     if (cameraOnTop) camera()
+    for (const hint of active.filter((o) => o.type === '按键' && !o.hidden)) {
+      g.save()
+      g.globalAlpha = clamp((hint.opacity ?? 1) * Math.min(1, (hint.end - t) * 7, (t - hint.start) * 12))
+      caption(g, hint.text, w, h, hint.x * w, hint.y * h, Math.min(w, h) * 0.01 * hint.size, '#ffffff', 0.81)
+      g.restore()
+    }
     const lines = p.captions
       .filter((c) => c.start <= t && t < c.end)
       .map((c) => (s.showSecondary === false ? c.text.split('\n')[0] : c.text))
-    if (lines.length)
+    if (lines.length) {
+      const current = p.captions.find((c) => c.start <= t && t < c.end)
+      const amount = clamp((t - current.start) / 0.25)
+      const mode = s.captionAnimation
+      g.save()
+      if (mode === '淡入' || mode === '上浮') g.globalAlpha = amount
+      if (mode === '上浮') g.translate(0, 18 * u * (1 - amount))
+      if (mode === '弹出') {
+        const q = 1 - (1 - amount) * 0.24 * Math.cos(amount * 5)
+        g.translate(w / 2, (h * s.capHeight) / 100)
+        g.scale(q, q)
+        g.translate(-w / 2, (-h * s.capHeight) / 100)
+      }
+      if (mode === '打字')
+        lines[0] = Array.from(lines[0])
+          .slice(0, Math.ceil((t - current.start) * 18))
+          .join('')
       caption(
         g,
         lines.join('\n'),
@@ -475,7 +513,10 @@ export function makeRenderer() {
         s.capColor,
         s.capBG / 100,
         s.font,
+        s.captionBold !== false,
       )
+      g.restore()
+    }
     g.restore()
     if (out.id === 'view')
       return projection({

@@ -5,7 +5,7 @@ import SwiftUI
 /// EDT-053: placement and visibility of one Rive clip. File-declared
 /// parameters (text, numbers, colours) follow in the next step.
 struct EditorAnimationInspector: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let clipID: UUID
     @State private var declared: [AnimationFrames.DeclaredProperty] = []
 
@@ -25,7 +25,7 @@ struct EditorAnimationInspector: View {
                     .foregroundStyle(EditorTheme.tertiaryText)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                EditorInspectorSection("布局") {
+                EditorInspectorSection("布局", icon: .layout) {
                     EditorTransactionalPositionPad(
                         editorStore: editorStore,
                         title: "位置",
@@ -42,12 +42,12 @@ struct EditorAnimationInspector: View {
                             .foregroundStyle(EditorTheme.secondaryText)
                     }
                 }
-                EditorInspectorSection("外观") {
+                EditorInspectorSection("外观", icon: .halfCircle) {
                     clipSlider("不透明度", \.opacity, 0...1)
                 }
                 if clip.soundtrack != nil {
-                    EditorInspectorSection("声音") {
-                        timelineSlider(editorStore, "音量", 0...1, format: .percent,
+                    EditorInspectorSection("声音", icon: .speaker) {
+                        timelineSlider(editorStore, "音量", 0...1, resetValue: 1, format: .percent,
                             get: { $0.animationClips.first { $0.id == clipID }?.soundtrack?.volume ?? 1 },
                             set: { timeline, value in
                                 guard let i = timeline.animationClips.firstIndex(where: { $0.id == clipID }) else { return }
@@ -59,7 +59,7 @@ struct EditorAnimationInspector: View {
                     EditorMotionElementsSection(editorStore: editorStore, target: .overlay(clipID))
                 }
                 if !declared.isEmpty {
-                    EditorInspectorSection("动效参数") {
+                    EditorInspectorSection("动效参数", icon: .sliders) {
                         ForEach(declared) { property in propertyControl(property, clip: clip) }
                     }
                 }
@@ -110,7 +110,7 @@ struct EditorAnimationInspector: View {
     private func clipSlider(_ title: String, _ keyPath: WritableKeyPath<AnimationClip, Double>,
                             _ range: ClosedRange<Double>) -> some View {
         let id = clipID
-        return timelineSlider(editorStore, title, range, format: .percent,
+        return timelineSlider(editorStore, title, range, resetValue: keyPath == \.width ? 0.5 : 1, format: .percent,
             get: { $0.animationClips.first { $0.id == id }?[keyPath: keyPath] ?? 0 },
             set: { timeline, value in
                 guard let i = timeline.animationClips.firstIndex(where: { $0.id == id }) else { return }
@@ -180,7 +180,7 @@ struct EditorAnimationInspector: View {
 /// EDT-071: the fields a main-track HTML motion declares (title, date,
 /// colours…). Edits change the live page at once; nothing is re-rendered.
 struct EditorInsertedMotionFields: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let segmentID: UUID
     @State private var declared: [AnimationFrames.DeclaredProperty] = []
 
@@ -265,13 +265,13 @@ struct EditorInsertedMotionFields: View {
 
 /// EDT-073: the element list of the motion being edited on the canvas.
 struct EditorMotionElementsSection: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     @ObservedObject private var editor = MotionElementEditor.shared
     let target: MotionElementTarget
 
     var body: some View {
         if editor.target == target {
-            EditorInspectorSection("画面元素") {
+            EditorInspectorSection("画面元素", icon: .stack) {
                 MotionElementInspector(editorStore: editorStore, editor: editor, target: target)
             }
         }

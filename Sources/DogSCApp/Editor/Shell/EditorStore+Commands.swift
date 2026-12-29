@@ -4,6 +4,17 @@ import RecorderCore
 
 @MainActor
 extension EditorStore {
+    /// The output shape belongs to the programme. Never round-trip these
+    /// two fields through a resolved scene: that would create (or overwrite)
+    /// an appearance override on the occurrence under the playhead.
+    func changeProgrammeAspect(_ ratio: CanvasAspectRatio, custom: CanvasCustomAspectRatio? = nil) throws {
+        var canvas = project.canvas
+        canvas.aspectRatio = ratio
+        if let custom { canvas.customAspectRatio = custom }
+        guard let command = ProjectCommand.replacingCanvas(in: project, with: canvas) else { return }
+        try perform(command, actionName: "调整画布比例")
+    }
+
     func replaceCanvas(with style: CanvasStyle, actionName: String? = nil) throws {
         if let id = sceneEditingSegmentID, project.timeline.recordingSegment(id: id) != nil {
             var presented = sceneEditingProject
@@ -223,21 +234,24 @@ extension EditorStore {
             startTime: safeStart,
             duration: min(wanted, outputDuration - safeStart)
         )
-        var clip = AnimationClip(
-            timing: timing,
-            sourcePath: sourcePath,
-            position: position, width: width ?? (isHTML ? 1 : 0.5),
-            layerIndex: project.timeline.visualLayer(for: timing)
-        )
-        // The marked in point is where the motion starts playing from.
-        clip.soundtrack = try HTMLMotion.placementSound(at: sourcePath, override: sound)
-        clip.cameraSlot = HTMLMotion.cameraSlot(at: sourcePath)
-        clip.timeOffset = max(sourceRange?.lowerBound ?? 0, 0)
+        let clip = try Self.makeAnimationClip(path: sourcePath, timing: timing,
+            layer: project.timeline.visualLayer(for: timing), sourceStart: sourceRange?.lowerBound ?? 0,
+            position: position, width: width ?? (isHTML ? 1 : 0.5), sound: sound)
         var timeline = project.timeline
         timeline.animationClips.append(clip)
         try replaceTimeline(with: timeline, actionName: actionName)
         selection = .animation(clip.id)
         return clip.id
+    }
+
+    static func makeAnimationClip(path: String, timing: OverlayTiming, layer: Int, sourceStart: TimeInterval,
+                                  position: NormalizedPoint = .init(x: 0.5, y: 0.5),
+                                  width: Double = 1, sound: URL? = nil) throws -> AnimationClip {
+        var clip = AnimationClip(timing: timing, sourcePath: path, position: position, width: width, layerIndex: layer)
+        clip.soundtrack = try HTMLMotion.placementSound(at: path, override: sound)
+        clip.cameraSlot = HTMLMotion.cameraSlot(at: path)
+        clip.timeOffset = max(sourceStart, 0)
+        return clip
     }
 
     static func animationStart(_ time: TimeInterval, outputDuration: TimeInterval) -> TimeInterval {
@@ -253,6 +267,8 @@ extension EditorStore {
     func removeOverlay(_ target: EditorTimelineDeleteTarget, actionName: String = "删除叠加内容") throws {
         var timeline = project.timeline
         switch target {
+        case let .screenEffect(id):
+            timeline.screenEffectClips.removeAll { $0.id == id }
         case let .mosaic(id):
             timeline.mosaicClips.removeAll { $0.id == id }
         case let .sticker(id):
@@ -268,8 +284,11 @@ extension EditorStore {
         default:
             return
         }
-        guard timeline != project.timeline else { return }
-        try replaceTimeline(with: timeline, actionName: actionName)
+        if timeline != project.timeline {
+            try replaceTimeline(with: timeline, actionName: actionName)
+        }
+        // A second deferred delete may find the clip already gone. Clear
+        // only that stale selection, without making another undo entry.
         if EditorTimelineDeleteTarget(selection: selection) == target { selection = .canvas }
     }
 
@@ -379,6 +398,8 @@ extension EditorStore {
     }
 
     func insertScreenMotion(_ clip: ScreenMotionClip, actionName: String? = nil) throws {
+        var clip = clip
+        if !Self.isAgentMutation, clip.lensOverride == nil { clip.lensOverride = lensForNewShot }
         let timeline = try ProjectTimelineEditing.insertingScreenMotion(clip, in: project.timeline)
         try replaceTimeline(with: timeline, actionName: actionName ?? "添加屏幕 3D")
     }
@@ -421,6 +442,10 @@ extension EditorStore {
     }
 
     func insertZoom(_ clip: ZoomAnimationClip, actionName: String? = nil) throws {
+        var clip = clip
+        if !Self.isAgentMutation, clip.target == .recording, clip.lensOverride == nil {
+            clip.lensOverride = lensForNewShot
+        }
         try perform(ProjectCommand.insertingZoom(clip, in: project), actionName: actionName)
     }
 

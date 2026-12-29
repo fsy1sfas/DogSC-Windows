@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import Observation
 import RecorderCore
 
 /// Versioned, immutable media inputs captured when one editor generation is
@@ -40,9 +41,11 @@ struct EditorSessionMediaInputs: Equatable, Sendable {
 struct EditorProjectIdentity: Equatable, Sendable {
     static let defaultProjectTitle = "未命名录制"
 
+    let packageURL: URL?
     let packageTitle: String?
 
     init(packageURL: URL?) {
+        self.packageURL = packageURL
         let title = packageURL?
             .deletingPathExtension()
             .lastPathComponent
@@ -101,11 +104,11 @@ struct EditorWallpaperResolver: Sendable {
 
 /// Narrow observable bridge for state and commands owned by the application
 /// shell. Editor views observe this adapter, never the recording AppModel.
-@MainActor
-final class EditorHostActions: ObservableObject {
-    @Published private(set) var persistenceStatus: ProjectPersistenceStatus
-    @Published private(set) var errorMessage: String?
-    @Published private(set) var errorRevision: UInt64 = 0
+@MainActor @Observable
+final class EditorHostActions {
+    private(set) var persistenceStatus: ProjectPersistenceStatus
+    private(set) var errorMessage: String?
+    private(set) var errorRevision: UInt64 = 0
 
     private let openProjectAction: () -> Void
     /// EDT-054: copies a bin image into the project for use as a sticker.
@@ -121,7 +124,7 @@ final class EditorHostActions: ObservableObject {
     private let revealProjectAction: () -> Void
     private let exportSourceMediaAction: () -> Void
     private let renameProjectAction: (String) -> URL?
-    private var subscriptions = Set<AnyCancellable>()
+    @ObservationIgnored private var subscriptions = Set<AnyCancellable>()
 
     init(
         persistenceStatus: ProjectPersistenceStatus,
@@ -227,6 +230,7 @@ struct EditorSessionContext {
     let id: EditorSessionID
     let document: ProjectDocument
     let projectIdentity: EditorProjectIdentity
+    private(set) var playhead: EditorPlayheadHistory.Entry?
     let media: EditorSessionMediaInputs
     let exporter: VideoExporter
     let hostActions: EditorHostActions
@@ -289,9 +293,11 @@ struct EditorSessionContext {
             pointerEvents: media.pointerEvents,
             pointerEventsID: media.pointerEventsID
         )
+        request.packageURL = projectIdentity.packageURL
         request.audioClips = project.timeline.programAudioClips(audio: project.audio)
-        request.speech = project.timeline.audioClips.contains(where: \.ducksUnderSpeech)
-            ? project.timeline.subtitleCues.map(\.timing) : []
+        request.interactionSound = InteractionSoundPlan(project: project)
+        request.speech = project.timeline.speechForDucking
+        request.matchCuts = project.recordingMatchCuts
         for source in project.additionalSources {
             let cacheKey = AdditionalSourceCacheKey(
                 id: source.id,
@@ -362,9 +368,10 @@ final class EditorSessionContextProvider: ObservableObject {
             .combineLatest(model.$editorContextRevision)
             .dropFirst()
             .removeDuplicates { $0 == $1 }
-            .sink { [weak self, weak model] _ in
+            .sink { [weak self, weak model] sessionID, _ in
                 guard let self, let model else { return }
-                context = EditorSessionContext(model: model)
+                // @Published delivers the next ID before the model getter changes.
+                context = EditorSessionContext(model: model, sessionID: sessionID)
             }
     }
 }
@@ -372,8 +379,8 @@ final class EditorSessionContextProvider: ObservableObject {
 extension EditorSessionContext {
     /// The only AppModel-aware composition point. No editor view retains or
     /// observes AppModel after this immutable snapshot has been constructed.
-    init(model: AppModel) {
-        let id = EditorSessionID(rawValue: model.editorSessionID)
+    init(model: AppModel, sessionID: UUID? = nil) {
+        let id = EditorSessionID(rawValue: sessionID ?? model.editorSessionID)
         let initialPersistenceStatus = model.persistenceStatus
         let persistenceStatusUpdates = model.objectWillChange
             .compactMap { [weak model] _ -> ProjectPersistenceStatus? in
@@ -467,5 +474,44 @@ extension EditorSessionContext {
             wallpaperURLResolver: wallpaperResolver.resolve,
             projectAssetURLResolver: wallpaperResolver.resolve(relativePath:)
         )
+        if let package = projectIdentity.packageURL {
+            playhead = model.playheadHistory.entry(for: package, createdAt: document.project.createdAt)
+        }
+    }
+}
+
+
+/// Return to the last edit in this launch, without saving transient UI state
+/// into a portable project. A replacement file at the same path starts fresh.
+@MainActor
+final class EditorPlayheadHistory {
+    @MainActor
+    final class Entry {
+        fileprivate let package: URL
+        fileprivate let creation: Date
+        private(set) var time: TimeInterval = 0
+
+        fileprivate init(package: URL, creation: Date) {
+            self.package = package
+            self.creation = creation
+        }
+
+        func remember(_ position: TimeInterval, duration: TimeInterval) {
+            // A quick close while loading must not overwrite a valid position.
+            guard position.isFinite, duration.isFinite, duration > 0 else { return }
+            time = EditorPlaybackClockPolicy.clampedTime(position, duration: duration)
+        }
+    }
+
+    private var recent: [Entry] = []
+
+    func entry(for package: URL, createdAt: Date) -> Entry {
+        let url = package.standardizedFileURL
+        let entry = recent.first { $0.package == url && $0.creation == createdAt }
+            ?? Entry(package: url, creation: createdAt)
+        recent.removeAll { $0.package == url }
+        recent.insert(entry, at: 0)
+        if recent.count > 20 { recent.removeLast() }
+        return entry
     }
 }

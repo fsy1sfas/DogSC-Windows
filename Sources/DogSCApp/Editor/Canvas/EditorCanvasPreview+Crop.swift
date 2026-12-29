@@ -3,93 +3,14 @@ import RecorderCore
 import SwiftUI
 
 extension CanvasPreview {
-    func cropEditor(canvasSize: CGSize, sourceAspect: CGFloat) -> some View {
-        let available = CGSize(
-            width: max(canvasSize.width - 36, 2),
-            height: max(canvasSize.height - 36, 2)
-        )
-        let sourceSize = aspectFittedSize(aspectRatio: sourceAspect, inside: available)
-        let sourceOrigin = CGPoint(
-            x: (canvasSize.width - sourceSize.width) / 2,
-            y: (canvasSize.height - sourceSize.height) / 2
-        )
-        let crop = cropDraft.clamped()
-        let selectionRect = CGRect(
-            x: sourceOrigin.x + CGFloat(crop.x) * sourceSize.width,
-            y: sourceOrigin.y + CGFloat(crop.y) * sourceSize.height,
-            width: CGFloat(crop.width) * sourceSize.width,
-            height: CGFloat(crop.height) * sourceSize.height
-        )
-        let isDragging = cropDragOrigin != nil
-        return ZStack(alignment: .topLeading) {
-            if let image = playbackController.cropStill(for: EditorCropScope.shared.segmentID) {
-                Image(nsImage: image)
-                    .resizable()
-                    .frame(width: sourceSize.width, height: sourceSize.height)
-                    .position(x: canvasSize.width / 2, y: canvasSize.height / 2)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-            cropDimming(sourceOrigin: sourceOrigin, sourceSize: sourceSize, selection: selectionRect)
-
-            Rectangle()
-                .fill(Color.clear)
-                .contentShape(Rectangle())
-                // Rule of thirds appears only while the frame is moving.
-                .overlay {
-                    Path { path in
-                        for fraction in [1.0 / 3.0, 2.0 / 3.0] {
-                            path.move(to: CGPoint(x: selectionRect.width * fraction, y: 0))
-                            path.addLine(to: CGPoint(x: selectionRect.width * fraction, y: selectionRect.height))
-                            path.move(to: CGPoint(x: 0, y: selectionRect.height * fraction))
-                            path.addLine(to: CGPoint(x: selectionRect.width, y: selectionRect.height * fraction))
-                        }
-                    }
-                    .stroke(.white.opacity(isDragging ? 0.42 : 0), lineWidth: 0.5)
-                    .animation(SpringMotion.hover, value: isDragging)
-                    .allowsHitTesting(false)
-                }
-                .overlay {
-                    Rectangle()
-                        .strokeBorder(EditorTheme.accent, lineWidth: 1.5)
-                        .shadow(color: .black.opacity(0.25), radius: 1)
-                        .allowsHitTesting(false)
-                }
-                .frame(width: selectionRect.width, height: selectionRect.height)
-                .position(x: selectionRect.midX, y: selectionRect.midY)
-                .gesture(cropMoveGesture(sourceSize: sourceSize))
-                .editorCursor(.openHand)
-                // Canvas dragging remains the direct-manipulation path. The
-                // margin fields in the inspector are the precise
-                // keyboard/VoiceOver path, so this mouse-only layer must not
-                // become an inert accessibility stop.
-                .accessibilityHidden(true)
-
-            ForEach(CropHandle.allCases, id: \.self) { handle in
-                cropHandle(handle, in: selectionRect, sourceSize: sourceSize)
-            }
-
-            if isDragging {
-                EditorCanvasPill {
-                    Text(EditorCropGeometry.pixelSizeText(crop, source: sourcePixelSize))
-                        .font(.appUI(size: 12, weight: .semibold).monospacedDigit())
-                }
-                .position(cropSizeChipPosition(for: selectionRect, canvasSize: canvasSize))
-                .allowsHitTesting(false)
-                .transition(.opacity)
-            }
-        }
-        .animation(SpringMotion.micro, value: isDragging)
-        .frame(width: canvasSize.width, height: canvasSize.height)
+    func cropSourceSize(for canvas: CGSize) -> CGSize {
+        let bounds = CGSize(width: max(canvas.width - 22, 2), height: max(canvas.height - 22, 2))
+        return aspectFittedSize(aspectRatio: sourceAspectRatio, inside: bounds)
     }
 
-    /// Below the frame when there is room, otherwise above it, otherwise
-    /// just inside its bottom edge.
-    func cropSizeChipPosition(for rect: CGRect, canvasSize: CGSize) -> CGPoint {
-        let x = min(max(rect.midX, 60), max(canvasSize.width - 60, 60))
-        if rect.maxY + 34 <= canvasSize.height { return CGPoint(x: x, y: rect.maxY + 20) }
-        if rect.minY - 34 >= 0 { return CGPoint(x: x, y: rect.minY - 20) }
-        return CGPoint(x: x, y: rect.maxY - 24)
+    func cropEditor(canvasSize: CGSize) -> some View {
+        EditorCropHandles(editorStore: editorStore, canvasSize: canvasSize,
+                          sourceSize: cropSourceSize(for: canvasSize), cropDraft: cropDraft)
     }
 
     func cropSourceProject() -> RecorderProject {
@@ -139,6 +60,125 @@ extension CanvasPreview {
         )
     }
 
+    func aspectFittedSize(aspectRatio: CGFloat, inside bounds: CGSize) -> CGSize {
+        let safeAspect = max(aspectRatio, 0.01)
+        if bounds.width / max(bounds.height, 1) > safeAspect {
+            return CGSize(width: bounds.height * safeAspect, height: bounds.height)
+        }
+        return CGSize(width: bounds.width, height: bounds.width / safeAspect)
+    }
+}
+
+/// Transform the existing raw monitor (including the decoder's exact still),
+/// so previewing a crop never creates a new player or changes the inspector.
+struct EditorCropViewport {
+    let scale: CGFloat
+    let translation: CGSize
+    let size: CGSize
+
+    init(box: NormalizedCrop?, source: CGSize) {
+        guard let box else {
+            scale = 1
+            translation = .zero
+            size = source
+            return
+        }
+        let crop = box.clamped()
+        let fit = 1 / max(crop.width, crop.height)
+        scale = fit
+        size = CGSize(width: source.width * crop.width * fit, height: source.height * crop.height * fit)
+        translation = CGSize(
+            width: (0.5 - crop.x - crop.width / 2) * source.width * fit,
+            height: (0.5 - crop.y - crop.height / 2) * source.height * fit)
+    }
+}
+
+/// Only this layer observes the pointer. The frame, decoder and viewport
+/// above it are independent of the rectangle until the stroke ends.
+private struct EditorCropHandles: View {
+    let editorStore: EditorStore
+    let canvasSize: CGSize
+    let sourceSize: CGSize
+    let cropDraft: NormalizedCrop
+    @GestureState private var cropPointerActive = false
+    private var sourcePixelSize: CGSize { editorStore.cropSession.sourceSize }
+
+    var body: some View {
+        let sourceOrigin = CGPoint(
+            x: (canvasSize.width - sourceSize.width) / 2,
+            y: (canvasSize.height - sourceSize.height) / 2
+        )
+        let crop = (editorStore.cropSession.liveCrop ?? cropDraft).clamped()
+        let selectionRect = CGRect(
+            x: sourceOrigin.x + CGFloat(crop.x) * sourceSize.width,
+            y: sourceOrigin.y + CGFloat(crop.y) * sourceSize.height,
+            width: CGFloat(crop.width) * sourceSize.width,
+            height: CGFloat(crop.height) * sourceSize.height
+        )
+        let isDragging = cropPointerActive
+        let showGrid = editorStore.cropSession.showsGrid && min(selectionRect.width, selectionRect.height) > 36
+        return ZStack(alignment: .topLeading) {
+            cropDimming(sourceOrigin: sourceOrigin, sourceSize: sourceSize, selection: selectionRect)
+
+            // The source, including the dimmed area outside the selection,
+            // stays in one coordinate space even as the selection moves.
+            Color.clear
+                .frame(width: sourceSize.width, height: sourceSize.height)
+                .contentShape(Rectangle())
+                .gesture(dragCrop(distance: 3) { _, value in
+                    EditorCropGeometry.drawn(from: CGPoint(x: value.startLocation.x - sourceOrigin.x, y: value.startLocation.y - sourceOrigin.y),
+                        to: CGPoint(x: value.location.x - sourceOrigin.x, y: value.location.y - sourceOrigin.y),
+                        in: sourceSize, source: sourcePixelSize,
+                        ratio: editorStore.cropSession.aspect.normalizedRatio(source: sourcePixelSize))
+                })
+                .editorCursor(.crosshair)
+                .position(x: canvasSize.width / 2, y: canvasSize.height / 2)
+                .accessibilityHidden(true)
+
+            Rectangle()
+                .fill(Color.clear)
+                .contentShape(Rectangle())
+                .overlay {
+                    Path { path in
+                        for fraction in [1.0 / 3.0, 2.0 / 3.0] {
+                            path.move(to: CGPoint(x: selectionRect.width * fraction, y: 0))
+                            path.addLine(to: CGPoint(x: selectionRect.width * fraction, y: selectionRect.height))
+                            path.move(to: CGPoint(x: 0, y: selectionRect.height * fraction))
+                            path.addLine(to: CGPoint(x: selectionRect.width, y: selectionRect.height * fraction))
+                        }
+                    }
+                    .stroke(.white.opacity(showGrid ? (isDragging ? 0.62 : 0.42) : 0), lineWidth: 0.65)
+                    .animation(SpringMotion.hover, value: isDragging)
+                    .allowsHitTesting(false)
+                }
+                .overlay {
+                    Rectangle()
+                        .strokeBorder(.white.opacity(0.92), lineWidth: 1)
+                        .shadow(color: .black.opacity(0.25), radius: 1)
+                        .allowsHitTesting(false)
+                }
+                .frame(width: selectionRect.width, height: selectionRect.height)
+                .position(x: selectionRect.midX, y: selectionRect.midY)
+                .gesture(cropMoveGesture(sourceSize: sourceSize))
+                .editorCursor(.openHand)
+                // Canvas dragging remains the direct-manipulation path. The
+                // margin fields in the inspector are the precise
+                // keyboard/VoiceOver path, so this mouse-only layer must not
+                // become an inert accessibility stop.
+                .accessibilityHidden(true)
+
+            ForEach(CropHandle.allCases, id: \.self) { handle in
+                cropHandle(handle, in: selectionRect, sourceSize: sourceSize)
+            }
+        }
+        .frame(width: canvasSize.width, height: canvasSize.height)
+        .coordinateSpace(name: "crop.source")
+        .onChange(of: cropPointerActive) { _, active in
+            if !active { editorStore.cropSession.finishStroke() }
+        }
+        .onDisappear { editorStore.cropSession.finishStroke() }
+    }
+
     func cropDimming(
         sourceOrigin: CGPoint,
         sourceSize: CGSize,
@@ -158,9 +198,13 @@ extension CanvasPreview {
         sourceSize: CGSize
     ) -> some View {
         let position = cropHandlePosition(handle, in: rect)
-        return CropHandleGlyph(handle: handle)
+        let hit = max(4, min(30, min(rect.width, rect.height) * 0.64))
+        let horizontal = handle == .top || handle == .bottom
+        let vertical = handle == .left || handle == .right
+        return CropHandleGlyph(handle: handle, selection: rect.size)
             .shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5)
-            .frame(width: 30, height: 30)
+            .frame(width: horizontal ? max(1, rect.width - hit) : hit,
+                   height: vertical ? max(1, rect.height - hit) : hit)
             .contentShape(Rectangle())
             .editorCursor(cropCursor(for: handle))
             .position(position)
@@ -190,39 +234,44 @@ extension CanvasPreview {
     }
 
     func cropMoveGesture(sourceSize: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 1)
-            .onChanged { value in
-                EditorDragFrameCoalescer.shared.submit {
-                if cropDragOrigin == nil { cropDragOrigin = cropDraft.clamped() }
-                guard let origin = cropDragOrigin else { return }
-                let x = min(
-                    max(origin.x + Double(value.translation.width / max(sourceSize.width, 1)), 0),
-                    1 - origin.width
-                )
-                let y = min(
-                    max(origin.y + Double(value.translation.height / max(sourceSize.height, 1)), 0),
-                    1 - origin.height
-                )
-                cropDraft = NormalizedCrop(x: x, y: y, width: origin.width, height: origin.height)
-            }
-}
-            .onEnded { _ in
-                EditorDragFrameCoalescer.shared.flush(); cropDragOrigin = nil }
+        dragCrop { origin, value in
+            let translation = value.translation
+            let w = max(sourcePixelSize.width, 1), h = max(sourcePixelSize.height, 1)
+            let dx = (translation.width * w / max(sourceSize.width, 1)).rounded() / w
+            let dy = (translation.height * h / max(sourceSize.height, 1)).rounded() / h
+            return NormalizedCrop(
+                x: min(max(origin.x + dx, 0), 1 - origin.width),
+                y: min(max(origin.y + dy, 0), 1 - origin.height),
+                width: origin.width, height: origin.height)
+        }
     }
 
     func cropResizeGesture(handle: CropHandle, sourceSize: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 0)
+        dragCrop { origin, value in
+            resizedCrop(origin, handle: handle,
+                        dx: value.translation.width / max(sourceSize.width, 1),
+                        dy: value.translation.height / max(sourceSize.height, 1))
+        }
+    }
+
+    private func dragCrop(distance: CGFloat = 1,
+                          _ resolve: @escaping (NormalizedCrop, DragGesture.Value) -> NormalizedCrop) -> some Gesture {
+        let session = editorStore.cropSession
+        return DragGesture(minimumDistance: distance, coordinateSpace: .named("crop.source"))
+            .updating($cropPointerActive) { _, active, _ in active = true }
             .onChanged { value in
-                EditorDragFrameCoalescer.shared.submit {
-                if cropDragOrigin == nil { cropDragOrigin = cropDraft.clamped() }
-                guard let origin = cropDragOrigin else { return }
-                let dx = Double(value.translation.width / max(sourceSize.width, 1))
-                let dy = Double(value.translation.height / max(sourceSize.height, 1))
-                cropDraft = resizedCrop(origin, handle: handle, dx: dx, dy: dy)
+                session.startStroke(in: editorStore)
+                guard let stroke = session.stroke, !stroke.cancelled else { return }
+                // Only a local rectangle changes. Supply the newest position
+                // to this display pass, including a reversal in direction.
+                session.update(resolve(stroke.origin, value), in: editorStore)
             }
-}
-            .onEnded { _ in
-                EditorDragFrameCoalescer.shared.flush(); cropDragOrigin = nil }
+            .onEnded { value in
+                if let stroke = session.stroke, !stroke.cancelled {
+                    session.update(resolve(stroke.origin, value), in: editorStore)
+                }
+                session.finishStroke(in: editorStore)
+            }
     }
 
     func resizedCrop(
@@ -231,23 +280,16 @@ extension CanvasPreview {
         dx: Double,
         dy: Double
     ) -> NormalizedCrop {
-        let minimumWidth = max(24 / max(Double(sourcePixelSize.width), 1), 0.02)
-        let minimumHeight = max(24 / max(Double(sourcePixelSize.height), 1), 0.02)
+        let minimumWidth = EditorCropGeometry.minimumFraction(for: sourcePixelSize.width)
+        let minimumHeight = EditorCropGeometry.minimumFraction(for: sourcePixelSize.height)
         // ⇧ while dragging a corner keeps the current shape; a locked ratio
         // from the inspector always applies.
-        let lockedRatio = EditorCropAspectLock.shared.aspect.normalizedRatio(source: sourcePixelSize)
+        let lockedRatio = editorStore.cropSession.aspect.normalizedRatio(source: sourcePixelSize)
             ?? (NSEvent.modifierFlags.contains(.shift) ? origin.width / max(origin.height, 0.0001) : nil)
-        return EditorCropGeometry.resized(
+        let result = EditorCropGeometry.resized(
             origin, handle: handle, dx: dx, dy: dy, ratio: lockedRatio,
             minimumWidth: minimumWidth, minimumHeight: minimumHeight
         )
-    }
-
-    func aspectFittedSize(aspectRatio: CGFloat, inside bounds: CGSize) -> CGSize {
-        let safeAspect = max(aspectRatio, 0.01)
-        if bounds.width / max(bounds.height, 1) > safeAspect {
-            return CGSize(width: bounds.height * safeAspect, height: bounds.height)
-        }
-        return CGSize(width: bounds.width, height: bounds.width / safeAspect)
+        return lockedRatio == nil ? EditorCropGeometry.aligned(result, source: sourcePixelSize) : result
     }
 }

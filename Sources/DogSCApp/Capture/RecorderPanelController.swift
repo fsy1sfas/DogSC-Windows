@@ -11,8 +11,8 @@ enum RecorderPanelPolicy {
     static let styleMask: NSWindow.StyleMask = [.borderless]
     /// Bootstrap sizes only. The localized content reports its intrinsic size;
     /// shadow drawing is owned by AppKit and needs no transparent canvas.
-    static let setupSize = NSSize(width: 374, height: 56)
-    static let progressSize = NSSize(width: 240, height: 48)
+    static let setupSize = NSSize(width: 358, height: 56)
+    static let progressSize = NSSize(width: 224, height: 48)
     static let savedFrameKey = "recorder.panel.last-frame"
 
     static func contentSize(
@@ -23,7 +23,7 @@ enum RecorderPanelPolicy {
         case .preparing, .finishing:
             progressSize
         case .recording:
-            NSSize(width: recordingWindowWidth(), height: 48)
+            RecorderIslandLayout.full
         case .editor, .recordingComplete:
             nil
         }
@@ -35,25 +35,6 @@ enum RecorderPanelPolicy {
         return NSSize(width: ceil(size.width), height: ceil(size.height))
     }
 
-    static func measuredWindowLayout(_ layout: RecorderIslandLayout) -> RecorderIslandLayout? {
-        guard let canvas = measuredContentSize(layout.canvasSize),
-              let placement = measuredContentSize(layout.placementSize),
-              canvas.width >= placement.width, canvas.height >= placement.height else { return nil }
-        return RecorderIslandLayout(canvasSize: canvas, placementSize: placement)
-    }
-
-    static func frame(
-        centeredOn currentFrame: NSRect,
-        layout: RecorderIslandLayout,
-        visibleFrame: NSRect?
-    ) -> NSRect {
-        // Constrain the visible capsule, not its temporary drawing margin.
-        let placement = frame(centeredOn: currentFrame,
-            contentSize: layout.placementSize, visibleFrame: visibleFrame)
-        return frame(centeredOn: placement,
-            contentSize: layout.canvasSize, visibleFrame: nil)
-    }
-
     /// Resize around the current visual center and clamp the result into the
     /// selected screen. This avoids the old left-edge anchored collapse and
     /// preserves the destination screen after a cross-display drag.
@@ -63,8 +44,10 @@ enum RecorderPanelPolicy {
         visibleFrame: NSRect?
     ) -> NSRect {
         var frame = NSRect(
-            x: currentFrame.midX - contentSize.width / 2,
-            y: currentFrame.midY - contentSize.height / 2,
+            // Preserve a point on the same pixel grid. Otherwise every
+            // even → odd → even width pair moves the bar one point.
+            x: currentFrame.minX + floor(currentFrame.width / 2) - floor(contentSize.width / 2),
+            y: currentFrame.minY + floor(currentFrame.height / 2) - floor(contentSize.height / 2),
             width: contentSize.width,
             height: contentSize.height
         )
@@ -95,17 +78,13 @@ enum RecorderPanelPolicy {
 @MainActor
 final class RecorderPanelController: NSObject, NSWindowDelegate {
     private let model: AppModel
-    private let panel: RecorderPanel
+    private let activateApplication: @MainActor () -> Void
+    private var panel: RecorderPanel
     private let hostingView: RecorderHostingView<RecorderMainWindowRoot>
     private var hasPositionedPanel = false
     private var currentPhase: AppPhase
-    private var measuredWindowLayout: RecorderIslandLayout?
-    private var transitionSettleDeadline: CFTimeInterval = 0
-
-    var remainingTransitionSettleTime: TimeInterval {
-        guard panel.isVisible else { return 0 }
-        return max(0, transitionSettleDeadline - CACurrentMediaTime())
-    }
+    private var measuredSize: CGSize?
+    private let motion = RecorderPanelMotion()
     private var contentPresentationRevision: UInt64 = 0
     private var selectionIsActive = false
     private var selectionSource: RecorderSourceMode?
@@ -116,30 +95,24 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         category: "recorder-panel"
     )
 
-    init(model: AppModel) {
+    init(model: AppModel, activateApplication: @escaping @MainActor () -> Void = {
+        NSApp.activate()
+    }) {
         self.model = model
+        self.activateApplication = activateApplication
         currentPhase = model.phase
         let initialSize = RecorderPanelPolicy.contentSize(
             for: model.phase)
             ?? RecorderPanelPolicy.setupSize
         hostingView = RecorderHostingView(
-            rootView: RecorderMainWindowRoot(
-                model: model,
-                phase: model.phase,
-                presentationRevision: 0,
-                acceptsMeasurement: { false }
-            )
+            rootView: RecorderMainWindowRoot(model: model, phase: model.phase)
         )
-        panel = RecorderPanel(
-            contentRect: NSRect(origin: .zero, size: initialSize),
-            styleMask: [RecorderPanelPolicy.styleMask, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
+        hostingView.sizingOptions = []
+        panel = RecorderPanel(frame: NSRect(origin: .zero, size: initialSize), activates: model.phase == .setup)
         super.init()
         contentPresentationRevision &+= 1
         hostingView.rootView = makeRoot(for: model.phase)
-        configurePanel(initialSize: initialSize)
+        configurePanel()
     }
 
     var window: NSPanel { panel }
@@ -148,48 +121,66 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         currentPhase == .setup && selectionIsActive && selectionSource != .device
     }
 
-    private func makeRoot(for phase: AppPhase) -> RecorderMainWindowRoot {
-        let revision = contentPresentationRevision
-        return RecorderMainWindowRoot(model: model, phase: phase,
-            presentationRevision: revision,
-            onWindowLayoutChange: { [weak self] layout in
-                self?.resizeContent(to: layout, for: phase, revision: revision)
-            },
-            acceptsMeasurement: { [weak self] in
-                guard let self else { return false }
-                return revision == self.contentPresentationRevision
-                    && phase == self.currentPhase
-            })
+    private func focusSetupForInteraction() {
+        guard currentPhase == .setup, model.phase == .setup, !selectionIsActive,
+              !model.captureSetup.isPresentingSelection, !model.cameraStudioIsPresented,
+              !model.showsRequiredPermissionGate, !AppDialogPresenter.isPresenting,
+              panel.isVisible, !panel.ignoresMouseEvents, panel.attachedSheet == nil,
+              NSApp.modalWindow == nil else { return }
+        // A scroll over the source picker doesn't produce a mouse-down.
+        // Key focus alone doesn't tell us who owns the system menu.
+        if !NSRunningApplication.current.ownsMenuBar { activateApplication() }
+        if !panel.isKeyWindow { panel.makeKey() }
     }
 
-    private func resizeContent(
-        to requested: RecorderIslandLayout,
-        for phase: AppPhase,
-        revision: UInt64
-    ) {
-        guard revision == contentPresentationRevision, phase == currentPhase,
-              RecorderPanelPolicy.contentSize(for: phase) != nil,
-              let layout = RecorderPanelPolicy.measuredWindowLayout(requested) else { return }
-        measuredWindowLayout = layout
-        let destination = RecorderPanelPolicy.frame(
-            centeredOn: panel.frame, layout: layout,
-            visibleFrame: panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
-        )
-        guard panel.frame != destination else { return }
-        panel.contentMinSize = layout.canvasSize
-        panel.contentMaxSize = layout.canvasSize
-        // Preserve the host, focus, press state and current screen. This runs
-        // only for real content size changes, never for pointer drag updates.
-        panel.setFrame(destination, display: true, animate: false)
-        panel.invalidateShadow()
-        panel.refreshPointerInteraction()
+    private func transportKey(_ keyCode: UInt16) -> Bool {
+        guard !selectionIsActive, model.phase == currentPhase, !model.cameraStudioIsPresented,
+              model.errorMessage == nil, !AppDialogPresenter.isPresenting,
+              RecorderPopoverPresenter.shared.identifier == nil else { return false }
+        if currentPhase == .setup, keyCode == 53 {
+            return WindowCoordinator.hideRecorderBesideEditor()
+        }
+        switch RecorderTransportKey(phase: currentPhase, stage: model.recorderTransitionStage, keyCode: keyCode) {
+        case .begin:
+            let savedMode = UserDefaults.standard.string(forKey: RecorderSourceMode.preferenceKey) ?? ""
+            model.confirmRecorderChoice(.recorderChoice(savedMode))
+        case .skip: model.skipRecordingCountdown()
+        case .cancel: model.cancelRecordingCountdown()
+        case .pause: model.toggleRecordingPause()
+        case .stop: model.stopRecording()
+        case nil: return false
+        }
+        return true
+    }
+
+    private func makeRoot(for phase: AppPhase) -> RecorderMainWindowRoot {
+        let revision = contentPresentationRevision
+        return RecorderMainWindowRoot(model: model, phase: phase) { [weak self] size in
+            guard let self, revision == self.contentPresentationRevision, phase == self.currentPhase else { return }
+            self.resizeContent(to: size)
+        }
+    }
+
+    private func resizeContent(to reportedSize: CGSize) {
+        guard let size = RecorderPanelPolicy.measuredContentSize(reportedSize),
+              measuredSize != size else { return }
+        let old = measuredSize
+        measuredSize = size
+        guard hasPositionedPanel else { return }
+        // Use the previous destination for positioning, the visible frame
+        // for motion. Rapid reversals must not accumulate a horizontal drift.
+        var frame = motion.target ?? panel.frame
+        if let old {
+            frame.origin.x += RecorderIslandLayout.clockOffset(size) - RecorderIslandLayout.clockOffset(old)
+        }
+        let destination = RecorderPanelPolicy.frame(centeredOn: frame, contentSize: size,
+            visibleFrame: panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame)
+        motion.resize(panel, to: destination, animated: panel.isVisible && panel.alphaValue > 0)
     }
 
     func present(phase: AppPhase) {
-        let positionedFrame = hasPositionedPanel ? panel.frame : nil
         let phaseChanged = currentPhase != phase
         if phaseChanged {
-            measuredWindowLayout = nil
             contentPresentationRevision &+= 1
         }
         // Saving a corner result should return the recorder quietly while
@@ -206,17 +197,14 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
             (NSApplication.shared.delegate as? DogSCApplicationDelegate)?
                 .refreshMainMenuBindings()
         }
-        guard let fallbackSize = RecorderPanelPolicy.contentSize(
-            for: phase) else {
-            transition.hide(panel, animated: false)
+        guard let fallbackSize = RecorderPanelPolicy.contentSize(for: phase) else {
+            hide()
             return
         }
-        if phaseChanged {
-            transitionSettleDeadline = CACurrentMediaTime() + RecorderMotion.handoffSettleDuration
+        if !hidesSetupForSelection {
+            useActivatingPanel(phase == .setup && !selectionIsActive)
         }
-        let layout = measuredWindowLayout ?? .compact(fallbackSize)
-        let contentSize = layout.canvasSize
-        let keepsAnimationCanvas = phaseChanged && hasPositionedPanel && panel.isVisible
+        let contentSize = phaseChanged ? fallbackSize : measuredSize ?? fallbackSize
 
         panel.level = CaptureWindowLevelPolicy.level(for: .recorderPanel(
             phase: phase,
@@ -225,11 +213,6 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         // CaptureSurfaceFilter excludes this process's helper windows. Keep
         // the panel readable by other recorders throughout every phase.
         panel.sharingType = .readOnly
-        if !keepsAnimationCanvas && (phaseChanged || phase != .recording) {
-            panel.contentMinSize = contentSize
-            panel.contentMaxSize = contentSize
-        }
-
         if !hasPositionedPanel {
             panel.setContentSize(contentSize)
             let savedFrame = UserDefaults.standard.string(
@@ -265,33 +248,10 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
             hasPositionedPanel = true
         }
 
-        let destination = RecorderPanelPolicy.frame(
-            centeredOn: positionedFrame ?? panel.frame,
-            layout: layout,
-            visibleFrame: panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame
-        )
-
-        // Readiness updates are observed by the existing root. Replacing it
-        // inside a zero-duration transaction interrupted press/selection state.
-        if phaseChanged || (phase != .recording && panel.frame.size != destination.size) {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0
-                context.allowsImplicitAnimation = false
-                // Do not collapse to a phase's bootstrap frame before SwiftUI
-                // measures it and reserves space for the original size spring.
-                if !keepsAnimationCanvas {
-                    panel.setFrame(destination, display: false, animate: false)
-                }
-                if phaseChanged {
-                    hostingView.rootView = makeRoot(for: phase)
-                }
-                panel.contentView?.layoutSubtreeIfNeeded()
-                panel.contentView?.needsDisplay = true
-                panel.invalidateShadow()
-            }
-            CATransaction.commit()
+        if phaseChanged {
+            hostingView.rootView = makeRoot(for: phase)
+            if !panel.isVisible { resizeContent(to: fallbackSize) }
+            panel.contentView?.layoutSubtreeIfNeeded()
         }
 
         logger.info(
@@ -304,8 +264,8 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
         if phaseChanged || !panel.isVisible || panel.alphaValue < 1 {
             transition.show(panel, animated: true)
         }
-        if phase == .setup, shouldActivateSetup {
-            NSApplication.shared.activate(ignoringOtherApps: true)
+        if phase == .setup, !selectionIsActive, shouldActivateSetup {
+            activateApplication()
             panel.makeKeyAndOrderFront(nil)
         }
     }
@@ -338,6 +298,7 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
     }
 
     func hide() {
+        motion.settle()
         FirstUseTourController.controller(for: .recorder).suspend()
         transition.hide(panel, animated: false)
     }
@@ -345,19 +306,46 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
     func bringToFront() {
         guard currentPhase != .editor, !hidesSetupForSelection else { return }
         transition.show(panel, animated: !panel.isVisible)
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        activateApplication()
         panel.makeKeyAndOrderFront(nil)
     }
 
     func shutdown() {
+        motion.cancel()
+        framePersistTask?.cancel()
         RecorderPopoverPresenter.shared.dismiss()
         transition.hide(panel, animated: false)
-        panel.setIslandInteractionView(nil)
         panel.contentView = nil
         panel.close()
     }
 
-    private func configurePanel(initialSize: NSSize) {
+    // AppKit assigns the nonactivating behavior when a panel is created.
+    // Give idle setup native first-click activation, and keep one passive
+    // window from device selection through countdown, capture and finishing.
+    private func useActivatingPanel(_ activates: Bool) {
+        guard panel.activatesOnClick != activates else { return }
+        motion.settle()
+        let frame = panel.frame
+        let visible = panel.isVisible && !panel.ignoresMouseEvents
+        let wasKey = panel.isKeyWindow
+        transition.hide(panel, animated: false)
+        panel.delegate = nil
+        panel.identifier = nil
+        panel.contentView = nil
+        panel.close()
+        panel = RecorderPanel(frame: frame, activates: activates)
+        configurePanel()
+        if visible {
+            transition.show(panel, animated: false)
+            if wasKey && NSApp.isActive { panel.makeKey() }
+        }
+    }
+
+    private func configurePanel() {
+        panel.onUserInteraction = { [weak self] in self?.focusSetupForInteraction() }
+        panel.onTransportKey = { [weak self] keyCode in
+            self?.transportKey(keyCode) ?? false
+        }
         panel.identifier = recorderMainWindowIdentifier
         hostingView.autoresizingMask = [.width, .height]
         panel.contentView = hostingView
@@ -396,18 +384,21 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
             .fullScreenAuxiliary,
             .ignoresCycle,
         ]
-        panel.contentMinSize = initialSize
-        panel.contentMaxSize = initialSize
         panel.delegate = self
+    }
+
+    func windowWillMove(_ notification: Notification) {
+        // A native window drag may begin before the content gets a press.
+        // Programmatic size changes and the passive transport never activate.
+        if NSEvent.pressedMouseButtons & 1 != 0 { focusSetupForInteraction() }
+        motion.settle()
     }
 
     func windowDidMove(_ notification: Notification) {
         guard hasPositionedPanel, notification.object as? NSWindow === panel else { return }
-        panel.refreshPointerInteraction()
-        let savedFrame = measuredWindowLayout.map {
-            RecorderPanelPolicy.frame(centeredOn: panel.frame,
-                contentSize: $0.placementSize, visibleFrame: nil)
-        } ?? panel.frame
+        guard motion.target == nil else { return }
+        var savedFrame = panel.frame
+        savedFrame.origin.x -= RecorderIslandLayout.clockOffset(savedFrame.size)
         framePersistTask?.cancel()
         framePersistTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(250))
@@ -420,21 +411,52 @@ final class RecorderPanelController: NSObject, NSWindowDelegate {
     }
 }
 
+enum RecorderTransportKey {
+    case begin, skip, cancel, pause, stop
+
+    init?(phase: AppPhase, stage: RecorderTransitionStage, keyCode: UInt16) {
+        switch (phase, keyCode) {
+        case (.setup, 36), (.setup, 76), (.setup, 49): self = .begin
+        case (.preparing, 36), (.preparing, 76), (.preparing, 53):
+            guard case .countdown = stage else { return nil }
+            self = keyCode == 53 ? .cancel : .skip
+        case (.recording, 49): self = .pause
+        case (.recording, 36), (.recording, 76): self = .stop
+        default: return nil
+        }
+    }
+}
+
 final class RecorderPanel: NSPanel {
-    private lazy var pointerRegion = RecorderPanelPointerRegion(window: self)
-
-    func setPointerInteractionEnabled(_ enabled: Bool) {
-        pointerRegion.setEnabled(enabled)
+    convenience init(frame: NSRect, activates: Bool) {
+        let mask = RecorderPanelPolicy.styleMask
+        self.init(contentRect: frame, styleMask: activates ? mask : mask.union(.nonactivatingPanel),
+                  backing: .buffered, defer: false)
     }
 
-    func setIslandInteractionView(_ view: NSView?) {
-        pointerRegion.setIslandView(view)
+    var onUserInteraction: (() -> Void)?
+    var onTransportKey: ((UInt16) -> Bool)?
+    weak var editorShortcut: RecorderEditorShortcut.Anchor?
+
+    // Preserve the original press for the control or WindowDragGesture.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, event.window === self { onUserInteraction?() }
+        super.sendEvent(event)
     }
 
-    func refreshPointerInteraction() {
-        pointerRegion.refresh()
+    /// Only unhandled keys from this window are transport commands. Never
+    /// observe a bare Return or Space in the app the user is recording.
+    override func keyDown(with event: NSEvent) {
+        guard event.window === self, isKeyWindow, attachedSheet == nil, NSApp.modalWindow == nil,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              [36, 49, 53, 76].contains(event.keyCode),
+              !event.targetsPresentedContent, !(firstResponder is NSText), !(firstResponder is NSTextField)
+        else { return super.keyDown(with: event) }
+        guard !event.isARepeat else { return }
+        if onTransportKey?(event.keyCode) != true { super.keyDown(with: event) }
     }
 
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
+    var activatesOnClick: Bool { !styleMask.contains(.nonactivatingPanel) }
+    override var canBecomeMain: Bool { activatesOnClick }
 }

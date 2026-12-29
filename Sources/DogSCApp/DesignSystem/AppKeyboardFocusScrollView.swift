@@ -24,6 +24,7 @@ final class AppScrollPosition {
 /// and controls outside this scroll view keep their existing behavior.
 struct AppKeyboardFocusScrollView<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var focus = AppKeyboardScrollFocus()
     private let content: Content
     private let savedPosition: AppScrollPosition?
 
@@ -45,11 +46,11 @@ struct AppKeyboardFocusScrollView<Content: View>: View {
                         }
                     }
             }
-                .environment(\.appKeyboardFocusScrollEnabled, true)
-                .overlayPreferenceValue(AppKeyboardFocusScrollTargetKey.self) { target in
+                .environment(\.appKeyboardScrollFocus, focus)
+                .overlay {
                     GeometryReader { viewport in
                         let request = AppKeyboardFocusScrollRequest(
-                            target: target,
+                            target: focus.target,
                             viewportSize: viewport.size
                         )
                         Color.clear
@@ -63,7 +64,7 @@ struct AppKeyboardFocusScrollView<Content: View>: View {
                                 // Let layout finish registering the target first.
                                 await Task.yield()
                                 guard !Task.isCancelled else { return }
-                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                                withAnimation(reduceMotion ? nil : SpringMotion.fade) {
                                     proxy.scrollTo(target)
                                 }
                             }
@@ -209,41 +210,55 @@ extension View {
     }
 }
 
-private struct AppKeyboardFocusScrollEnabledKey: EnvironmentKey {
-    static let defaultValue = false
-}
+/// Only the control gaining or losing keyboard focus needs to report it.
+/// A preference aggregated over the entire inspector also ran for layout,
+/// selection and pointer-only updates. Ignore late blur from the old target.
+@MainActor @Observable
+final class AppKeyboardScrollFocus {
+    private(set) var target: UUID?
 
-private extension EnvironmentValues {
-    var appKeyboardFocusScrollEnabled: Bool {
-        get { self[AppKeyboardFocusScrollEnabledKey.self] }
-        set { self[AppKeyboardFocusScrollEnabledKey.self] = newValue }
+    func update(_ id: UUID, focused: Bool) {
+        if focused { target = id }
+        else if target == id { target = nil }
     }
 }
 
-private struct AppKeyboardFocusScrollTargetKey: PreferenceKey {
-    static var defaultValue: UUID? { nil }
+private struct AppKeyboardScrollFocusKey: EnvironmentKey {
+    static let defaultValue: AppKeyboardScrollFocus? = nil
+}
 
-    static func reduce(value: inout UUID?, nextValue: () -> UUID?) {
-        if let target = nextValue() { value = target }
+private extension EnvironmentValues {
+    var appKeyboardScrollFocus: AppKeyboardScrollFocus? {
+        get { self[AppKeyboardScrollFocusKey.self] }
+        set { self[AppKeyboardScrollFocusKey.self] = newValue }
+    }
+}
+
+/// Reveal a newly opened group inside the existing scroll owner, then
+/// release the request so manual scrolling and focus changes stay independent.
+extension View {
+    func appRevealWhenExpanded(_ expanded: Bool) -> some View {
+        modifier(AppKeyboardFocusScrollTarget(isFocused: expanded, requiresKeyboard: false))
     }
 }
 
 private struct AppKeyboardFocusScrollTarget: ViewModifier {
-    @Environment(\.appKeyboardFocusScrollEnabled) private var isScrollEnabled
+    @Environment(\.appKeyboardScrollFocus) private var focus
     @Environment(\.appShowsKeyboardFocus) private var showsKeyboardFocus
     @Environment(\.isEnabled) private var isEnabled
     @State private var targetID = UUID()
     let isFocused: Bool
+    var requiresKeyboard = true
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if isScrollEnabled {
+        if let focus {
             content
                 .id(targetID)
-                .preference(
-                    key: AppKeyboardFocusScrollTargetKey.self,
-                    value: isFocused && showsKeyboardFocus && isEnabled ? targetID : nil
-                )
+                .onChange(of: isFocused && (!requiresKeyboard || showsKeyboardFocus) && isEnabled, initial: true) { _, active in
+                    focus.update(targetID, focused: active)
+                }
+                .onDisappear { focus.update(targetID, focused: false) }
         } else {
             content
         }

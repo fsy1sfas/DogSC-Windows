@@ -16,11 +16,12 @@ struct EditorParameterGroup<Content: View>: View {
 /// One audio channel: icon and name, a volume rail with an editable value,
 /// and a mute toggle. Same row grammar as every other parameter.
 struct EditorMixerStrip: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let title: String
     let icon: AppLineIcon.Kind
     let detail: String
     let volume: Binding<Double>
+    let resetValue: Double
     let isMuted: Binding<Bool>
     let commandScope: EditorInteractionCommandScope
     let accessibilityStem: String
@@ -36,6 +37,7 @@ struct EditorMixerStrip: View {
                 title: title,
                 value: volume,
                 range: 0...1,
+                resetValue: resetValue,
                 commandScope: commandScope,
                 format: .percent,
                 accessibilityTitle: String(format: appLocalized("%@音量"), appLocalized(title)),

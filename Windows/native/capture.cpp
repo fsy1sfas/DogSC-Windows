@@ -1,4 +1,4 @@
-// Windows counterpart to DogSCApp/Capture. No keyboard logging. Target selection
+// Windows counterpart to DogSCApp/Capture. Optional hint IDs only. Target selection
 // is performed by the UI; this child stops if the control pipe goes away.
 #include <windows.h>
 #include <dwmapi.h>
@@ -24,7 +24,7 @@ using namespace winrt::Windows::Graphics::DirectX;
 using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
 using Clock=std::chrono::steady_clock;
 using namespace std::chrono_literals;
-static std::atomic<bool> stopping=false, paused=false;
+static std::atomic<bool> stopping=false, paused=false, muted=false;
 static std::atomic<int> marks=0;
 static double seconds(Clock::duration d) {return std::chrono::duration<double>(d).count();}
 
@@ -163,7 +163,7 @@ static int run(int argc,wchar_t** argv) {
     if(argc<12)return 2;
     HWND toolbar=argc>14?(HWND)(uintptr_t)_wcstoui64(argv[14],nullptr,10):nullptr;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    if(argc>18){
+    if(argc>18 && _wcstoui64(argv[18],nullptr,10)){
         auto backdrop=(HWND)(uintptr_t)_wcstoui64(argv[18],nullptr,10);
         HWND desktop=nullptr;
         EnumWindows([](HWND w,LPARAM param)->BOOL{
@@ -214,6 +214,8 @@ static int run(int argc,wchar_t** argv) {
     std::thread([](){
         for(int c;(c=getchar())!=EOF;){
             if(c=='q')break;
+            if(c=='s')muted=true;
+            if(c=='u')muted=false;
             if(c=='p')paused=true;
             if(c=='r')paused=false;
             if(c=='m')++marks;
@@ -224,13 +226,19 @@ static int run(int argc,wchar_t** argv) {
     auto last=Clock::now(),begin=last;
     bool ready=false,wasPaused=false;
     PointerClock pointer;
+    const bool showHints=argc>19 && arg(19)==1;
+    // The stream stores presentation IDs only. No raw input, keyboard hooks,
+    // character data or clipboard access. A moving editing caret is a typing cue.
+    POINT lastCaret{}; HWND lastOwner=nullptr; int lastCommand=0;
+    double lastActivity=-1;
     double t=0,nextPoll=0,nextFlush=1;
     while(!stopping) {
         auto now=Clock::now();
         const bool pause=paused.load();
         if(ready&&!pause&&!wasPaused)t+=seconds(now-last);
+        if(ready&&pause!=wasPaused)std::cout<<"sync "<<std::setprecision(10)<<t<<" "<<int(pause)<<std::endl;
         last=now; wasPaused=pause;
-        try{system.pull(t,pause||!ready);mic.pull(t,pause||!ready);}
+        try{system.pull(t,pause||!ready);mic.pull(t,pause||!ready,muted.load());}
         catch(const winrt::hresult_error&){
             if(!ready)throw;
             std::cout<<"audioLost"<<std::endl;
@@ -271,7 +279,7 @@ static int run(int argc,wchar_t** argv) {
             }
         }
         if(!ready&&seconds(now-begin)>10)throw hresult_error(E_FAIL,L"Capture timed out");
-        if(!ready||pause){Sleep(4);continue;}
+        if(!ready||pause){lastOwner=nullptr;lastCommand=0;Sleep(4);continue;}
         if(t>=nextPoll) {
             POINT p; GetCursorPos(&p);
             p.x-=anchor.x+x; p.y-=anchor.y+y;
@@ -280,6 +288,33 @@ static int run(int argc,wchar_t** argv) {
             const bool blocked=(window&&under!=window)||(toolbar&&under==toolbar);
             const auto &r=gpu.viewport;
             pointer.sample(events,t,p.x,p.y,gpu.inputW,gpu.inputH,w,h,r.left,r.top,r.right,r.bottom,blocked,a,b);
+            if(showHints){
+                HWND focus=GetForegroundWindow();
+                GUITHREADINFO info{sizeof(GUITHREADINFO)};
+                RECT area={anchor.x+x,anchor.y+y,anchor.x+x+w,anchor.y+y+h},bounds{},intersection{};
+                bool inside=window ? (focus==window) :
+                    (focus && GetWindowRect(focus,&bounds)&&IntersectRect(&intersection,&area,&bounds));
+                if(inside&&focus!=toolbar&&GetGUIThreadInfo(GetWindowThreadProcessId(focus,nullptr),&info)) {
+                    POINT caret={info.rcCaret.left,info.rcCaret.top};
+                    bool valid=info.hwndCaret && ClientToScreen(info.hwndCaret,&caret) && (window||PtInRect(&area,caret));
+                    int command=0;
+                    if((GetAsyncKeyState(VK_CONTROL)&0x8000) && !(GetAsyncKeyState(VK_MENU)&0x8000)){
+                        // Only these fixed application commands can be shown.
+                        if(GetAsyncKeyState('C')&0x8000) command=6;
+                        else if(GetAsyncKeyState('V')&0x8000) command=7;
+                        else if(GetAsyncKeyState('Z')&0x8000) command=8;
+                        else if(GetAsyncKeyState('S')&0x8000) command=9;
+                        else if(GetAsyncKeyState('A')&0x8000) command=10;
+                        else if(GetAsyncKeyState('X')&0x8000) command=11;
+                    }
+                    if(command && command!=lastCommand)events<<t<<",0,0,"<<command<<"\n";
+                    else if(!command&&valid&&!a&&!b&&lastOwner==info.hwndCaret&&
+                            (lastCaret.x!=caret.x||lastCaret.y!=caret.y)&&t-lastActivity>.035){
+                        events<<t<<",0,0,5\n"; lastActivity=t;
+                    }
+                    lastCommand=command;lastOwner=valid?info.hwndCaret:nullptr;lastCaret=caret;
+                }else{lastOwner=nullptr;lastCommand=0;}
+            }
             nextPoll=t+.006;
             if(marks.exchange(0)>0)events<<t<<",0,0,4\n";
         }

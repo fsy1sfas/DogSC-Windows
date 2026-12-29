@@ -9,8 +9,11 @@ import SwiftUI
 
 struct SharedRenderedPreviewView: NSViewRepresentable {
     var presentationMode = 0
+    var holdsDisplayedFrame = false
+    var awaitingCameraFrame = false
     var assetRootURL: URL? = nil
     var motionStarts: [PreviewMotionStart] = []
+    var overlayIndex: OverlayPlaybackIndex? = nil
     let screenOutput: AVPlayerItemVideoOutput?
     let cameraOutput: AVPlayerItemVideoOutput?
     let renderTick: EditorPlaybackRenderTick?
@@ -54,6 +57,8 @@ struct SharedRenderedPreviewView: NSViewRepresentable {
 
     private func update(_ view: SharedRenderedPreviewNSView) {
         view.onSleepCoverChanged = onSleepCoverChanged
+        view.holdDisplayedFrame(holdsDisplayedFrame)
+        guard !holdsDisplayedFrame else { return }
         view.preparePresentationTransition()
         view.configurePlayback(
             controller: playbackController,
@@ -67,7 +72,7 @@ struct SharedRenderedPreviewView: NSViewRepresentable {
             semanticScene: semanticScene,
             effectPrewarmPlans: effectPrewarmPlans,
             pausedScreenImage: pausedScreenImage,
-            pausedCameraImage: pausedCameraImage,
+            pausedCameraImage: pausedCameraImage, awaitingCameraFrame: awaitingCameraFrame,
             wallpaperImage: wallpaperImage,
             wallpaperVideoURL: wallpaperVideoURL,
             sceneWallpapers: sceneWallpapers,
@@ -76,7 +81,7 @@ struct SharedRenderedPreviewView: NSViewRepresentable {
             suppressCameraContent: suppressCameraContent,
             suppressScreenContent: suppressScreenContent,
             playbackSource: playbackSource,
-            assetRootURL: assetRootURL, motionStarts: motionStarts
+            assetRootURL: assetRootURL, motionStarts: motionStarts, overlayIndex: overlayIndex
         )
         view.onCameraContentApplied = onCameraContentApplied
         view.onScreenContentApplied = onScreenContentApplied
@@ -87,6 +92,7 @@ struct SharedRenderedPreviewView: NSViewRepresentable {
 final class SharedRenderedPreviewNSView: NSView {
     weak var playbackController: EditorPlaybackController?
     private var previousPlaying: Bool?
+    private(set) var holdsDisplayedFrame = false
     private var playbackFrameProvider: SharedPreviewPlaybackFrameProvider?
     let engine = SharedPreviewEngine()
     private let windowVisibilityController = SharedPreviewWindowVisibilityController()
@@ -106,9 +112,6 @@ final class SharedRenderedPreviewNSView: NSView {
         wantsLayer = true
         layer?.masksToBounds = true
         _ = CursorAssetLibrary.renderAssets // Capture system cursor images on AppKit's thread.
-        let progress = EditorMainDelivery<EditorPlaybackRenderTick> { [weak self] tick in
-            self?.playbackController?.acceptPreviewProgress(tick)
-        }
         let presented = EditorMainDelivery<PreviewFrameReadiness> { [weak self] event in
             guard let self, self.presentationEpochID == event.epoch else { return }
             self.windowVisibilityController.previewFrameBecameReady(epochID: event.epoch)
@@ -118,7 +121,6 @@ final class SharedRenderedPreviewNSView: NSView {
                 if event.includesScreen { self.onScreenContentApplied?() }
             }
         }
-        engine.onProgress = { progress.send($0) }
         engine.onFrameReady = { presented.send($0) }
         engine.onRetired = { [weak self] request in
             EditorMainRunLoop.perform { [weak self] in
@@ -131,7 +133,7 @@ final class SharedRenderedPreviewNSView: NSView {
     private var windowResizeObservers: [NSObjectProtocol] = []
     private var isWindowLiveResizingOrZooming: Bool {
         guard let window else { return false }
-        return window.inLiveResize || EditorWindowZoomState.isAnimating(window)
+        return window.inLiveResize
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -149,11 +151,12 @@ final class SharedRenderedPreviewNSView: NSView {
         if let window {
             MotionElementEditor.onLiveDragChange = { [weak self] in self?.renderCurrentFrame() }
             let center = NotificationCenter.default
-            for name in [NSWindow.didEndLiveResizeNotification, .dogscEditorWindowDidResize] {
+            for name in [NSWindow.didEndLiveResizeNotification, NSWindow.didChangeScreenNotification] {
                 windowResizeObservers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.renderCurrentFrame() }
                 })
             }
+            input?.source?.preparation?.load.setDisplayRate(window.screen?.maximumFramesPerSecond ?? 60)
         }
     }
     func configurePlayback(controller: EditorPlaybackController?, frameProvider: SharedPreviewPlaybackFrameProvider?) {
@@ -164,6 +167,14 @@ final class SharedRenderedPreviewNSView: NSView {
             controller?.addNativeTimelineObserver(self)
         }
         playbackFrameProvider = frameProvider
+    }
+    // Retain the last Metal drawable, including its original overlays.
+    // Replaying a new edit against a retiring player flashes an unrelated
+    // clip on screen. Invalidate queued work only on entering the hold.
+    func holdDisplayedFrame(_ hold: Bool) {
+        guard holdsDisplayedFrame != hold else { return }
+        holdsDisplayedFrame = hold
+        if hold { engine.suspend(.playbackPaused) }
     }
     func preparePresentationTransition() { layer?.removeAnimation(forKey: "cropPresentation") }
     func suspendRendering() { engine.suspend() }
@@ -180,7 +191,7 @@ final class SharedRenderedPreviewNSView: NSView {
         wantsLayer = false
     }
     func renderCurrentFrame() {
-        guard var input else { return }
+        guard !holdsDisplayedFrame, var input else { return }
         // Geometry and live drag updates reuse the last scene. A pause needs
         // a new scene and tick from update(), not that scene at a new mode.
         if input.source != nil, playbackController?.isPlaying == false { return }
@@ -189,17 +200,19 @@ final class SharedRenderedPreviewNSView: NSView {
         input.backingScale = window?.backingScaleFactor ?? 2
         input.suspended = presentationIsSuspended
         input.liveDrag = MotionElementEditor.liveDrag
+        input.source?.preparation?.load.setDisplayRate(window?.screen?.maximumFramesPerSecond ?? 60)
         self.input = input
         engine.configure(input)
     }
     func update(screenOutput: AVPlayerItemVideoOutput?, cameraOutput: AVPlayerItemVideoOutput?,
                 renderTick: EditorPlaybackRenderTick?,
                 renderPlan: FrameRenderPlan, semanticScene: FrameScene, effectPrewarmPlans: [FrameRenderPlan],
-                pausedScreenImage: NSImage?, pausedCameraImage: NSImage?, wallpaperImage: NSImage?,
+                pausedScreenImage: NSImage?, pausedCameraImage: NSImage?, awaitingCameraFrame: Bool = false, wallpaperImage: NSImage?,
                 wallpaperVideoURL: URL?, sceneWallpapers: [String: EditorSceneWallpaper], defaultWallpaperKey: String?,
                 stickerImages: [String: NSImage], suppressCameraContent: Bool, suppressScreenContent: Bool,
                 playbackSource: PreviewPlaybackSource? = nil,
-                assetRootURL: URL? = nil, motionStarts: [PreviewMotionStart] = []) {
+                assetRootURL: URL? = nil, motionStarts: [PreviewMotionStart] = [],
+                overlayIndex: OverlayPlaybackIndex? = nil) {
         usedImages.removeAll(keepingCapacity: true)
         let pausedScreen = convert(pausedScreenImage), pausedCamera = convert(pausedCameraImage)
         let wallpaper = convert(wallpaperImage)
@@ -207,6 +220,7 @@ final class SharedRenderedPreviewNSView: NSView {
         let stickers = stickerImages.compactMapValues { convert($0) }
         imageCache = imageCache.filter { usedImages.contains($0.key) }
         let source = playbackSource ?? playbackController?.previewPlaybackSource
+        source?.preparation?.load.setDisplayRate(window?.screen?.maximumFramesPerSecond ?? 60)
         // Play intent arrives before the transport has finished seeking. Use
         // the paused pixels until there is a live source to replace them.
         let usesPausedFrame = source == nil && playbackController?.hoverPreviewTime == nil
@@ -219,7 +233,9 @@ final class SharedRenderedPreviewNSView: NSView {
             wallpaperVideo: wallpaperVideoURL, sceneWallpapers: wallpapers, defaultWallpaperKey: defaultWallpaperKey,
             stickers: stickers, suppressCamera: suppressCameraContent, suppressScreen: suppressScreenContent,
             liveDrag: MotionElementEditor.liveDrag, assetRootURL: assetRootURL?.standardizedFileURL, motionStarts: motionStarts,
-            isPointerPreview: playbackController?.scrubIsActive == true || playbackController?.hoverPreviewTime != nil)
+            overlayIndex: overlayIndex,
+            isPointerPreview: playbackController?.scrubIsActive == true || playbackController?.hoverPreviewTime != nil,
+            awaitingCameraFrame: usesPausedFrame && awaitingCameraFrame)
         // During native window zoom or live border drag, let CAMetalLayer
         // hardware-scale the existing crisp drawable at 0 ms instead of
         // reallocating 4K Metal textures on every animation tick.
@@ -241,14 +257,22 @@ final class SharedRenderedPreviewNSView: NSView {
 
 extension SharedRenderedPreviewNSView: EditorPlaybackTimelineObserver {
     func editorPlaybackTimelineDidUpdate(_ snapshot: EditorPlaybackTimelineSnapshot) {
+        guard !holdsDisplayedFrame else {
+            previousPlaying = snapshot.isPlaying
+            return
+        }
         if previousPlaying == true && !snapshot.isPlaying {
-            engine.suspend()
+            engine.suspend(.playbackPaused)
         } else if snapshot.isPlaying && !snapshot.isSeeking,
+                  let playbackController,
+                  input?.source == nil
+                      || input?.source?.discontinuityID != playbackController.discontinuityID
+                      || input?.source?.generation != playbackController.endpoints?.generation,
                   var currentInput = input,
-                  let liveSource = playbackController?.previewPlaybackSource,
-                  currentInput.source == nil
-                      || currentInput.source?.discontinuityID != liveSource.discontinuityID
-                      || currentInput.source?.generation != liveSource.generation {
+                  let liveSource = playbackController.previewPlaybackSource,
+                  currentInput.tick?.mediaGeneration == liveSource.generation,
+                  currentInput.screenOutput === playbackController.endpoints?.screenOutput,
+                  currentInput.cameraOutput === playbackController.endpoints?.cameraOutput {
             // Immediate handoff the instant an async seek-before-play (or live
             // seek while playing) finishes and AVPlayer starts audio, without
             // waiting for SwiftUI's next update pass to deliver CMTimebase.
@@ -257,6 +281,7 @@ extension SharedRenderedPreviewNSView: EditorPlaybackTimelineObserver {
             currentInput.paused = false
             currentInput.pausedScreen = nil
             currentInput.pausedCamera = nil
+            currentInput.awaitingCameraFrame = false
             currentInput.layer = layer as? CAMetalLayer
             currentInput.bounds = bounds
             currentInput.backingScale = window?.backingScaleFactor ?? 2

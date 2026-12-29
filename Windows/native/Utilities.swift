@@ -17,7 +17,10 @@ enum WindowsWave {
 @main struct Utilities {
     static func main(){
         do{
-            if CommandLine.arguments.count==2 && CommandLine.arguments[1]=="catalog" {
+            if CommandLine.arguments.count==3 && CommandLine.arguments[1]=="sample" {
+                guard let pcm=MotionSoundPalette.sample(named:CommandLine.arguments[2]) else {exit(2)}
+                FileHandle.standardOutput.write(pcm.withUnsafeBytes {Data($0)})
+            }else if CommandLine.arguments.count==2 && CommandLine.arguments[1]=="catalog" {
                 let data = try JSONSerialization.data(withJSONObject:AgentToolCatalog.mcpToolDictionaries(),options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes])
                 FileHandle.standardOutput.write(data)
             }else if CommandLine.arguments.count==3 && CommandLine.arguments[1]=="sound" {
@@ -30,4 +33,22 @@ enum WindowsWave {
             exit(1)
         }
     }
+}
+
+// Same interpolation as the original MediaEngine, without AVFoundation.
+enum MotionSoundScore {
+    static let rate = 24_000
+    static let defaultVolume = 0.65
+    static func frame(in pcm: [Int16], at x: Double, channels: Int) -> (Float, Float) {
+        let base = min(Int(x) * channels, pcm.count - channels)
+        let next = min(base + channels, pcm.count - channels)
+        let f = Float(x - floor(x))
+        func sample(_ c: Int) -> Float {
+            let a = Float(pcm[base + c]), b = Float(pcm[next + c])
+            return a + (b - a) * f
+        }
+        let left = sample(0)
+        return (left, channels == 1 ? left : sample(1))
+    }
+
 }

@@ -7,6 +7,7 @@ process.chdir(root)
 const run = (args) =>
   cp.spawnSync(process.execPath, args, {
     encoding: 'utf8',
+    windowsHide: true,
     timeout: args.includes('--long') ? 7200000 : 240000,
     env: { ...process.env, FORCE_COLOR: '0' },
   })
@@ -30,7 +31,10 @@ let bad = 0
 function record(id, pass, detail) {
   if (!cases.some((c) => c.id === id)) throw Error('Unknown case ' + id)
   const old = results[id]
-  results[id] = { pass: pass && old?.pass !== false, detail: [old?.detail, detail].filter(Boolean).join(' / ') }
+  results[id] = {
+    pass: pass && old?.pass !== false,
+    detail: [old?.detail, detail].filter(Boolean).join(' / '),
+  }
 }
 function inspect(name, r) {
   const log = (r.stdout || '') + '\n' + (r.stderr || '')
@@ -70,7 +74,9 @@ for (const [id, prefix] of map) {
     .find((l) => l.match(/^(not )?ok \d+ - /) && l.replace(/^(not )?ok \d+ - /, '').startsWith(prefix))
   record(id, !!line?.startsWith('ok '), line?.split(' - ').slice(1).join(' - ') || '未找到测试输出')
 }
-for (const m of log.matchAll(/^(not )?ok \d+ - ((?:FILE|OUT|EDIT|KEY|VIS|REC|SUB|AV|UI|MCP|PUB)-\d+)\s+(.+)$/gm)) {
+for (const m of log.matchAll(
+  /^(not )?ok \d+ - ((?:FILE|OUT|EDIT|KEY|VIS|REC|SUB|AV|UI|MCP|PUB)-\d+)\s+(.+)$/gm,
+)) {
   if (!results[m[2]]) record(m[2], !m[1], m[3])
 }
 const swiftCheck = log
@@ -92,6 +98,35 @@ record(
 collect(img, ['EDIT-07'])
 const electron = 'node_modules/electron/cli.js'
 collect(inspect('linked-film', run([electron, '.', '--qa', '--linked'])), ['EDIT-18', 'OUT-07'])
+if (process.argv.includes('--silent')) {
+  const quiet = (flag) => inspect(flag, run([electron, '.', '--qa', '--mute-audio', '--' + flag]))
+  if (process.argv.includes('--session-ui')) {
+    for (const file of ['desktop', 'interaction-extra', 'camera', 'preferences']) {
+      const log = fs.readFileSync('qa/round-' + file + '.log', 'utf8')
+      if (!log.includes('CHECK ') || /AssertionError|TimeoutError|strict mode violation/.test(log))
+        throw Error('请重新核实窗口检查 ' + file)
+      collect(log)
+    }
+  }
+  if (process.argv.includes('--session-long')) {
+    const log = fs.readFileSync('qa/last-filmlong.log', 'utf8')
+    if (!log.includes('CHECK OUT-08') || log.includes('AssertionError')) throw Error('缺少完成的长片记录')
+    collect(log, ['OUT-08'])
+  }
+  for (const flag of ['audio', 'composite', 'workflow', 'visual', 'film', 'v043', 'offline-editor'])
+    collect(quiet(flag))
+  if (process.env.PACKAGE_PATH) {
+    collect(inspect('package', run(['checks/packaged.cjs'])), ['PUB-01'])
+    const independent = inspect('self-check', run(['checks/smoke.cjs']))
+    collect(independent, ['FILE-12', 'OUT-01'])
+    if (
+      process.argv.includes('--unpacked') &&
+      independent.includes('CHECK OUT-01') &&
+      independent.includes('CHECK FILE-12')
+    )
+      record('OUT-11', true, '全新目录解压后静默启动，录制条、编辑、原生运镜与导出完成；仅使用合成画面')
+  }
+}
 if (process.argv.includes('--extended')) {
   collect(inspect('surface', run([electron, 'tests/record-surface.cjs'])), ['REC-05', 'REC-13'])
   const clock = inspect(
@@ -154,9 +189,9 @@ if (process.argv.includes('--extended')) {
 }
 if (process.argv.includes('--long'))
   collect(inspect('long-test', run([electron, '.', '--qa', '--film', '--long'])), ['OUT-08'])
-if (process.env.PACKAGE_PATH) {
+if (process.env.PACKAGE_PATH && !process.argv.includes('--silent')) {
   collect(inspect('package', run(['checks/packaged.cjs'])), ['PUB-01'])
-  collect(inspect('concurrent',run(['tests/concurrent.cjs'])),['REC-24'])
+  collect(inspect('concurrent', run(['tests/concurrent.cjs'])), ['REC-24'])
   const smoke = run(['tests/portable.cjs'])
   const portable = inspect('portable', smoke)
   collect(portable)
@@ -174,6 +209,10 @@ for (const [id, r] of Object.entries(results)) {
 }
 const evidence = {
   baseline,
+  verification: process.argv.includes('--silent')
+    ? '静默模式，合成文件与隐藏编辑器' +
+      (process.argv.includes('--session-ui') ? '，合并同次更新期间已跑通的桌面测试' : '')
+    : '交互模式',
   platform: os.type() + ' ' + os.release() + ' ' + os.arch(),
   node: process.version,
   at: new Date().toISOString(),

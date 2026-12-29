@@ -15,6 +15,7 @@ extension EditorView {
     }
 
     func handleEditorDisappear() {
+        EditorLibraryPanel.remember(editorStore.libraryPage)
         recordingImportTask?.cancel()
         editorStore.recordingImportGeneration &+= 1
         editorStore.requestRecordingImports = { _, _ in }
@@ -30,6 +31,7 @@ extension EditorView {
         AgentBridgeServer.shared.detach(store: editorStore)
         stylePresetTask?.cancel()
         resolveExternalAction(.windowClosing)
+        context.playhead?.remember(playbackController.latestOutputTime, duration: playbackController.duration)
         playbackController.invalidate()
         mediaSession.invalidate()
         HTMLMotionRenderer.shared.close()
@@ -55,6 +57,12 @@ extension EditorView {
         }
     }
 
+    private func focusPlacedOverlay() {
+        if let selection = editorStore.selection { editorStore.trackReveal.send(selection) }
+        editorStore.claimTimelineKeyboardFocus()
+        previewCanvasFocused = true
+    }
+
     func addMosaicAtPlayhead() {
         let insertionTime = overlayInsertionTime
         playbackController.seek(to: insertionTime, pausing: true)
@@ -63,8 +71,7 @@ extension EditorView {
                 at: insertionTime,
                 outputDuration: mediaSession.outputDuration
             )
-            timelineTrackVisibilityBinding.wrappedValue = timelineTrackVisibility.union(.overlays)
-            previewCanvasFocused = true
+            focusPlacedOverlay()
         } catch {
             hostActions.reportError(error.localizedDescription)
         }
@@ -88,6 +95,10 @@ extension EditorView {
         }
         let insertionTime = placement.time ?? overlayInsertionTime
         let range = placement.sourceRange
+        if asset.kind == .audio {
+            MediaAudition.shared.stop()
+            EditorAssetMonitor.shared.playback.pause()
+        }
         // Only a file that can carry the programme joins the main track;
         // anything else dropped there goes on a layer of its own.
         if placement.lane == .mainTrack {
@@ -112,8 +123,6 @@ extension EditorView {
         let lane = placement.lane
         if asset.kind == .video {
             let path = asset.path, duration = mediaSession.outputDuration
-            timelineTrackVisibilityBinding.wrappedValue = timelineTrackVisibility.union(.overlays)
-            previewCanvasFocused = true
             Task { @MainActor in
                 do {
                     _ = try await editorStore.addVideoClip(
@@ -122,6 +131,7 @@ extension EditorView {
                     ) { clip in
                         if case let .layer(n) = lane { clip.layerIndex = n }
                     }
+                    focusPlacedOverlay()
                 } catch {
                     hostActions.reportError(error.localizedDescription)
                 }
@@ -130,7 +140,7 @@ extension EditorView {
         }
         // Placing and moving onto the dropped-on track is one undo step.
         func settle() {
-            guard lane != .newLayer else { return }
+            guard lane != .newLayer, asset.kind != .audio else { return }
             commitTimelineEdit(editorStore, action: "放置素材") { editorStore.assign(editorStore.selection, to: lane, in: &$0) }
         }
         editorStore.beginUndoBatch()
@@ -142,17 +152,17 @@ extension EditorView {
                     sourcePath: asset.path, at: insertionTime,
                     outputDuration: mediaSession.outputDuration, sourceRange: range)
             case .audio:
+                let row: Int? = if case let .audio(n) = lane { n } else { nil }
                 _ = try editorStore.addAudioClip(
-                    sourcePath: asset.path, kind: .music, at: insertionTime,
-                    outputDuration: mediaSession.outputDuration, sourceRange: range)
+                    sourcePath: asset.path, kind: .forAsset(at: asset.path), at: insertionTime,
+                    outputDuration: mediaSession.outputDuration, sourceRange: range, lane: row)
             case .image:
                 guard let relativePath = hostActions.importOverlayImage(from: ProjectFiles.url(asset.path)) else { return }
                 try commitSticker(relativePath: relativePath, insertionTime: insertionTime)
             case .video:
                 break
             }
-            timelineTrackVisibilityBinding.wrappedValue = timelineTrackVisibility.union(.overlays)
-            previewCanvasFocused = true
+            focusPlacedOverlay()
         } catch {
             hostActions.reportError(error.localizedDescription)
         }
@@ -194,8 +204,7 @@ extension EditorView {
             at: insertionTime,
             outputDuration: mediaSession.outputDuration
         )
-        timelineTrackVisibilityBinding.wrappedValue = timelineTrackVisibility.union(.overlays)
-        previewCanvasFocused = true
+        focusPlacedOverlay()
     }
 
     var overlayInsertionTime: TimeInterval {
@@ -239,12 +248,11 @@ extension EditorView {
 
     func performWorkspaceReflow(_ changes: () -> Void) {
         workspaceReflowTask?.cancel()
+        reflowGeneration &+= 1
+        let generation = reflowGeneration
         isWorkspaceReflowing = true
-        withAnimation(SpringMotion.standard, changes)
-        workspaceReflowTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(160))
-            guard !Task.isCancelled else { return }
-            isWorkspaceReflowing = false
+        withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : SpringMotion.standard, completionCriteria: .logicallyComplete, changes) {
+            if reflowGeneration == generation { isWorkspaceReflowing = false }
         }
     }
 
@@ -253,11 +261,28 @@ extension EditorView {
         spaceKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.window?.identifier?.rawValue
                     == "cn.laogou.dogsc.editor-window", NSApp.modalWindow == nil,
-                  !event.targetsPresentedContent else { return event }
-            if event.keyCode == 53, isCropping {
-                discardCrop()
+                  !(event.window?.firstResponder is EditorShortcutCaptureView),
+                  !event.targetsPresentedContent, !FirstUseTourController.ownsNavigation(event) else { return event }
+            if playbackController.voiceover.isActive,
+               event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+               event.keyCode == 49 || event.keyCode == 53,
+               (event.window?.firstResponder as? NSTextView)?.isEditable != true {
+                if !event.isARepeat {
+                    let session = playbackController.voiceover
+                    session.finish(keep: event.keyCode == 49 && session.phase == .recording)
+                }
                 return nil
             }
+            if !event.isARepeat { playbackController.noteEditorInput() }
+            if handleMonitorKey(event) { return nil }
+            if event.keyCode == 53, isCropping {
+                if !event.isARepeat, !editorStore.cropSession.cancelStroke(in: editorStore) {
+                    discardCrop()
+                }
+                return nil
+            }
+            if isCropping, editorStore.cropSession.stroke != nil,
+               [36, 49, 76, 123, 124, 125, 126].contains(event.keyCode) { return nil }
             if event.keyCode == 36 || event.keyCode == 76, isCropping, !event.isARepeat,
                !((NSApplication.shared.keyWindow?.firstResponder as? NSTextView)?.isEditable ?? false) {
                 confirmCrop()
@@ -266,23 +291,25 @@ extension EditorView {
             let exportModifiers = event.modifierFlags.intersection([
                 .command, .control, .option,
             ])
-            if event.keyCode == 7, // X
-               exportModifiers == [.option],
-               !event.isARepeat {
-                guard event.window?.identifier?.rawValue
-                        == "cn.laogou.dogsc.editor-window" else { return event }
-                if let textView = NSApplication.shared.keyWindow?.firstResponder as? NSTextView,
-                   textView.isEditable {
-                    return event
-                }
+            if isCropping, exportModifiers.isEmpty, (123...126).contains(event.keyCode),
+               (event.window?.firstResponder as? NSTextView)?.isEditable != true {
+                editorStore.cropSession.nudge(event.keyCode, large: event.modifierFlags.contains(.shift), in: editorStore)
+                return nil
+            }
+            guard !event.isARepeat, (event.window?.firstResponder as? NSTextView)?.isEditable != true else {
+                return event
+            }
+            if isCropping {
+                guard event.keyCode == 49, exportModifiers.isEmpty else { return event }
+                editorStore.cropSession.togglePreview()
+                return nil
+            }
+            let command = editorStore.shortcuts.action(for: event)
+            if command == .exportSelection {
                 presentSelectedPrimaryRangeExport()
                 return nil
             }
-            guard event.keyCode == 49, !event.isARepeat else { return event }
-            if let textView = NSApplication.shared.keyWindow?.firstResponder as? NSTextView,
-               textView.isEditable {
-                return event
-            }
+            guard command == .play else { return event }
             // Previewing a bin file borrows the monitor, and with it Space:
             // the key must drive the picture the viewer is looking at.
             if EditorAssetMonitor.shared.isPreviewing {
@@ -304,7 +331,7 @@ extension EditorView {
             // Media can be rebuilding after a sync-point edit. Do not discard
             // Space in that interval: queue the user's play request and start
             // as soon as the new generation is ready.
-            playbackController.togglePlaybackFromUserIntent()
+            playbackController.togglePlaybackFromUserIntent(for: editorStore.project.timeline.sourceSequence)
             return nil
         }
     }
@@ -314,6 +341,7 @@ extension EditorView {
         exportScope = scope
         hostActions.clearError()
         _ = editorStore.prepareForExternalAction(.export)
+        guard exportPreferences.apply(to: editorStore) else { return }
         showsExportSheet = true
     }
 
@@ -328,33 +356,26 @@ extension EditorView {
             hostActions.reportError("时间线尚未准备完成，暂时无法导出选区。")
             return
         }
-        let selected = map.segments.filter {
-            selectedPrimarySegmentIDs.contains($0.id)
+        do {
+            presentExport(scope: try .selection(editorStore.selectedPrimarySegmentIDs, in: map))
+        } catch {
+            hostActions.reportError(error.localizedDescription)
         }
-        guard let start = selected.map(\.outputStart).min(),
-              let end = selected.map(\.outputEnd).max(),
-              let range = MediaTimeRange(start: start, duration: end - start) else {
-            hostActions.reportError("请先选择一个或多个主片段，再按 ⌥X 导出选区。")
-            return
-        }
-        presentExport(
-            scope: .timelineRange(
-                range,
-                selectedSegmentCount: selected.count
-            )
-        )
     }
 
     func synchronizePrimarySegmentSelection(with selection: EditorSelection?) {
         guard case let .primarySegment(id) = selection else {
             // ⇧/⌘-adding a clip keeps the primary segments already selected.
+            // A completed mixed box is authoritative even after the user
+            // releases the modifier or selects another member of the box.
+            if let selection, editorStore.timelineGroupDraft.contains(selection) { return }
             let modifiers = NSEvent.modifierFlags
             if selection != nil, modifiers.contains(.shift) || modifiers.contains(.command) { return }
-            selectedPrimarySegmentIDs.removeAll()
+            editorStore.selectedPrimarySegmentIDs.removeAll()
             return
         }
-        guard !selectedPrimarySegmentIDs.contains(id) else { return }
-        selectedPrimarySegmentIDs = [id]
+        guard !editorStore.selectedPrimarySegmentIDs.contains(id) else { return }
+        editorStore.selectedPrimarySegmentIDs = [id]
     }
 
     func removeSpaceKeyMonitor() {
@@ -377,6 +398,12 @@ extension EditorView {
             guard event.window?.identifier?.rawValue
                     == "cn.laogou.dogsc.editor-window",
                   !event.targetsPresentedContent else { return event }
+            playbackController.noteEditorInput()
+            // AppKit will hit-test the click. A second walk of the entire
+            // hosting hierarchy is only needed to decide whether to end editing.
+            guard isEditingTitle || (event.window?.firstResponder as? NSTextView)?.isEditable == true else {
+                return event
+            }
             let targetsTextInput = (isEditingTitle && titleInputRegion.contains(event))
                 || mouseEventTargetsTextInput(event)
 
@@ -411,23 +438,39 @@ extension EditorView {
     }
 
     func editorInspector(contentWidth: CGFloat, contentHeight: CGFloat) -> some View {
-        EditorInspectorView(
+        @Bindable var route = inspectorRoute
+        let inspector = EditorInspectorView(
             editorStore: editorStore,
             mediaSession: mediaSession,
             playbackController: playbackController,
             selectedInspector: selectedInspectorBinding,
             isCameraSyncEditing: $isCameraSyncEditing,
-            settingsPage: $inspectorSettingsPage,
+            settingsPage: $route.page,
+            showsClipCanvas: $route.showsClipCanvas,
             visibleTimelineTracks: timelineTrackVisibilityBinding,
             isCropping: cropPresentation.inspectorMode == .cropInspector,
             cropDraft: cropDraftBinding,
-            cropSourceID: cropSourceID,
+            onMovement: { performShelfCommand(.movement($0)) },
             contentWidth: contentWidth,
             contentHeight: contentHeight,
-            tabMovesDown: inspectorMovesDown,
+            canCollapse: !isCropping,
             onChooseWallpaper: hostActions.chooseWallpaper,
             onError: hostActions.reportError
         )
-        .equatable()
+        return inspector.equatable()
+            .overlay(alignment: .topTrailing) {
+                if !isCropping {
+                    Button(action: toggleInspector) {
+                        AppLineIcon(kind: .sidebarRight, size: 16)
+                            .foregroundStyle(EditorTheme.bodyText)
+                            .frame(width: 28, height: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.editorToolbarPress)
+                    .accessibilityLabel(appLocalized("收起检查器"))
+                    .accessibilityIdentifier("editor.inspector.collapse")
+                    .help(appLocalized("收起检查器"))
+                    .padding(.top, 11).padding(.trailing, 11)
+                }
+            }
     }
 }

@@ -36,16 +36,18 @@ extension EditorInspectorView {
     @ViewBuilder
     func recordingSourceSoundSection(_ segment: ResolvedRecordingSegment) -> some View {
         if sourceHasAudio || microphoneHasAudio {
-            EditorInspectorSection("声音", icon: "speaker.wave.2") {
+            EditorInspectorSection("声音", icon: .speaker) {
                 if sourceHasAudio {
                     audioVolumeRow("系统声音", icon: .speaker, detail: "",
                         value: primarySegmentSystemVolumeBinding(segmentID: segment.id),
+                        resetValue: editorStore.project.audio.systemVolume,
                         isMuted: primarySegmentSystemMuteBinding(segmentID: segment.id), commandScope: .selection,
                         accessibilityStem: "editor.recording.source.system")
                 }
                 if microphoneHasAudio {
                     audioVolumeRow("麦克风", icon: .microphone, detail: "",
                         value: primarySegmentMicrophoneVolumeBinding(segmentID: segment.id),
+                        resetValue: editorStore.project.audio.microphoneVolume,
                         isMuted: primarySegmentMicrophoneMuteBinding(segmentID: segment.id), commandScope: .selection,
                         accessibilityStem: "editor.recording.source.microphone")
                 }
@@ -71,29 +73,41 @@ struct RecordingSourceCanvasBadge: View {
     let project: RecorderProject
     let mediaSession: EditorMediaSession
     let playback: EditorPlaybackController
-    let isCropping: Bool
-    let rename: (UUID) -> Void
+    let rename: (UUID, String?) -> Void
+    @State private var editingID: UUID?
+
     var body: some View {
+        if let id = editingID, let source = project.source(id) {
+            EditorInlineNameField(id: id, name: source.name, label: "录制名称") { value in
+                editingID = nil
+                rename(id, value)
+            }
+            .frame(maxWidth: 190)
+        } else {
+            badge
+        }
+    }
+
+    private var badge: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !playback.isPlaying)) { _ in
             let time = playback.hoverPreviewTime ?? playback.latestOutputTime
-            if let sourceID = mediaSession.sourceID(at: time), isCropping || (showsName && sourceID != RecordingSource.primaryID) {
+            if showsName, let sourceID = mediaSession.sourceID(at: time), sourceID != RecordingSource.primaryID {
                 HStack(spacing: 6) {
                     if let color = RecordingSourcePresentation.color(sourceID, in: project) {
                         RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 8, height: 8)
                     }
                     let name = RecordingSourcePresentation.name(sourceID, in: project)
-                    Text(isCropping ? String(format: appLocalized("裁切 · %@"), name) : name)
+                    Text(name)
                         .font(.appUI(size: 11.5, weight: .medium)).lineLimit(1)
                 }.foregroundStyle(.white).padding(.horizontal, 8).padding(.vertical, 1)
                     .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
                     .contentShape(Rectangle())
                     .contextMenu {
-                        if sourceID != RecordingSource.primaryID {
-                            Button(appLocalized("重命名录制…")) { rename(sourceID) }
+                        Button(appLocalized("重命名录制")) {
+                            playback.pause()
+                            editingID = sourceID
                         }
-                        if !isCropping {
-                            Button(appLocalized("隐藏录制名称")) { showsName = false }
-                        }
+                        Button(appLocalized("隐藏录制名称")) { showsName = false }
                     }
             }
         }

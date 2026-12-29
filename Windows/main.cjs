@@ -19,9 +19,12 @@ const { spawn, execFile } = require('node:child_process'),
   { pathToFileURL } = require('node:url'),
   readline = require('node:readline')
 const modules = path.join(__dirname, 'bin')
-const testing = !app.isPackaged && process.argv.includes('--qa')
+const selfCheck = process.argv.includes('--self-check')
+const testing = selfCheck || (!app.isPackaged && process.argv.includes('--qa'))
 if (testing) {
-  const dir = path.join(__dirname, 'qa', process.argv.includes('--long') ? 'long-run' : 'renderer')
+  const dir = selfCheck
+    ? fs.mkdtempSync(path.join(app.getPath('temp'), 'DogSC-Check-'))
+    : path.join(__dirname, 'qa', process.argv.includes('--long') ? 'long-run' : 'renderer')
   fs.mkdirSync(dir, { recursive: true })
   app.setPath('userData', dir)
 }
@@ -41,7 +44,12 @@ const send = (...args) => {
   if (main && !main.isDestroyed()) main.webContents.send('event', ...args)
 }
 const preferences = require('./preferences.cjs')
-const videos = () => (testing ? path.join(__dirname, 'qa') : preferences.directory('projects'))
+const videos = () =>
+  selfCheck
+    ? app.getPath('userData')
+    : testing
+      ? path.join(__dirname, 'qa')
+      : preferences.directory('projects')
 const storage = require('./storage.cjs')
 const recovery = require('./recovery.cjs')
 const recovering = new Map()
@@ -52,7 +60,14 @@ function fileInfo(name) {
   const { filename, stat } = storage.mediaPath(folder, name)
   const id = randomUUID()
   files.set(id, filename)
-  return { name, id, url: pathToFileURL(filename).href, bytes: stat.size }
+  return {
+    name,
+    id,
+    url: pathToFileURL(filename).href,
+    bytes: stat.size,
+    modified: stat.mtimeMs,
+    stamp: stat.ctimeMs,
+  }
 }
 async function newProject() {
   let date = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
@@ -128,30 +143,54 @@ function protect(win) {
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   return win
 }
+let modeName = '',
+  companion
+function rounded(x, y, width, height, r) {
+  const rows = [{ x, y: y + r, width, height: height - 2 * r }]
+  for (let n = 0; n < r; n++) {
+    const inset = Math.round(r - Math.sqrt(r * r - (r - n - 0.5) ** 2))
+    for (const row of [n, height - 1 - n])
+      rows.push({ x: x + inset, y: y + row, width: width - 2 * inset, height: 1 })
+  }
+  return rows
+}
 function setMode(kind) {
+  const from = modeName,
+    prev = main.getBounds()
+  modeName = kind
+  if (main.setShape) main.setShape([])
   main.setAlwaysOnTop(false)
   main.setContentProtection(false)
   main.setResizable(true)
-  main.setMinimumSize(300, 60)
+  main.setMinimumSize(150, 40)
   if (main.isMaximized()) main.unmaximize()
   const { workArea: b } = screen.getDisplayMatching(main.getBounds())
   const [w, h] =
     kind === 'editor'
       ? [Math.min(1500, b.width), Math.min(950, b.height)]
       : kind === 'island'
-        ? [454, 68]
+        ? [358, 98]
         : kind === 'record'
-          ? [418, 68]
-          : [Math.min(876, b.width), Math.min(626, b.height)]
+          ? [300, 48]
+          : kind === 'miniRecord'
+            ? [162, 40]
+            : kind === 'quick'
+              ? [312, 362]
+              : [Math.min(876, b.width), Math.min(626, b.height)]
   main.setBounds({
     x: Math.round(b.x + (b.width - w) / 2),
     y: Math.round(b.y + (['record', 'island'].includes(kind) ? b.height - h - 28 : (b.height - h) / 2)),
     width: w,
     height: h,
   })
+  if (['miniRecord', 'record'].includes(kind) && ['miniRecord', 'record'].includes(from))
+    main.setPosition(prev.x + (kind === 'miniRecord' ? 14 : -14), prev.y + Math.round((prev.height - h) / 2))
   main.setResizable(kind === 'editor')
+  if (kind === 'island') main.setShape?.([...rounded(0, 0, w, 56, 14), ...rounded(111, 64, 136, 34, 12)])
+  if (['record', 'miniRecord'].includes(kind)) main.setShape?.(rounded(0, 0, w, h, 12))
+  if (!testing && kind === 'island') main.setAlwaysOnTop(true, 'floating')
   if (kind === 'editor') main.setMinimumSize(Math.min(b.width, 960), Math.min(b.height, 620))
-  if (kind === 'record') {
+  if (kind === 'record' || kind === 'miniRecord') {
     main.setAlwaysOnTop(true, 'floating')
     main.setContentProtection(true)
   }
@@ -162,6 +201,7 @@ function create() {
       icon: app.isPackaged ? ui('app.ico') : undefined,
       title: 'DogSC · Windows 非官方移植',
       show: false,
+      skipTaskbar: testing,
       frame: false,
       backgroundColor: '#fafaf9',
       autoHideMenuBar: true,
@@ -179,6 +219,7 @@ function create() {
   main.loadFile(ui('index.html'), testing ? { search: '?qa' } : {})
   main.on('ready-to-show', () => {
     if (!testing) main.show()
+    else main.webContents.setAudioMuted(true)
   })
   main.on('close', (e) => {
     if (allowClose) return
@@ -208,7 +249,21 @@ function create() {
       }
     }
   })
+  if (process.argv.includes('--recorder-companion')) {
+    process.on('message', (message) => {
+      if (message !== 'toggle-island' || capture || output) return
+      if (modeName === 'island' && main.isVisible()) main.hide()
+      else {
+        main.show()
+        main.focus()
+      }
+    })
+    process.on('disconnect', () => {
+      if (modeName === 'island' && !capture && !output) main.close()
+    })
+  }
   main.on('closed', () => {
+    if (companion?.connected) companion.disconnect()
     mcp.close()
     motion.close()
     note?.destroy()
@@ -219,7 +274,21 @@ function create() {
     capture?.stdin.end('q')
     app.exit(1)
   })
-  if (testing)
+  if (selfCheck) {
+    const timeout = setTimeout(() => app.exit(7), 120000)
+    main.webContents.once('did-finish-load', async () => {
+      try {
+        const result = await main.webContents.executeJavaScript("import('./self-check.mjs').then(x=>x.run())")
+        if (main.isVisible() || !result || !result.valid) throw Error('自检失败')
+        console.log(JSON.stringify(result))
+        clearTimeout(timeout)
+        app.exit(0)
+      } catch (e) {
+        console.error(e.message)
+        app.exit(1)
+      }
+    })
+  } else if (testing)
     require('./tests/run.cjs')({
       main,
       app,
@@ -315,7 +384,7 @@ async function targets(kind) {
   return rows
 }
 function command(op) {
-  if (!capture || !['p', 'r', 'm', 'q'].includes(op)) return
+  if (!capture || !['p', 'r', 'm', 'q', 's', 'u'].includes(op)) return
   if (capture.stdin.writable) capture.stdin.write(op)
 }
 async function startCapture(o, qaTarget) {
@@ -387,8 +456,13 @@ async function startCapture(o, qaTarget) {
     backdrop.showInactive()
     args.push(backdrop.getNativeWindowHandle().readUInt32LE())
   }
+  if (args.length === 17) args.push(0)
+  args.push(o.keyHints === true ? 1 : 0)
   if (!testing) setMode('record')
-  const child = (capture = spawn(path.join(modules, 'DogCapture.exe'), args, { cwd: dest, windowsHide: true }))
+  const child = (capture = spawn(path.join(modules, 'DogCapture.exe'), args, {
+    cwd: dest,
+    windowsHide: true,
+  }))
   const result = { path: dest, prores: !!encoder }
   const journal = fsp
     .writeFile(
@@ -411,6 +485,7 @@ async function startCapture(o, qaTarget) {
       result.h = +b
       send('ready', [+a, +b])
     }
+    if (key === 'sync' && ready) (result.sync ??= []).push({ time: +a, paused: !!+b })
     if (key === 'resize' && ready) result.resized = true
     if (key === 'audioLost') result.audioLost = true
     if (key === 'masterFailed') result.masterFailed = true
@@ -677,13 +752,59 @@ async function pickAssets() {
   }
   return chosen
 }
+const checkUpdates = require('./updater.cjs').install({
+  main: () => main,
+  idle: () =>
+    !capture &&
+    !output &&
+    !crop &&
+    !main.isDestroyed() &&
+    ['island', 'home', 'editor', 'quick'].includes(modeName),
+  send,
+  dialog,
+  shell,
+  app,
+  version: app.getVersion(),
+})
 const calls = {
+  checkUpdates,
+  ...require('./vault.cjs')(app.getPath('userData'), () => folder),
+  projectFile: async (name, action) => {
+    if (
+      !folder ||
+      typeof name !== 'string' ||
+      !/\.(mp4|webm|m4a|wav|mp3|ogg|flac|weba|mov|png|jpg|jpeg|gif|webp)$/i.test(name)
+    )
+      throw Error('请选择当前工程的媒体文件')
+    const { filename } = storage.mediaPath(folder, name)
+    if (![...files.values()].includes(filename)) throw Error('当前工程未载入该素材')
+    if (action === 'show') shell.showItemInFolder(filename)
+    if (action === 'copy') clipboard.writeText(filename)
+    if (action === 'open') {
+      const message = await shell.openPath(filename)
+      if (message) throw Error('无法打开该类型文件')
+    }
+  },
   releasePage: () => shell.openExternal('https://github.com/fsy1sfas/DogSC-Windows/releases'),
   processSupport,
   another: () => {
+    if (companion?.connected) {
+      companion.send('toggle-island')
+      return
+    }
     const argv = app.isPackaged ? [] : [__dirname]
-    const proc = spawn(process.execPath, argv, { windowsHide: true, detached: true, stdio: 'ignore' })
-    proc.unref()
+    const child = (companion = spawn(process.execPath, [...argv, '--recorder-companion'], {
+      windowsHide: true,
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    }))
+    child.on('exit', () => {
+      if (companion === child) companion = null
+    })
+    child.on('error', () => send('error', '无法启动录制条'))
+  },
+  quick: () => setMode('quick'),
+  compactLive: (small) => {
+    if (modeName === 'record' || modeName === 'miniRecord') setMode(small ? 'miniRecord' : 'record')
   },
   fetchAsset: async (kind, args) => {
     const base = folder
@@ -694,6 +815,17 @@ const calls = {
   pickAssets,
   motionPrepare: motion.prepare,
   motionPreview: motion.preview,
+  sourceConsent: async () =>
+    !(
+      await dialog.showMessageBox(main, {
+        type: 'question',
+        message: '允许此次助手读取原始画面？',
+        detail: '将分享 2 至 9 张原始帧，未应用任何遮挡、裁剪或字幕。画面可能含有隐私信息。',
+        buttons: ['允许本次', '取消'],
+        defaultId: 1,
+        cancelId: 1,
+      })
+    ).response,
   snapshotConsent: async () =>
     !(
       await dialog.showMessageBox(main, {
@@ -738,6 +870,39 @@ const calls = {
         }
       })
     }),
+  interactionBank: async (name) => {
+    if (['push.soft', 'slide.soft'].includes(name))
+      return new Promise((resolve, reject) => {
+        execFile(
+          path.join(modules, 'DogUtilities.exe'),
+          ['sample', name],
+          { windowsHide: true, encoding: 'buffer' },
+          (err, bytes) => (err ? reject(err) : resolve(bytes)),
+        )
+      })
+    if (
+      ![
+        'BassPush',
+        'BassReturn',
+        'FeltKeys',
+        'Walnut',
+        'Laptop',
+        'Typewriter',
+        'QuietSwitch',
+        'CrispSwitch',
+        'Trackpad',
+      ].includes(name)
+    )
+      throw Error('未知音色')
+    return fsp.readFile(
+      path.join(
+        __dirname,
+        '../Resources/Support/Soundtrack',
+        name === 'FeltKeys' ? '' : 'Interaction',
+        name + '.pcm',
+      ),
+    )
+  },
   synth: (events) =>
     new Promise((resolve, reject) => {
       if (!folder || !Array.isArray(events) || events.length > 256) return reject(Error('音效参数无效'))
@@ -792,7 +957,10 @@ const calls = {
     return preferences.favorite(files.get(id), label)
   },
   favorites: preferences.favorites,
-  restoreFavorite: async (name) => ({ ...fileInfo(await preferences.fromLibrary(folder, name)), label: name }),
+  restoreFavorite: async (name) => ({
+    ...fileInfo(await preferences.fromLibrary(folder, name)),
+    label: name,
+  }),
   importRecording,
   pastePng: async () => {
     const image = clipboard.readImage()
@@ -888,6 +1056,13 @@ const calls = {
     const r = await output.handle.write(data, 0, data.byteLength, pos)
     if (r.bytesWritten !== data.byteLength) throw Error('写入失败，请检查磁盘空间')
   },
+  voiceTake: async (data) => {
+    if (!folder || !(data instanceof Uint8Array) || data.byteLength > 512 * 1024 * 1024)
+      throw Error('旁白录制无效')
+    const n = randomUUID() + '.weba'
+    await fsp.writeFile(path.join(folder, n), data, { flag: 'wx' })
+    return fileInfo(n)
+  },
   cam: async (data) => {
     if (!folder) folder = await newProject()
     const n = randomUUID() + '.webm'
@@ -909,17 +1084,26 @@ const calls = {
   },
 }
 ipcMain.handle('action', (e, key, ...args) => {
-  if (e.sender !== contents(main) || e.senderFrame !== main.webContents.mainFrame || !Object.hasOwn(calls, key))
+  if (
+    e.sender !== contents(main) ||
+    e.senderFrame !== main.webContents.mainFrame ||
+    !Object.hasOwn(calls, key)
+  )
     throw Error('请求未获授权')
   return calls[key](...args)
 })
 app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((wc, perm, done, info) =>
     done(
-      wc === contents(main) && perm === 'media' && info.mediaTypes.every((x) => ['video', 'audio'].includes(x)),
+      !selfCheck &&
+        wc === contents(main) &&
+        perm === 'media' &&
+        info.mediaTypes.every((x) => ['video', 'audio'].includes(x)),
     ),
   )
-  session.defaultSession.setPermissionCheckHandler((wc, perm) => wc === contents(main) && perm === 'media')
+  session.defaultSession.setPermissionCheckHandler(
+    (wc, perm) => !selfCheck && wc === contents(main) && perm === 'media',
+  )
   create()
 })
 app.on('will-quit', () => {

@@ -35,7 +35,7 @@ test('Every advertised schema originates from the actual Swift catalog', () => {
   const r = spawnSync('bin/DogUtilities.exe', ['catalog'])
   assert.equal(r.status, 0)
   const original = JSON.parse(r.stdout)
-  assert.equal(original.length, 36)
+  assert.equal(original.length, 39)
   for (const t of tools) assert.deepEqual(t.inputSchema, original.find((s) => s.name === t.name).inputSchema)
 })
 test('MCP-01 read title, duration, playhead, and counts', () => {

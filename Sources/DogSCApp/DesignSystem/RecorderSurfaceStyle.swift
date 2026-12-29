@@ -2,108 +2,49 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-/// Shared opaque surfaces for the recorder and settings. The same shapes and
-/// interactions use paper/graphite in Aqua and ink/silver in Dark Aqua.
-/// Native colours stay dynamic; layers resolve them in their view's appearance.
+/// Floating capture controls use the same EditorTheme and SkyInk as the workspace.
 enum RecorderStyle {
-    static func adaptive(_ light: NSColor, _ dark: NSColor) -> NSColor {
-        NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-        }
-    }
-    static let chromeNSColor = adaptive(.black, .white)
-    // Same neutral family as the editor (EditorTheme): raised white, ink type.
-    static let inkNSColor = adaptive(
-        NSColor(calibratedRed: 0.110, green: 0.110, blue: 0.106, alpha: 1),
-        NSColor(calibratedRed: 0.925, green: 0.925, blue: 0.914, alpha: 1))
-    static let baseNSColor = adaptive(
-        NSColor(calibratedRed: 1.000, green: 1.000, blue: 1.000, alpha: 1),
-        NSColor(calibratedRed: 0.176, green: 0.176, blue: 0.169, alpha: 1))
-    static let canvasNSColor = adaptive(
-        NSColor(calibratedRed: 0.949, green: 0.949, blue: 0.941, alpha: 1),
-        NSColor(calibratedRed: 0.106, green: 0.106, blue: 0.102, alpha: 1))
-    /// The one accent (EditorTheme.accent): record, start, primary actions.
-    static let accentNSColor = adaptive(
-        NSColor(calibratedRed: 0.769, green: 0.388, blue: 0.247, alpha: 1),
-        NSColor(calibratedRed: 0.855, green: 0.478, blue: 0.322, alpha: 1))
-    static let accent = Color(nsColor: accentNSColor)
-    static let ink = Color(nsColor: inkNSColor)
-    static let chrome = Color(nsColor: chromeNSColor)
-    static let muted = Color(nsColor: adaptive(NSColor(white: 0.36, alpha: 1), NSColor(white: 1, alpha: 0.56)))
-    static let faint = Color(nsColor: adaptive(NSColor(white: 0.50, alpha: 1), NSColor(white: 1, alpha: 0.32)))
-    /// Live indicators retain green; text/icons use a darker green on paper.
-    static let mintNSColor = NSColor(calibratedRed: 0.30, green: 0.85, blue: 0.55, alpha: 1)
-    static let mint = Color(nsColor: mintNSColor)
-    static let positiveInk = Color(nsColor: adaptive(
-        NSColor(calibratedRed: 0.10, green: 0.46, blue: 0.28, alpha: 1),
-        NSColor(calibratedRed: 0.30, green: 0.85, blue: 0.55, alpha: 1)))
-    static let silver = chrome.opacity(0.06)
-    static let well = chrome.opacity(0.08)
-    static let selectionNSColor = adaptive(.black.withAlphaComponent(0.075), .white.withAlphaComponent(0.14))
-    static let selection = Color(nsColor: selectionNSColor)
-    static let line = chrome.opacity(0.09)
-    static let lift = Color(nsColor: adaptive(.black.withAlphaComponent(0.14), .black.withAlphaComponent(0.4)))
-    /// The take itself: record, start and stop keep the familiar red.
-    static let recordingNSColor = NSColor(calibratedRed: 1.0, green: 0.27, blue: 0.23, alpha: 1)
-    static let recording = Color(nsColor: recordingNSColor)
-    static let destructiveInk = Color(nsColor: adaptive(
-        NSColor(calibratedRed: 0.76, green: 0.16, blue: 0.13, alpha: 1),
-        NSColor(calibratedRed: 1.0, green: 0.27, blue: 0.23, alpha: 1)))
-    static let amberInk = Color(nsColor: adaptive(
-        NSColor(calibratedRed: 0.55, green: 0.34, blue: 0.08, alpha: 1),
-        NSColor(calibratedRed: 0.95, green: 0.68, blue: 0.28, alpha: 1)))
-    static let base = Color(nsColor: baseNSColor)
-    static let onPrimary = Color(nsColor: adaptive(.white, NSColor(calibratedRed: 0.106, green: 0.106, blue: 0.102, alpha: 1)))
-    // One hairline all round, like every editor surface.
-    static let edgeTop = Color(nsColor: adaptive(.black.withAlphaComponent(0.08), .white.withAlphaComponent(0.08)))
-    static let edgeBottom = edgeTop
-    /// Surface radii shared with the editor's floating panels.
     static let islandRadius: CGFloat = 14
     static let cardRadius: CGFloat = 14
     static let controlRadius: CGFloat = 10
+
+    static func shell(radius: CGFloat) -> RoundedRectangle {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+    }
 }
 
 /// Shared timing. Shapes travel on a soft spring; content follows a beat later
 /// so a surface never arrives empty.
 enum RecorderMotion {
     // AppKit card transitions sample these same springs on their frame clock.
-    static let morphSpring = Spring(response: 0.5, dampingRatio: 0.82)
-    static let settleSpring = Spring(response: 0.36, dampingRatio: 0.84)
+    static let morphSpring = Spring(response: 0.423, dampingRatio: 0.90)
+    static let settleSpring = Spring(response: 0.315, dampingRatio: 0.875)
     static var reduces: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    static var morph: Animation? {
-        reduces ? nil : .spring(response: morphSpring.response, dampingFraction: morphSpring.dampingRatio)
-    }
-    static var settle: Animation? {
-        reduces ? nil : .spring(response: settleSpring.response, dampingFraction: settleSpring.dampingRatio)
-    }
-    static var quick: Animation? { reduces ? nil : .spring(response: 0.26, dampingFraction: 0.86) }
-    static var fade: Animation { .easeOut(duration: 0.18) }
-    static var handoffSettleDuration: TimeInterval { reduces ? 0.2 : 0.45 }
+    static var morph: Animation? { SpringMotion.envelope }
+    static var settle: Animation? { SpringMotion.standard }
+    static var quick: Animation? { SpringMotion.snappy }
+    static var fade: Animation { SpringMotion.fade ?? .linear(duration: 0) }
 }
 
-/// The one surface: a solid shape with a machined top edge.
+/// A native floating window supplies its own outline and shadow. Mask
+/// the content and fill together once, so the edge has one alpha ramp.
+/// A card floating inside a larger overlay instead draws its own shadow.
 struct RecorderSurface: ViewModifier {
     let radius: CGFloat
-    /// A surface inside a larger transparent window draws its own shadow.
     var castsShadow = false
-    func body(content: Content) -> some View {
-        content.background { RecorderSurfaceShape(radius: radius, castsShadow: castsShadow) }
-    }
-}
 
-struct RecorderSurfaceShape: View {
-    let radius: CGFloat
-    var castsShadow = false
-    var body: some View {
-        RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .fill(RecorderStyle.base)
-            .shadow(color: RecorderStyle.lift.opacity(castsShadow ? 0.6 : 0), radius: 20, y: 8)
-            .overlay {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(LinearGradient(colors: [RecorderStyle.edgeTop, RecorderStyle.edgeBottom],
-                                                 startPoint: .top, endPoint: .bottom), lineWidth: 1)
+    func body(content: Content) -> some View {
+        let shell = RecorderStyle.shell(radius: radius)
+        if castsShadow {
+            content.background {
+                shell.fill(EditorTheme.toolSurface)
+                    .shadow(color: EditorTheme.softShadow.opacity(0.6), radius: 20, y: 8)
+                    .overlay { shell.strokeBorder(EditorTheme.hairline, lineWidth: 1) }
                     .allowsHitTesting(false)
             }
+        } else {
+            content.background(EditorTheme.toolSurface).clipShape(shell)
+        }
     }
 }
 
@@ -137,7 +78,7 @@ struct RecorderPillButtonStyle: ButtonStyle {
                             in: RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous))
                 .contentShape(RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous))
                 .appKeyboardFocus(in: RoundedRectangle(cornerRadius: RecorderStyle.controlRadius, style: .continuous),
-                                  color: (kind == .quiet || kind == .soft ? RecorderStyle.chrome : RecorderStyle.onPrimary).opacity(0.7))
+                                  color: (kind == .quiet || kind == .soft ? EditorTheme.primaryText : EditorTheme.onAccentFill).opacity(0.7))
                 .scaleEffect(pressed && !RecorderMotion.reduces ? 0.96 : 1)
                 .opacity(isEnabled ? 1 : 0.4)
                 .onHover { hovered = $0 }
@@ -147,19 +88,18 @@ struct RecorderPillButtonStyle: ButtonStyle {
 
         private var foreground: Color {
             switch kind {
-            case .record: .white
-            case .primary: RecorderStyle.onPrimary
-            case .soft: RecorderStyle.ink
-            case .quiet: RecorderStyle.ink.opacity(0.78)
+            case .record, .primary: EditorTheme.onAccentFill
+            case .soft: EditorTheme.primaryText
+            case .quiet: EditorTheme.primaryText.opacity(0.78)
             }
         }
 
         private func fill(hovered: Bool, pressed: Bool) -> Color {
             switch kind {
-            case .record: RecorderStyle.recording.opacity(pressed ? 0.8 : hovered ? 0.9 : 1)
-            case .primary: RecorderStyle.accent.opacity(pressed ? 0.8 : hovered ? 0.9 : 1)
-            case .soft: RecorderStyle.chrome.opacity(pressed ? 0.2 : hovered ? 0.15 : 0.1)
-            case .quiet: RecorderStyle.chrome.opacity(pressed ? 0.14 : hovered ? 0.09 : 0)
+            case .record: EditorTheme.recording.opacity(pressed ? 0.8 : hovered ? 0.9 : 1)
+            case .primary: EditorTheme.accent.opacity(pressed ? 0.8 : hovered ? 0.9 : 1)
+            case .soft: EditorTheme.primaryText.opacity(pressed ? 0.2 : hovered ? 0.15 : 0.1)
+            case .quiet: EditorTheme.primaryText.opacity(pressed ? 0.14 : hovered ? 0.09 : 0)
             }
         }
     }
@@ -265,17 +205,6 @@ struct RecorderNativeActionButton<Label: View>: View {
     }
 }
 
-struct RecorderSelectionEntrance: ViewModifier {
-    @State private var appeared = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    func body(content: Content) -> some View {
-        content.opacity(appeared ? 1 : 0)
-            .offset(y: appeared || reduceMotion ? 0 : 7)
-            .scaleEffect(appeared || reduceMotion ? 1 : 0.985)
-            .onAppear { withAnimation(.easeOut(duration: reduceMotion ? 0.1 : 0.2)) { appeared = true } }
-    }
-}
-
 @MainActor
 func animateRecorderOverlayIn(_ window: NSWindow) {
     guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
@@ -301,7 +230,7 @@ struct RecorderCirclePressStyle: ButtonStyle {
                 .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(RecorderStyle.chrome.opacity(isEnabled && hovered && !configuration.isPressed ? 0.1 : 0))
+                        .fill(EditorTheme.primaryText.opacity(isEnabled && hovered && !configuration.isPressed ? 0.1 : 0))
                         .allowsHitTesting(false)
                 }
                 .appKeyboardFocus(in: RoundedRectangle(cornerRadius: 18, style: .continuous))

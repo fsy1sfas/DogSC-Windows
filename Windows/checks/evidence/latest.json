@@ -1,10 +1,11 @@
 {
-  "baseline": "532241918aa390b93f94ccc7608ec8f4ce234999",
+  "baseline": "f57b46968b81fbf4bed287fe6e5ee68eb65639bc",
+  "verification": "静默模式，合成文件与隐藏编辑器，合并同次更新期间已跑通的桌面测试",
   "platform": "Windows_NT 10.0.19045 x64",
   "node": "v24.17.0",
-  "at": "2026-12-20T10:14:22.575Z",
-  "unitCount": 65,
-  "unitPassed": 65,
+  "at": "2026-12-29T02:18:39.369Z",
+  "unitCount": 75,
+  "unitPassed": 75,
   "bad": 0,
   "results": {
     "EDIT-01": {
@@ -127,6 +128,10 @@
       "pass": true,
       "detail": "synthetic HTTPS response, public URL, provenance, format and byte checks"
     },
+    "PUB-02": {
+      "pass": true,
+      "detail": "synthetic source parity: direct Swift timeline and independent editor clocks, annotated differences"
+    },
     "AV-09": {
       "pass": true,
       "detail": "source sync endpoints and interpolation after a recording trim"
@@ -203,9 +208,21 @@
       "pass": true,
       "detail": "simulated ENOSPC on promotion discards staging and permits retry"
     },
+    "MCP-38": {
+      "pass": true,
+      "detail": "marker_add validates, never mutates on proposal, survives trim and retiming"
+    },
+    "MCP-37": {
+      "pass": true,
+      "detail": "analysis survives visual edits, blocked partial words, gap size and timing correct"
+    },
+    "FILE-06": {
+      "pass": true,
+      "detail": "truncated final fragmented MP4, recovery keeps complete video and marker without changing source"
+    },
     "EDIT-05": {
       "pass": true,
-      "detail": "{\"frames\":240,\"first\":60,\"last\":119,\"count\":60,\"boundaryContrast\":[108.61,0.25,0.28,108.65]}"
+      "detail": "{\"frames\":240,\"first\":60,\"last\":119,\"count\":60,\"boundaryContrast\":[108.61,0.28,0.27,108.58]}"
     },
     "EDIT-07": {
       "pass": true,
@@ -218,202 +235,6 @@
     "OUT-07": {
       "pass": true,
       "detail": "底部字幕像素在预览和导出均仅出现于第 12–26 帧，逐帧对照 60 帧"
-    },
-    "REC-05": {
-      "pass": true,
-      "detail": "用受控窗口模拟屏幕，GPU 裁取 320×180，逐像素确认不含外部品红边缘"
-    },
-    "REC-13": {
-      "pass": true,
-      "detail": "同尺寸同帧率和高运动测试图，HEVC 正常 / 紧凑码率 4101544 / 2788611 bps"
-    },
-    "AV-10": {
-      "pass": true,
-      "detail": "480 和 780 Hz 两条合成音轨逐一静音，预览增益和 AAC 解码频段通过"
-    },
-    "AV-11": {
-      "pass": true,
-      "detail": "旁白期间背景音振幅降至 32%，结束后恢复 100%，预览跟随同一包络"
-    },
-    "AV-12": {
-      "pass": true,
-      "detail": "5 倍强弱差的测试音经均衡后 RMS 比值 1.000，峰值 0.671"
-    },
-    "EDIT-17": {
-      "pass": true,
-      "detail": "聚光前中后解码，四角压暗而中心保持明亮，时间窗外恢复"
-    },
-    "VIS-17": {
-      "pass": true,
-      "detail": "旋转贴图、淡入淡出及结束后恢复，对照预览与导出"
-    },
-    "VIS-18": {
-      "pass": true,
-      "detail": "独立变速画中画、圆形蒙版、摄像层之前与之后的图像对照"
-    },
-    "AV-07": {
-      "pass": true,
-      "detail": "合成相机试卡，经缩放、镜像和形状设置后与导出一致，未接实体摄像头"
-    },
-    "VIS-10": {
-      "pass": true,
-      "detail": "5:4 工程序列化后复用预览与输出，解码得到 400×320"
-    },
-    "VIS-05": {
-      "pass": true,
-      "detail": "同一时间轴 3D 旋转、透视与推进，入场中间出场抽样匹配预览"
-    },
-    "VIS-12": {
-      "pass": true,
-      "detail": "圆角、阴影、边距、描边同源渲染，实际输出抽样核对"
-    },
-    "VIS-03": {
-      "pass": true,
-      "detail": "1.6 倍四角焦点取样对照实际输出与预览"
-    },
-    "MCP-32": {
-      "pass": true,
-      "detail": "本机合成两句语音，经实际会话读回递增的逐词时间码"
-    },
-    "MCP-33": {
-      "pass": true,
-      "detail": "合成音轨内插入 1.15 秒停顿，分析结果检出停顿"
-    },
-    "MCP-22": {
-      "pass": true,
-      "detail": "按时间范围删除并撤销，核实保留素材的源时间"
-    },
-    "MCP-17": {
-      "pass": true,
-      "detail": "中间插入 1.25 秒黑场，后续素材起点移到 3.25 秒"
-    },
-    "MCP-03": {
-      "pass": true,
-      "detail": "选择测试图后保存工程内独立副本，移走外部原图不受影响"
-    },
-    "MCP-31": {
-      "pass": true,
-      "detail": "模拟同意仅分享合成试卡，快照尺寸为 480 像素宽"
-    },
-    "MCP-12": {
-      "pass": true,
-      "detail": "限定工程模板路径读出标题与颜色字段"
-    },
-    "MCP-13": {
-      "pass": true,
-      "detail": "确认导入后渲染出独立的透明动效文件与轨道"
-    },
-    "MCP-15": {
-      "pass": true,
-      "detail": "首中尾三帧预览可解码，透明区和前景共存且画面有变化"
-    },
-    "VIS-21": {
-      "pass": true,
-      "detail": "一秒透明 HTML 动效首中尾三帧均可解码，前景有变化，底图在透明区域可见"
-    },
-    "VIS-22": {
-      "pass": true,
-      "detail": "修改标题，模拟拖动、键盘微调、隐藏和显示后渲染，检查偏移并撤销"
-    },
-    "MCP-14": {
-      "pass": true,
-      "detail": "重新生成修改过的标题，保留 ID 与开始时间，撤销恢复原文件"
-    },
-    "MCP-36": {
-      "pass": true,
-      "detail": "真实窗口走仅声音导出，单路 AAC 48 kHz，时长误差不足一帧"
-    },
-    "VIS-01": {
-      "pass": true,
-      "detail": "原版 Swift 计算相邻点击合组、远端新镜头，核对平移方向、倍率和末帧"
-    },
-    "VIS-02": {
-      "pass": true,
-      "detail": "两组自动镜头中的第一组改为 2.25 倍后删除，第二组起点不变"
-    },
-    "VIS-07": {
-      "pass": true,
-      "detail": "静止后隐藏，箭头、隐藏和圆点三种画面像素有差异"
-    },
-    "VIS-08": {
-      "pass": true,
-      "detail": "同一次点击取样，四种点击效果及关闭生成五个不同的画面"
-    },
-    "VIS-04": {
-      "pass": true,
-      "detail": "叠加层中心色块放大三倍，主轨无镜头且对照像素不变"
-    },
-    "AV-08": {
-      "pass": true,
-      "detail": "合成相机对照镜像、边框、提亮、全画面柔肤，四种画面有差别。未测真人面部"
-    },
-    "VIS-16": {
-      "pass": true,
-      "detail": "开场 1 秒，错开 0.6 秒，调换顺序后中间帧不同且结束构图相同"
-    },
-    "REC-20": {
-      "pass": true,
-      "detail": "提词器滚动、调大字号、关闭和重开文稿，合成视频的左右色块不受影响"
-    },
-    "AV-06": {
-      "pass": true,
-      "detail": "虚拟相机红蓝试卡与 660 Hz 合成声，Esc 保留工程，重开导出有画面和声音，真实设备另测"
-    },
-    "REC-17": {
-      "pass": true,
-      "detail": "完成卡 Esc 保留后能重开，回车和 5 秒内撤销删除见独立包测试"
-    },
-    "REC-15": {
-      "pass": true,
-      "detail": "录制配置 30、60 帧与高画质对应三种空间估值。窗口使用 1080p 参考尺寸"
-    },
-    "EDIT-13": {
-      "pass": true,
-      "detail": "带音频素材的缩略图与波形分别切换，轨道仍可见"
-    },
-    "KEY-29": {
-      "pass": true,
-      "detail": "隔离剪贴板替身提供合成 PNG，Ctrl V 导入独立贴图"
-    },
-    "EDIT-16": {
-      "pass": true,
-      "detail": "同一滑杆 12 次连续输入只需撤销一次，重做恢复"
-    },
-    "VIS-15": {
-      "pass": true,
-      "detail": "新工程载入预设后恢复 5:4 及 18% 边距，源视频独立"
-    },
-    "SUB-02": {
-      "pass": true,
-      "detail": "在空轨创建、换字体和字色，输出字幕区域含设定黄色像素"
-    },
-    "UI-01": {
-      "pass": true,
-      "detail": "切换三个面板并选中对象，助手草稿保留，检查器随选择切换"
-    },
-    "EDIT-12": {
-      "pass": true,
-      "detail": "5 秒素材拖入另一条主轨中段，拆为三段共 10 秒"
-    },
-    "UI-07": {
-      "pass": true,
-      "detail": "修改侧栏尺寸、保存并重启编辑器，宽度保持"
-    },
-    "KEY-18": {
-      "pass": true,
-      "detail": "合成摄像头轨双击空白处后生成同步锚点和偏移输入框"
-    },
-    "UI-09": {
-      "pass": true,
-      "detail": "连续切页 40 次、七次反向定位后播放时间前进，主轨仍为三段"
-    },
-    "UI-04": {
-      "pass": true,
-      "detail": "1024×680 切换浅深色，保存、导出、工具栏、播放与画布都可见"
-    },
-    "UI-06": {
-      "pass": true,
-      "detail": "读取 CLI 安装状态、默认模型、权限说明和软件版本，查询未启动外部模型"
     },
     "KEY-01": {
       "pass": true,
@@ -539,6 +360,70 @@
       "pass": true,
       "detail": "导入另一份双片段工程，保留四段、总长 12 秒"
     },
+    "REC-15": {
+      "pass": true,
+      "detail": "录制配置 30、60 帧与高画质对应三种空间估值。窗口使用 1080p 参考尺寸"
+    },
+    "EDIT-13": {
+      "pass": true,
+      "detail": "带音频素材的缩略图与波形分别切换，轨道仍可见"
+    },
+    "KEY-29": {
+      "pass": true,
+      "detail": "隔离剪贴板替身提供合成 PNG，Ctrl V 导入独立贴图"
+    },
+    "EDIT-16": {
+      "pass": true,
+      "detail": "同一滑杆 12 次连续输入只需撤销一次，重做恢复"
+    },
+    "VIS-15": {
+      "pass": true,
+      "detail": "新工程载入预设后恢复 5:4 及 18% 边距，源视频独立"
+    },
+    "SUB-02": {
+      "pass": true,
+      "detail": "在空轨创建、换字体和字色，输出字幕区域含设定黄色像素"
+    },
+    "UI-01": {
+      "pass": true,
+      "detail": "切换三个面板并选中对象，助手草稿保留，检查器随选择切换"
+    },
+    "EDIT-12": {
+      "pass": true,
+      "detail": "5 秒素材拖入另一条主轨中段，拆为三段共 10 秒"
+    },
+    "UI-07": {
+      "pass": true,
+      "detail": "修改侧栏尺寸、保存并重启编辑器，宽度保持"
+    },
+    "KEY-18": {
+      "pass": true,
+      "detail": "合成摄像头轨双击空白处后生成同步锚点和偏移输入框"
+    },
+    "UI-09": {
+      "pass": true,
+      "detail": "连续切页 40 次、七次反向定位后播放时间前进，主轨仍为三段"
+    },
+    "UI-04": {
+      "pass": true,
+      "detail": "1024×680 切换浅深色，保存、导出、工具栏、播放与画布都可见"
+    },
+    "UI-06": {
+      "pass": true,
+      "detail": "读取 CLI 安装状态、默认模型、权限说明和软件版本，查询未启动外部模型"
+    },
+    "REC-20": {
+      "pass": true,
+      "detail": "提词器滚动、调大字号、关闭和重开文稿，合成视频的左右色块不受影响"
+    },
+    "AV-06": {
+      "pass": true,
+      "detail": "虚拟相机红蓝试卡与 660 Hz 合成声，Esc 保留工程，重开导出有画面和声音，真实设备另测"
+    },
+    "REC-17": {
+      "pass": true,
+      "detail": "完成卡 Esc 保留后能重开，回车和 5 秒内撤销删除见独立包测试"
+    },
     "UI-02": {
       "pass": true,
       "detail": "首次打开、跳过并重开引导，摄像头和麦克风默认关闭"
@@ -558,6 +443,258 @@
     "VIS-20": {
       "pass": true,
       "detail": "跨工程收藏保存后移走原工程，第二工程可独立重开两份素材"
+    },
+    "OUT-08": {
+      "pass": true,
+      "detail": "30 分钟 320×180 测试片，54000 帧，完整解码，尾段可读。音视频轨长度差 0 ms，进程组工作集采样峰值 903 MiB，导出耗时 442 s"
+    },
+    "AV-10": {
+      "pass": true,
+      "detail": "480 和 780 Hz 两条合成音轨逐一静音，预览增益和 AAC 解码频段通过"
+    },
+    "AV-11": {
+      "pass": true,
+      "detail": "旁白期间背景音振幅降至 32%，结束后恢复 100%，预览跟随同一包络"
+    },
+    "AV-12": {
+      "pass": true,
+      "detail": "5 倍强弱差的测试音经均衡后 RMS 比值 1.000，峰值 0.671"
+    },
+    "EDIT-17": {
+      "pass": true,
+      "detail": "聚光前中后解码，四角压暗而中心保持明亮，时间窗外恢复"
+    },
+    "VIS-17": {
+      "pass": true,
+      "detail": "旋转贴图、淡入淡出及结束后恢复，对照预览与导出"
+    },
+    "VIS-18": {
+      "pass": true,
+      "detail": "独立变速画中画、圆形蒙版、摄像层之前与之后的图像对照"
+    },
+    "AV-07": {
+      "pass": true,
+      "detail": "合成相机试卡，经缩放、镜像和形状设置后与导出一致，未接实体摄像头"
+    },
+    "VIS-10": {
+      "pass": true,
+      "detail": "5:4 工程序列化后复用预览与输出，解码得到 400×320"
+    },
+    "VIS-05": {
+      "pass": true,
+      "detail": "同一时间轴 3D 旋转、透视与推进，入场中间出场抽样匹配预览"
+    },
+    "VIS-12": {
+      "pass": true,
+      "detail": "圆角、阴影、边距、描边同源渲染，实际输出抽样核对"
+    },
+    "VIS-03": {
+      "pass": true,
+      "detail": "1.6 倍四角焦点取样对照实际输出与预览"
+    },
+    "MCP-32": {
+      "pass": true,
+      "detail": "本机合成两句语音，经实际会话读回递增的逐词时间码"
+    },
+    "MCP-33": {
+      "pass": true,
+      "detail": "合成音轨内插入 1.15 秒停顿，分析结果检出停顿"
+    },
+    "MCP-22": {
+      "pass": true,
+      "detail": "按时间范围删除并撤销，核实保留素材的源时间"
+    },
+    "MCP-17": {
+      "pass": true,
+      "detail": "中间插入 1.25 秒黑场，后续素材起点移到 3.25 秒"
+    },
+    "MCP-03": {
+      "pass": true,
+      "detail": "选择测试图后保存工程内独立副本，移走外部原图不受影响"
+    },
+    "MCP-31": {
+      "pass": true,
+      "detail": "模拟同意仅分享合成试卡，快照尺寸为 480 像素宽"
+    },
+    "MCP-12": {
+      "pass": true,
+      "detail": "限定工程模板路径读出标题与颜色字段"
+    },
+    "MCP-13": {
+      "pass": true,
+      "detail": "确认导入后渲染出独立的透明动效文件与轨道"
+    },
+    "MCP-15": {
+      "pass": true,
+      "detail": "首中尾三帧预览可解码，透明区和前景共存且画面有变化"
+    },
+    "VIS-21": {
+      "pass": true,
+      "detail": "一秒透明 HTML 动效首中尾三帧均可解码，前景有变化，底图在透明区域可见"
+    },
+    "VIS-22": {
+      "pass": true,
+      "detail": "修改标题，模拟拖动、键盘微调、隐藏和显示后渲染，检查偏移并撤销"
+    },
+    "MCP-14": {
+      "pass": true,
+      "detail": "重新生成修改过的标题，保留 ID 与开始时间，撤销恢复原文件"
+    },
+    "MCP-36": {
+      "pass": true,
+      "detail": "真实窗口走仅声音导出，单路 AAC 48 kHz，时长误差不足一帧"
+    },
+    "VIS-01": {
+      "pass": true,
+      "detail": "原版 Swift 计算相邻点击合组、远端新镜头，核对平移方向、倍率和末帧"
+    },
+    "VIS-02": {
+      "pass": true,
+      "detail": "两组自动镜头中的第一组改为 2.25 倍后删除，第二组起点不变"
+    },
+    "VIS-07": {
+      "pass": true,
+      "detail": "静止后隐藏，箭头、隐藏和圆点三种画面像素有差异"
+    },
+    "VIS-08": {
+      "pass": true,
+      "detail": "同一次点击取样，四种点击效果及关闭生成五个不同的画面"
+    },
+    "VIS-04": {
+      "pass": true,
+      "detail": "叠加层中心色块放大三倍，主轨无镜头且对照像素不变"
+    },
+    "AV-08": {
+      "pass": true,
+      "detail": "合成相机对照镜像、边框、提亮、全画面柔肤，四种画面有差别。未测真人面部"
+    },
+    "VIS-16": {
+      "pass": true,
+      "detail": "开场 1 秒，错开 0.6 秒，调换顺序后中间帧不同且结束构图相同"
+    },
+    "OUT-06": {
+      "pass": true,
+      "detail": "中途取消后临时文件清空，重试导出 120 帧可完整解码"
+    },
+    "OUT-02": {
+      "pass": true,
+      "detail": "HEVC + AAC，120 帧，完整解码"
+    },
+    "OUT-03": {
+      "pass": true,
+      "detail": "仅 AAC，4.010667 秒，合成测试音 RMS 0.100"
+    },
+    "OUT-04": {
+      "pass": true,
+      "detail": "三档 H.264 实测码率 7202 / 8345 / 9090 kbps，均 120 帧"
+    },
+    "OUT-05": {
+      "pass": true,
+      "detail": "测试图放大合成到 3840×2160，60 FPS，解码 240 帧及 AAC"
+    },
+    "REC-01": {
+      "pass": true,
+      "detail": "隐藏窗口检查点按、滚轮切回屏幕，录音和摄像头默认关闭"
+    },
+    "KEY-41": {
+      "pass": true,
+      "detail": "五种选区比例均核对实际宽高"
+    },
+    "KEY-42": {
+      "pass": true,
+      "detail": "R 清除选区并禁用确认"
+    },
+    "KEY-43": {
+      "pass": true,
+      "detail": "Alt 从已有矩形内部重新框选"
+    },
+    "KEY-44": {
+      "pass": true,
+      "detail": "方向键与 Shift 移动共 11 个物理像素"
+    },
+    "KEY-45": {
+      "pass": true,
+      "detail": "拖动中 Esc 回到上次选区，再按请求关闭"
+    },
+    "REC-07": {
+      "pass": true,
+      "detail": "合成测试项目最后 1 秒取消，录制状态复位且目录没有多余文件"
+    },
+    "MCP-39": {
+      "pass": true,
+      "detail": "3 帧联系表、拒绝授权无返回图像、播放头不动"
+    },
+    "VFX-01": {
+      "pass": true,
+      "detail": "6 种镜头质感与关闭共 7 种图像"
+    },
+    "KEY-48": {
+      "pass": true,
+      "detail": "选择 A"
+    },
+    "KEY-49": {
+      "pass": true,
+      "detail": "切割 B"
+    },
+    "KEY-50": {
+      "pass": true,
+      "detail": "平移 H"
+    },
+    "KEY-51": {
+      "pass": true,
+      "detail": "吸附 N"
+    },
+    "KEY-52": {
+      "pass": true,
+      "detail": "重置缩放 F"
+    },
+    "KEY-35": {
+      "pass": true,
+      "detail": "片段裁切中方向键移 1 像素，Shift 追加 10 像素"
+    },
+    "KEY-36": {
+      "pass": true,
+      "detail": "空格切换裁切预览，再按返回原选框"
+    },
+    "KEY-32": {
+      "pass": true,
+      "detail": "由时间尺向下框选两个片段"
+    },
+    "KEY-33": {
+      "pass": true,
+      "detail": "Alt 拖动单点标记扩展为时间段，首尾均可定位"
+    },
+    "KEY-34": {
+      "pass": true,
+      "detail": "双击范围输入名称，清空并撤销恢复"
+    },
+    "KEY-47": {
+      "pass": true,
+      "detail": "连按 M 增删同一位置的标记"
+    },
+    "KEY-53": {
+      "pass": true,
+      "detail": "Ctrl Shift F 进入专注预览再按 Esc 恢复"
+    },
+    "KEY-54": {
+      "pass": true,
+      "detail": "上方向键从第 4 秒回到第 3 秒切点"
+    },
+    "KEY-55": {
+      "pass": true,
+      "detail": "下方向键从第 3 秒到 6 秒片尾"
+    },
+    "KEY-38": {
+      "pass": true,
+      "detail": "Ctrl F 将焦点移到素材搜索"
+    },
+    "KEY-39": {
+      "pass": true,
+      "detail": "Ctrl 逗号打开工程设置"
+    },
+    "VFX-02": {
+      "pass": true,
+      "detail": "合成麦克风输入跟随播放头录入 0.84 秒，导出声音已解码"
     },
     "MCP-02": {
       "pass": true,
@@ -599,110 +736,21 @@
       "pass": true,
       "detail": "动效模板请求外部地址和新窗口均被禁用，页面无 Node 或宿主桥，关闭后窗口数复原"
     },
-    "OUT-06": {
-      "pass": true,
-      "detail": "中途取消后临时文件清空，重试导出 120 帧可完整解码"
-    },
-    "OUT-02": {
-      "pass": true,
-      "detail": "HEVC + AAC，120 帧，完整解码"
-    },
-    "OUT-03": {
-      "pass": true,
-      "detail": "仅 AAC，4.010667 秒，合成测试音 RMS 0.100"
-    },
-    "OUT-04": {
-      "pass": true,
-      "detail": "三档 H.264 实测码率 6282 / 8438 / 9978 kbps，均 120 帧"
-    },
-    "OUT-05": {
-      "pass": true,
-      "detail": "测试图放大合成到 3840×2160，60 FPS，解码 240 帧及 AAC"
-    },
-    "FILE-06": {
-      "pass": true,
-      "detail": "强制中断测试窗口录制后重新扫描，恢复独立副本及标记，已完成片段可解码，源文件大小不变"
-    },
-    "REC-12": {
-      "pass": true,
-      "detail": "从 NV12 捕获同时编码 ProRes 422 母版和 H.264 副本，长度一致，母版完整解码"
-    },
-    "REC-11": {
-      "pass": true,
-      "detail": "Windows 原生 HEVC 录制，完整解码通过"
-    },
-    "REC-14": {
-      "pass": true,
-      "detail": "30、60 帧录制均含动态内容，解码总帧数与轨道时长匹配"
-    },
-    "REC-10": {
-      "pass": true,
-      "detail": "原生 H.264 录制，完整解码，尺寸按捕获帧计算"
-    },
-    "REC-08": {
-      "pass": true,
-      "detail": "窗口移动、改变比例、最小化再恢复后，解码尾帧取得新的黄色测试画面"
-    },
-    "REC-09": {
-      "pass": true,
-      "detail": "目标窗口关闭后录制及时结束，窗口变更尺寸后能再次录制，两次完整解码"
-    },
-    "OUT-08": {
-      "pass": true,
-      "detail": "30 分钟 320×180 测试片，54000 帧，完整解码，尾段可读。音视频轨长度差 0 ms，进程组工作集采样峰值 791 MiB，导出耗时 102 s"
-    },
     "PUB-01": {
       "pass": true,
       "detail": "核对原作者许可、字体、运行库与第三方声明，程序和源码逐文件摘要一致，未包含录音、工程、凭证、日志或测试目录"
     },
-    "REC-01": {
-      "pass": true,
-      "detail": "滚轮正反切换和点按选择窗口，麦克风、相机及系统音默认关闭"
-    },
-    "REC-07": {
-      "pass": true,
-      "detail": "倒计时第 1 秒时取消，未创建录屏工程，随后可以重新开录"
-    },
     "FILE-12": {
       "pass": true,
-      "detail": "重开后保留 2 段、1 标记，时长 2.900 秒 / 重开后保留 2 段、1 标记，时长 2.900 秒"
-    },
-    "REC-21": {
-      "pass": true,
-      "detail": "Ctrl Alt M 标记实测 1.333 秒，操作前读数 1.26 秒，容差 0.25 秒"
-    },
-    "REC-02": {
-      "pass": true,
-      "detail": "目标橙球移动，未见遮挡窗口的品红色像素 / 目标橙球移动，未见遮挡窗口的品红色像素"
-    },
-    "REC-03": {
-      "pass": true,
-      "detail": "暂停读数固定，无蓝色暂停画面，视频时长与停止前读数相差 0.040 秒 / 暂停读数固定，无蓝色暂停画面，视频时长与停止前读数相差 0.040 秒"
-    },
-    "REC-22": {
-      "pass": true,
-      "detail": "三路均关闭，录制文件只有主画面，不产生 WAV 或摄像头文件"
+      "detail": "隐藏窗口打开独立包，合成工程分割、点标记、范围和字幕，重开仍为两段并保留标记"
     },
     "OUT-01": {
       "pass": true,
-      "detail": "H.264 1920×1080 30 fps，87 帧全部解码 / H.264 1920×1080 30 fps，87 帧全部解码"
+      "detail": "独立包 H.264 1920×1080，89 帧与 AAC 轨完整解码，轨道长度差 20 ms"
     },
     "OUT-11": {
       "pass": true,
-      "detail": "新路径运行，完成录制、运镜、剪辑、导出、重开 / 新路径运行，完成录制、运镜、剪辑、导出、重开"
-    },
-    "PUB-02": {
-      "pass": true,
-      "detail": "synthetic source parity: direct Swift timeline and independent editor clocks, annotated differences"
-    },
-    "REC-24": {
-      "pass": true,
-      "detail": "使用两个独立进程同时录窗口和编辑旧项目，录制时钟持续前进，两个工程分别保留一段与两段主轨"
-    },
-    "PUB-03": {
-      "pass": true,
-      "detail": "已按 Windows 测试版核对版本与用时、作者、开源地址、AI 声明及公开访问，演示版本为 Beta 1。"
+      "detail": "全新目录解压后静默启动，录制条、编辑、原生运镜与导出完成；仅使用合成画面"
     }
-  },
-  "supplementedAt": "2026-12-20T10:18:29+00:00"
+  }
 }

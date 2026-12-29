@@ -2,7 +2,9 @@
 
 **神烦老狗 [DogSC](https://github.com/laogou717/dogsc) 的非官方 Windows 移植，开发中。** 维护者为 [fsy1sfas](https://github.com/fsy1sfas)。Mac 原作者没有参与本分支的发布或背书。上游源代码版权归神烦老狗，保留完整的 [MIT 许可](../LICENSE)。Windows 部分使用 AI 辅助开发。
 
-目标是让一段录屏在 Windows 上完成录制、剪辑、运镜和本地导出。这个分支直接编译原版的 55 个 RecorderCore Swift 文件，并复用原版音效合成器和工具描述。窗口采集使用 C++、Windows Graphics Capture、D3D11 和 Media Foundation。编辑工作区使用 Electron，渲染和导出使用 Canvas、WebGL、WebCodecs 和 Mediabunny。详细差异见 [移植进度](PORTING.md)。
+目标是让一段录屏在 Windows 上完成录制、剪辑、运镜和本地导出。这个分支直接编译原版的 66 个 RecorderCore Swift 文件，并复用原版音效合成器和工具描述。窗口采集使用 C++、Windows Graphics Capture、D3D11 和 Media Foundation。编辑工作区使用 Electron，渲染和导出使用 Canvas、WebGL、WebCodecs 和 Mediabunny。详细差异见 [移植进度](PORTING.md)。
+
+[0.4.3 测试版说明](RELEASE-0.4.3.md) · [验收清单](CHECKLIST.md)
 
 ## 运行
 
@@ -12,7 +14,7 @@ Windows 10 22H2 或 Windows 11，x64，需有支持 D3D11 视频处理的显卡�
 
 录制采用 H.264 时将分段写入，异常退出后可将完整片段恢复到副本，未写完的尾段可能丢失。HEVC 使用常规 MP4 写入，不承诺中断恢复。可选 ProRes 模式需要 PATH 中的 FFmpeg，从同一份 NV12 采集数据生成 ProRes 422 MOV 母版和 H.264 编辑副本。母版只含视频，声音在独立轨。输入仍为 8 位 4:2:0。
 
-1. 在录制条上点按或滚动切换来源，再点红色按钮进入选择窗口。系统音频和麦克风默认关闭。屏幕模式可能录入通知或其他程序，系统音频会录入默认输出设备上其他应用的声音。
+1. 在录制条上点按或滚动切换来源，再点蓝色圆环按钮进入选择窗口。系统音频和麦克风默认关闭。屏幕模式可能录入通知或其他程序，系统音频会录入默认输出设备上其他应用的声音。
 2. 点击开始录制。按 Ctrl + Alt + M 做标记，Ctrl + Alt + P 暂停或继续，Ctrl + Alt + S 结束。窗口尺寸改变时，画面按比例放入首次捕获的构图。
 3. 工程默认在系统“视频”目录下的 DogSC 文件夹。原始画面、分离的声音、区域内指针事件与工程数据都可能包含敏感内容。导出前请检查首尾和遮挡效果，分享时只发送需要的成片。
 4. 在完成卡上按回车进入编辑，按 Esc 保留项目并返回。删除刚录制的项目有 5 秒撤销时间。按空格播放，Ctrl + B 分割，Delete 波纹删除，Ctrl + Z 撤销，Ctrl + S 保存。右侧设置画布、光标、开场和运镜。通过“添加”插入缩放、聚光、文字等片段。选中后可以拖动时间范围，在画布上移动效果中心。
@@ -40,7 +42,7 @@ npm start
 
 ## 第三方组件
 
-上游提交 [5322419](https://github.com/laogou717/dogsc/tree/532241918aa390b93f94ccc7608ec8f4ce234999)。[阿里巴巴普惠体](../Resources/Fonts/README.md) 仅随应用供界面排版，保留原始许可。Electron 及其 Chromium 组件随包附带许可。Lucide 的许可在 node_modules/lucide。Mediabunny 1.66.8 根据 MPL-2.0 使用，随包提供源文件及许可证，亦可从 [npm](https://www.npmjs.com/package/mediabunny/v/1.66.8) 获取。Swift 运行库见 [许可](notices/Swift-LICENSE.txt)。
+上游提交 [f57b469](https://github.com/laogou717/dogsc/tree/f57b46918aa390b93f94ccc7608ec8f4ce234999)。[阿里巴巴普惠体](../Resources/Fonts/README.md) 仅随应用供界面排版，保留原始许可。Electron 及其 Chromium 组件随包附带许可。Lucide 的许可在 node_modules/lucide。Mediabunny 1.66.8 根据 MPL-2.0 使用，随包提供源文件及许可证，亦可从 [npm](https://www.npmjs.com/package/mediabunny/v/1.66.8) 获取。Swift 运行库见 [许可](notices/Swift-LICENSE.txt)。
 
 ## 本机接口与动效
 

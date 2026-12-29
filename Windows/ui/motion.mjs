@@ -4,7 +4,11 @@ import {
   WebMOutputFormat,
   CanvasSource,
 } from '../node_modules/mediabunny/dist/bundles/mediabunny.min.mjs'
+import { prefs } from './settings.mjs'
 export async function motion(ctx, attach, qa) {
+  if (ctx.baking) throw Error('正在准备动效，可在时间线工具栏取消')
+  const origin = ctx.p,
+    requestedTime = ctx.t
   const { call, stop, popup, hide, $, esc, guard } = ctx
   stop()
   const config = qa || (await call('motionOpen'))
@@ -30,7 +34,7 @@ export async function motion(ctx, attach, qa) {
         .join('') +
       '</div><div class="row"><span>时长（秒）</span><input id="motionLength" type="number" min=".1" max="60" value="' +
       Number(config.duration) +
-      '"></div><div class="row"><button id="dismiss">取消</button><button class="accent" id="bake">渲染为透明视频</button></div>',
+      '"></div><label class="row"><input type="checkbox" id="allowBackground">在后台渲染，继续剪辑</label><div class="row"><button id="dismiss">取消</button><button class="accent" id="bake">渲染为透明视频</button></div>',
   )
   const layout = structuredClone(config.params?.__layout || {})
   const viewport = $('motionEdit')
@@ -135,15 +139,34 @@ export async function motion(ctx, attach, qa) {
     params.__layout = layout
     const fps = 30,
       n = Math.ceil(Math.min(60, Math.max(0.1, Number($('motionLength').value) || 1)) * fps)
-    popup(
-      '<h2>正在逐帧渲染</h2><progress id="progress" max="' +
-        n +
-        '" value="0"></progress><div class="row"><button id="cancelMotion">取消</button></div>',
-    )
-    $('cancelMotion').onclick = () => {
-      cancelled = true
+    const background = $('allowBackground').checked
+    const job = (ctx.baking = {
+      origin,
+      cancel: () => {
+        cancelled = true
+      },
+    })
+    const target = qa?.replace && origin.overlays.find((o) => o.id === qa.replace)
+    const previousAsset = target?.asset
+    let badge
+    if (background) {
       hide()
-    }
+      badge = document.createElement('button')
+      badge.id = 'motionProgress'
+      badge.textContent = '动效准备中 · 取消'
+      $('tools').prepend(badge)
+      badge.onclick = job.cancel
+    } else
+      popup(
+        '<h2>正在逐帧渲染</h2><progress id="progress" max="' +
+          n +
+          '" value="0"></progress><div class="row"><button id="cancelMotion">取消</button></div>',
+      )
+    if (!background)
+      $('cancelMotion').onclick = () => {
+        cancelled = true
+        hide()
+      }
     const c = document.createElement('canvas')
     c.width = 1280
     c.height = 720
@@ -151,32 +174,63 @@ export async function motion(ctx, attach, qa) {
     const out = new Output({ format: new WebMOutputFormat(), target: new BufferTarget() })
     const video = new CanvasSource(c, { codec: 'vp9', alpha: 'keep', bitrate: 5500000 })
     out.addVideoTrack(video, { frameRate: fps })
+    const active = () =>
+      ctx.p === origin && !cancelled && (background || $('modal').open) && ctx.baking === job
     try {
-      await out.start()
-      for (let i = 0; i < n; i++) {
-        if (cancelled || !$('modal').open) {
-          await out.cancel()
-          return
+      const digest = await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(JSON.stringify(['motion-v043', config.source, params, n, fps])),
+      )
+      const key = Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, '0')).join('')
+      const cache = config.source && prefs().cacheEnabled
+      let data = cache ? await call('cacheGet', key).catch(() => null) : null
+      if (!data) {
+        await out.start()
+        for (let i = 0; i < n; i++) {
+          if (!active()) {
+            await out.cancel()
+            return
+          }
+          if (background && ctx.playing) await new Promise((resolve) => setTimeout(resolve, 40))
+          const png = await call('motionFrame', i / fps, params)
+          const img = await createImageBitmap(new Blob([png], { type: 'image/png' }))
+          g.clearRect(0, 0, c.width, c.height)
+          g.drawImage(img, 0, 0)
+          img.close()
+          await video.add(i / fps, 1 / fps)
+          if (background) badge.textContent = '动效 ' + Math.round(((i + 1) * 100) / n) + '% · 取消'
+          else if ($('progress')) $('progress').value = i + 1
         }
-        const png = await call('motionFrame', i / fps, params)
-        const img = await createImageBitmap(new Blob([png], { type: 'image/png' }))
-        g.clearRect(0, 0, c.width, c.height)
-        g.drawImage(img, 0, 0)
-        img.close()
-        await video.add(i / fps, 1 / fps)
-        $('progress').value = i + 1
+        video.close()
+        await out.finalize()
+        data = new Uint8Array(out.target.buffer)
+        if (cache && active()) await call('cachePut', key, data, +prefs().cacheGB).catch(() => false)
       }
-      video.close()
-      await out.finalize()
-      const file = await call('cam', new Uint8Array(out.target.buffer))
+      if (background) {
+        badge.textContent = '动效已就绪 · 取消'
+        while (active() && (ctx.playing || ctx.busy || $('modal').open))
+          await new Promise((resolve) => setTimeout(resolve, 170))
+      }
+      if (!active()) return
+      if (qa?.replace && origin.overlays.find((o) => o.id === qa.replace)?.asset !== previousAsset)
+        throw Error('原动效已更改，请重新选择')
+      const file = await call('cam', data)
+      if (!active()) return
       await attach({
         ...file,
+        preparedAt: background ? requestedTime : undefined,
         label: config.name,
-        motion: config.source ? { source: config.source, params, duration: n / fps, name: config.name } : null,
+        motion: config.source
+          ? { source: config.source, params, duration: n / fps, name: config.name }
+          : null,
       })
     } finally {
-      hide()
-      await call('motionClose')
+      badge?.remove()
+      if (ctx.baking === job) {
+        ctx.baking = null
+        if (!background && ctx.p === origin) hide()
+        await call('motionClose')
+      }
     }
   })
 }

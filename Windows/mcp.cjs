@@ -68,6 +68,10 @@ const descriptions = {
   motion3d_add: 'Propose a screen tilt by time and X/Y/Z rotation angles.',
   highlight_add: 'Propose a blur or spotlight on a normalized region.',
   settings_set: 'Propose a patch to supported scalar fields returned by settings_get.',
+  marker_add: 'Propose a point or named range on the timeline. Read notes with timeline_get.',
+  canvas_review:
+    'Review 2 to 9 original frames as a numbered contact sheet, with explicit consent. No masks or effects.',
+  audio_preview_cuts: 'Preview proposed cuts against local analysis without modifying the project.',
   canvas_snapshot: 'With per-request consent, read a frame of the current timeline.',
   audio_transcribe:
     'Ask for on-device recognition. After the user approves it, read the analysis with a second request.',
@@ -195,7 +199,9 @@ async function rpc(id, msg) {
     }
     if (data.preview) result = { content: [{ type: 'image', data: data.preview, mimeType: 'image/jpeg' }] }
     else if (data.frames)
-      result = { content: data.frames.map((frame) => ({ type: 'image', data: frame, mimeType: 'image/png' })) }
+      result = {
+        content: data.frames.map((frame) => ({ type: 'image', data: frame, mimeType: 'image/png' })),
+      }
     else result = { isError: !!data.error, content: [{ type: 'text', text: JSON.stringify(data) }] }
   } else return { jsonrpc: '2.0', id: requestId, error: { code: -32601, message: 'Unknown method' } }
   return { jsonrpc: '2.0', id: requestId, result }

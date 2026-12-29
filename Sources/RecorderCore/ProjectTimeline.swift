@@ -9,6 +9,9 @@ public struct InsertedMedia: Codable, Equatable, Sendable {
     public var path: String
     public enum StillRole: String, Codable, Sendable { case freeze, overlayTail }
     public var stillRole: StillRole?
+    /// Before the first split, the segment ID identifies this insert's clock.
+    /// Both halves retain it across further splits, trims and reordering.
+    public internal(set) var markerOriginID: UUID?
     /// Still media consumes one image regardless of its authored trim range.
     public var editableDuration: TimeInterval { stillRole == nil ? fileDuration : .greatestFiniteMagnitude }
     public var fileDuration: TimeInterval
@@ -33,6 +36,12 @@ public struct InsertedMedia: Codable, Equatable, Sendable {
     public var elementEdits: [String: MotionElementEdit] = [:]
     public var overlayOrigin: TransferableVisualClip? = nil
     public var transferSound: VisualClipSound? = nil
+
+    /// Only a moving picture can supply the synchronized presenter of an
+    /// overlay. Stills and HTML compositions can also have video stand-ins.
+    public var isImportedVideo: Bool {
+        imagePath == nil && motionPath == nil && stillRole == nil
+    }
 
     /// Whether this main-track insert carries its own soundtrack (an embedded
     /// motion sound, transferred overlay sound, or imported video file). Silent
@@ -59,12 +68,13 @@ public struct InsertedMedia: Codable, Equatable, Sendable {
         self.soundPath = soundPath
     }
 
-    private enum CodingKeys: String, CodingKey { case stillRole, cameraSlot, path, fileDuration, name, usesFrameStyle, motionPath, imagePath, properties, soundPath, elementEdits, screenAppearance, sourceAspectRatio, overlayOrigin, transferSound }
+    private enum CodingKeys: String, CodingKey { case stillRole, markerOriginID, cameraSlot, path, fileDuration, name, usesFrameStyle, motionPath, imagePath, properties, soundPath, elementEdits, screenAppearance, sourceAspectRatio, overlayOrigin, transferSound }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         path = try c.decode(String.self, forKey: .path)
         stillRole = try c.decodeIfPresent(StillRole.self, forKey: .stillRole)
+        markerOriginID = try c.decodeIfPresent(UUID.self, forKey: .markerOriginID)
         fileDuration = try c.decode(TimeInterval.self, forKey: .fileDuration)
         name = try c.decode(String.self, forKey: .name)
         usesFrameStyle = try c.decodeIfPresent(Bool.self, forKey: .usesFrameStyle) ?? false
@@ -356,11 +366,41 @@ public struct PrimarySegmentAudioOverrides: Codable, Equatable, Sendable {
 
 /// The single persisted owner of every time-varying project edit.
 public struct ProjectTimeline: Codable, Equatable, Sendable {
-    public var sourceSequence: SourceSequence
+    public var sourceSequence: SourceSequence {
+        didSet { segmentOutputEnds = Self.outputEnds(for: sourceSequence) }
+    }
+
+    // Derived only. Build once per sequence edit, never during a display tick.
+    // Accumulate in the same order as TimelineMap to preserve exact cut times.
+    private(set) var segmentOutputEnds: [TimeInterval]
+
+    private static func outputEnds(for sequence: SourceSequence) -> [TimeInterval] {
+        guard case let .edited(segments) = sequence else { return [] }
+        var ends: [TimeInterval] = []
+        ends.reserveCapacity(segments.count)
+        var end: TimeInterval = 0
+        for index in segments.indices {
+            let duration = segments[index].outputDuration
+            end += duration
+            guard duration >= 0, end.isFinite else { return [] }
+            ends.append(end)
+        }
+        return ends
+    }
     public var primarySegmentAudioOverrides: [UUID: PrimarySegmentAudioOverrides]
     public var zoomClips: [ZoomAnimationClip]
     public var screenMotionClips: [ScreenMotionClip]
+    /// Editor-only defaults for the next hand-drawn screen shot. Never
+    /// resolve existing shots against this value. An empty mask explicitly
+    /// resumes scene inheritance, even in a document with older local edits.
+    public var shotCreationLens: RecordingLens?
     public var cameraMotionClips: [CameraMotionClip]
+    // Omit empty ranges from saved documents and prepared-video keys.
+    private var storedScreenEffects: [ScreenEffectClip]?
+    public var screenEffectClips: [ScreenEffectClip] {
+        get { storedScreenEffects ?? [] }
+        set { storedScreenEffects = newValue.isEmpty ? nil : newValue }
+    }
     public var mosaicClips: [MosaicClip]
     public var stickerClips: [StickerClip]
     public var animationClips: [AnimationClip]
@@ -400,6 +440,10 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
     }
     public private(set) var subtitleCuesAreSorted: Bool
     public var subtitleStyle: SubtitleStyle
+    /// Opt-in for this edit. A nil value keeps pre-feature documents identical.
+    public var showsKeyboardHints: Bool?
+    public var keyboardHintStyle: KeyboardHintStyle?
+    public var keyboardEdits: KeyboardHintEdits?
 
     private static func areSortedNonOverlapping(_ cues: [SubtitleCue]) -> Bool {
         guard cues.count > 1 else { return true }
@@ -415,6 +459,7 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
     }
     /// Project media bin (EDT-054); files are referenced, not copied.
     public var mediaAssets: [MediaAsset]
+    public var mediaFolders = MediaFolderIndex()
 
     public init(
         sourceSequence: SourceSequence = .fullRecording,
@@ -422,6 +467,7 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
         zoomClips: [ZoomAnimationClip] = [],
         screenMotionClips: [ScreenMotionClip] = [],
         cameraMotionClips: [CameraMotionClip] = [],
+        screenEffectClips: [ScreenEffectClip] = [],
         mosaicClips: [MosaicClip] = [],
         stickerClips: [StickerClip] = [],
         animationClips: [AnimationClip] = [],
@@ -432,10 +478,12 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
         mediaAssets: [MediaAsset] = []
     ) {
         self.sourceSequence = sourceSequence
+        segmentOutputEnds = Self.outputEnds(for: sourceSequence)
         self.primarySegmentAudioOverrides = primarySegmentAudioOverrides
         self.zoomClips = zoomClips
         self.screenMotionClips = screenMotionClips
         self.cameraMotionClips = cameraMotionClips
+        storedScreenEffects = screenEffectClips.isEmpty ? nil : screenEffectClips
         self.mosaicClips = mosaicClips
         self.stickerClips = stickerClips
         self.animationClips = animationClips
@@ -453,15 +501,17 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
         case primarySegmentAudioOverrides
         case zoomClips
         case screenMotionClips
+        case shotCreationLens
         case cameraMotionClips
+        case storedScreenEffects = "screenEffectClips"
         case mosaicClips
         case stickerClips
         case animationClips
         case audioClips
         case videoClips
         case subtitleCues
-        case subtitleStyle
-        case mediaAssets
+        case subtitleStyle, showsKeyboardHints, keyboardHintStyle, keyboardEdits
+        case mediaAssets, mediaFolders
     }
 
     public init(from decoder: any Decoder) throws {
@@ -470,6 +520,10 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
             SourceSequence.self,
             forKey: .sourceSequence
         ) ?? .fullRecording
+        segmentOutputEnds = Self.outputEnds(for: sourceSequence)
+        showsKeyboardHints = try container.decodeIfPresent(Bool.self, forKey: .showsKeyboardHints)
+        keyboardHintStyle = try container.decodeIfPresent(KeyboardHintStyle.self, forKey: .keyboardHintStyle)?.normalized
+        keyboardEdits = try container.decodeIfPresent(KeyboardHintEdits.self, forKey: .keyboardEdits)
         primarySegmentAudioOverrides = try container.decodeIfPresent(
             [UUID: PrimarySegmentAudioOverrides].self,
             forKey: .primarySegmentAudioOverrides
@@ -482,10 +536,13 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
             [ScreenMotionClip].self,
             forKey: .screenMotionClips
         ) ?? []
+        shotCreationLens = try container.decodeIfPresent(RecordingLens.self, forKey: .shotCreationLens)
         cameraMotionClips = try container.decodeIfPresent(
             [CameraMotionClip].self,
             forKey: .cameraMotionClips
         ) ?? []
+        let effects = try container.decodeIfPresent([ScreenEffectClip].self, forKey: .storedScreenEffects)
+        storedScreenEffects = effects?.isEmpty == false ? effects : nil
         mosaicClips = try container.decodeIfPresent(
             [MosaicClip].self,
             forKey: .mosaicClips
@@ -504,6 +561,7 @@ public struct ProjectTimeline: Codable, Equatable, Sendable {
         subtitleCues = try container.decodeIfPresent([SubtitleCue].self, forKey: .subtitleCues) ?? []
         subtitleCuesAreSorted = Self.areSortedNonOverlapping(subtitleCues)
         subtitleStyle = try container.decodeIfPresent(SubtitleStyle.self, forKey: .subtitleStyle) ?? SubtitleStyle()
+        mediaFolders = try container.decodeIfPresent(MediaFolderIndex.self, forKey: .mediaFolders) ?? MediaFolderIndex()
         mediaAssets = try container.decodeIfPresent([MediaAsset].self, forKey: .mediaAssets) ?? []
     }
 }

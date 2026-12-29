@@ -186,7 +186,7 @@ struct StudioPrompter: View {
 
     private func control(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 12, weight: .medium))
+            EditorSymbol(symbol, size: 14)
                 .frame(width: 24, height: 24).contentShape(Rectangle())
         }
         .buttonStyle(.plain).help(appLocalized(label)).accessibilityLabel(appLocalized(label))
@@ -198,18 +198,18 @@ struct StudioPrompter: View {
         return VStack(alignment: .leading, spacing: 0) {
             Text(appLocalized("编辑稿件")).font(.appUI(size: 17, weight: .semibold))
                 .padding(.bottom, 10)
-            Rectangle().fill(RecorderStyle.line).frame(height: 1)
+            Rectangle().fill(EditorTheme.hairline).frame(height: 1)
             ZStack(alignment: .topLeading) {
                 RecorderMemoTextView(text: $store.text, fontSize: 17,
                                      initialOffset: offset, onCursorChange: { editorOffset = $0 })
                 if store.text.isEmpty {
                     Text(appLocalized("写下或粘贴要讲的内容…")).font(.system(size: 17))
-                        .foregroundStyle(RecorderStyle.muted).padding(.horizontal, 19)
+                        .foregroundStyle(EditorTheme.secondaryText).padding(.horizontal, 19)
                         .padding(.vertical, 14).allowsHitTesting(false)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Rectangle().fill(RecorderStyle.line).frame(height: 1)
+            Rectangle().fill(EditorTheme.hairline).frame(height: 1)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { lineControls; Spacer(minLength: 6); editorActions }
                 VStack(alignment: .leading, spacing: 4) {
@@ -229,11 +229,11 @@ struct StudioPrompter: View {
             EditorActionMenu(title: "提词设置", items: [
                 .action("偏离稿件时提示", isOn: warnsOffScript) { warnsOffScript.toggle() }
             ], arrowEdge: .top) {
-                Image(systemName: "slider.horizontal.3").frame(width: 24, height: 28)
+                AppLineIcon(kind: .sliders, size: 15).frame(width: 24, height: 28)
             }
             Text(appLocalized("显示行数")).font(.appUI(size: 12, weight: .medium))
             EditorSegmentedControl(options: [1, 2, 3], title: { String($0) }, selection: $store.lineCount)
-                .environment(\.recordingDesignControls, true).frame(width: 98)
+                .frame(width: 98)
                 .accessibilityElement(children: .contain).accessibilityLabel(appLocalized("显示行数"))
         }
         .fixedSize()

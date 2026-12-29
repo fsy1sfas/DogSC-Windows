@@ -274,9 +274,6 @@ extension AppModel {
     /// stale work into the next foreground video application.
     func shutdownForApplicationTermination() {
         cancelPendingRecordingRestart()
-        if phase == .editor {
-            EditorStylePresetStore.rememberLastUsedStyle(from: project)
-        }
         projectOpenTask?.cancel()
         projectOpenTask = nil
         projectCatalogRefreshGeneration &+= 1
@@ -501,31 +498,19 @@ extension AppModel {
         }
     }
 
-    func saveCurrentProject(to destination: URL, closeAfterSave: Bool) {
-        if closeAfterSave {
-            guard phase == .editor else { return }
-            // 同步关闭编辑器窗口：flush 是异步的，期间的新编辑既不能落盘
-            // （invalidate 后 autosave 被拒收）也不应被静默丢弃。
-            recorderTransitionStage = .savingProject
-            phase = .finishing
-        }
+    func saveCurrentProjectAndClose(to destination: URL, returningTo landing: EditorLanding) {
+        guard phase == .editor else { return }
+        recorderTransitionStage = .savingProject
+        phase = .finishing
         let projectSnapshot = project
+        let exit = WindowCoordinator.leaveEditor(for: self)
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let result = if closeAfterSave {
-                    try await workspace.moveAndInvalidate(projectSnapshot, to: destination)
-                } else {
-                    try await workspace.move(projectSnapshot, to: destination)
-                }
-                guard let result else { return }
-
-                let moved = result.session
-                if !closeAfterSave {
-                    relocateEditorMedia(
-                        for: projectSnapshot,
-                        to: moved
-                    )
+                guard let moved = try await workspace.moveAndInvalidate(projectSnapshot, to: destination)?.session else {
+                    recorderTransitionStage = .idle
+                    phase = .editor
+                    return
                 }
                 ProjectStore.registerRecentProject(moved.packageURL)
                 try? ProjectStore.setSavedProjectsFolder(
@@ -533,38 +518,8 @@ extension AppModel {
                 )
                 refreshRecentProjects()
 
-                if closeAfterSave {
-                    closeProject()
-                }
-            } catch {
-                errorMessage = String(format: appLocalized("保存项目失败：%@"), appErrorDescription(error))
-                if closeAfterSave {
-                    recorderTransitionStage = .idle
-                    phase = .editor
-                }
-            }
-        }
-    }
-
-    func flushCurrentProjectAndClose() {
-        guard currentSession != nil else {
-            closeProject()
-            return
-        }
-        guard phase == .editor else { return }
-        // 同步置 .finishing 关掉编辑器窗口，阻止 flush 期间产生会被丢弃的新编辑。
-        recorderTransitionStage = .savingProject
-        phase = .finishing
-        let projectSnapshot = project
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                guard try await workspace.flushAndInvalidate(projectSnapshot) != nil else {
-                    recorderTransitionStage = .idle
-                    phase = .editor
-                    return
-                }
-                closeProject()
+                await exit?.settled()
+                closeProject(returningTo: landing)
             } catch {
                 errorMessage = String(format: appLocalized("保存项目失败：%@"), appErrorDescription(error))
                 recorderTransitionStage = .idle
@@ -573,15 +528,45 @@ extension AppModel {
         }
     }
 
-    func deleteCurrentProjectAndClose() {
+    func flushCurrentProjectAndClose(returningTo landing: EditorLanding) {
         guard currentSession != nil else {
-            closeProject()
+            closeProject(returningTo: landing)
+            return
+        }
+        guard phase == .editor else { return }
+        // 同步置 .finishing 关掉编辑器窗口，阻止 flush 期间产生会被丢弃的新编辑。
+        recorderTransitionStage = .savingProject
+        phase = .finishing
+        let projectSnapshot = project
+        let exit = WindowCoordinator.leaveEditor(for: self)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                guard try await workspace.flushAndInvalidate(projectSnapshot) != nil else {
+                    recorderTransitionStage = .idle
+                    phase = .editor
+                    return
+                }
+                await exit?.settled()
+                closeProject(returningTo: landing)
+            } catch {
+                errorMessage = String(format: appLocalized("保存项目失败：%@"), appErrorDescription(error))
+                recorderTransitionStage = .idle
+                phase = .editor
+            }
+        }
+    }
+
+    func deleteCurrentProjectAndClose(returningTo landing: EditorLanding) {
+        guard currentSession != nil else {
+            closeProject(returningTo: landing)
             return
         }
         guard phase == .editor else { return }
         // 删除同样是最终屏障：同步关窗，避免等待窗口期内继续编辑。
         recorderTransitionStage = .discardingRecording
         phase = .finishing
+        let exit = WindowCoordinator.leaveEditor(for: self)
         let wasSaved = isCurrentProjectSaved
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -593,7 +578,8 @@ extension AppModel {
             do {
                 try await ProjectPackageDisposal.moveToTrash(session.packageURL)
                 ProjectStore.forgetRecentProject(session.packageURL)
-                closeProject()
+                await exit?.settled()
+                closeProject(returningTo: landing)
             } catch {
                 workspace.activate(session: session, isSaved: wasSaved)
                 errorMessage = String(format: appLocalized("无法删除项目：%@"), appErrorDescription(error))
@@ -837,6 +823,8 @@ extension AppModel {
     }
 
     func resetTransientRecordingState() {
+        preparingInterruptedError = nil
+        recordingInterruption = nil
         recordingPerformanceMonitor = nil
         recordingURL = nil
         cameraRecordingURL = nil
@@ -849,8 +837,7 @@ extension AppModel {
         pauseStartedAt = nil
         accumulatedPausedDuration = 0
         recorderTransitionStage = .idle
-        project.media = nil
-        project.zoomAnimations = []
+        project = EditorStylePresetStore.newRecording(capture: configuration)
     }
 
     func discardFailedPreparationSessionIfNeeded(
@@ -895,8 +882,8 @@ extension AppModel {
             errorMessage = String(format: appLocalized("录制意外停止，正在安全结束并保留已经写入的素材：%@"), detailedErrorDescription(error))
             return
         }
-        guard phase == .recording else { return }
-        errorMessage = String(format: appLocalized("录制意外停止，正在安全结束并保留已经写入的素材：%@"), detailedErrorDescription(error))
+        guard phase == .recording, recordingInterruption == nil else { return }
+        recordingInterruption = detailedErrorDescription(error)
         stopRecording()
     }
 }

@@ -2,6 +2,9 @@ const defaults = {
   rate: '30',
   format: 'H.264',
   countdown: false,
+  countSeconds: 3,
+  pointer: true,
+  keyHints: false,
   camera: false,
   system: false,
   mic: false,
@@ -9,6 +12,7 @@ const defaults = {
   resolution: '1080p',
   snap: true,
   normal: false,
+  autoUpdates: false,
   notify: false,
   card: true,
   reduce: false,
@@ -18,6 +22,8 @@ const defaults = {
   language: 'zh',
   quality: '1',
   saveSpace: false,
+  cacheEnabled: true,
+  cacheGB: '0',
 }
 export function prefs() {
   try {
@@ -28,6 +34,7 @@ export function prefs() {
 }
 export function newDefaults(p) {
   const s = prefs()
+  if (localStorage.lastCursor) p.settings.cursorType = localStorage.lastCursor
   Object.assign(p.settings, { resolution: s.resolution, snap: s.snap, normal: s.normal })
   return p
 }
@@ -106,12 +113,20 @@ export function setup(ctx) {
           ['2', '高画质'],
         ]) +
         check('HEVC 单窗口节省空间', 'saveSpace') +
-        check('开录前倒计时 3 秒', 'countdown') +
+        check('开录前倒计时', 'countdown') +
+        check('记录键盘提示（不保存输入文字）', 'keyHints') +
+        check('显示鼠标与点击', 'pointer') +
         check('录完后显示完成卡', 'card') +
         check('默认录制系统声音', 'system') +
         check('默认录制麦克风', 'mic') +
         check('默认录制摄像头', 'camera') +
+        '<p class="muted">键盘提示默认关闭。开启后，仅依据选中窗口或区域内的输入光标活动推断“正在输入”，另识别 Ctrl 配合 C、V、A、X、Z、S。可能漏报或误报，不记录实际文字。</p>' +
         '<button id="deviceSave">记住当前选择的设备</button><h3>编辑与导出</h3>' +
+        check('导出缓存 · H.264', 'cacheEnabled') +
+        '<label class="row">容量上限（GB，0 自动）<input type="number" min="0" max="65536" id="set-cacheGB" value="' +
+        (+s.cacheGB || 0) +
+        '"></label>' +
+        '<div class="row"><small id="cacheInfo"></small><button id="cacheOthers">清理其他项目</button><button id="cacheAll">全部清理</button></div>' +
         check('磁吸对齐', 'snap') +
         check('音频响度均衡', 'normal') +
         check('完成后提示音', 'notify') +
@@ -125,9 +140,22 @@ export function setup(ctx) {
           'resolution',
           ['原始素材', '720p', '1080p', '1440p', '4K'].map((k) => [k, k]),
         ) +
+        '<h3>关于 DogSC</h3>' +
+        check('启动时和每天检查更新', 'autoUpdates') +
+        '<button id="manualUpdate">立即检查</button><p id="updateResult"></p>' +
         '<h3>权限与助手</h3><p>Windows 会在使用设备时检查权限。请在系统设置中管理麦克风和摄像头。仅主动发送 AI 建议时才调用相应服务。</p><div class="row"><button id="checkTools">查看本机 CLI</button><button id="checkVersion">上游与版本</button></div><p id="toolInfo"></p></div>' +
         '<div class="row"><span class="muted">目录选择立即保存</span><button id="exitSettings">取消</button><button class="accent" id="saveSettings">保存设置</button></div>',
     )
+    async function usage(clear) {
+      const info = await call('cacheInfo', clear)
+      if (clear === 'all') ctx.preview?.reset()
+      if ($('cacheInfo'))
+        $('cacheInfo').textContent =
+          '当前 ' + (info.current / 1e6).toFixed(1) + ' MB / 其他 ' + (info.other / 1e6).toFixed(1) + ' MB'
+    }
+    $('cacheOthers').onclick = guard(() => usage('others'))
+    $('cacheAll').onclick = guard(() => usage('all'))
+    guard(() => usage(false))()
     $('tour').onclick = () => tour()
     $('checkTools').onclick = guard(async () => {
       const programs = await call('cliStatus')
@@ -136,9 +164,22 @@ export function setup(ctx) {
         .map((label, i) => label + ' / ' + (localStorage['model-' + names[i]] || '默认模型'))
         .join(' · ')
     })
+    $('manualUpdate').onclick = guard(async () => {
+      const button = $('manualUpdate'),
+        message = $('updateResult')
+      button.disabled = true
+      message.textContent = '正在检查 GitHub…'
+      try {
+        message.textContent = await call('checkUpdates', true)
+      } catch (e) {
+        message.textContent = '检查失败，请稍后重试。' + e.message
+      } finally {
+        button.disabled = false
+      }
+    })
     $('checkVersion').onclick = () => {
       $('toolInfo').textContent =
-        'DogSC Windows · 非官方移植 0.1.0-beta.2。神烦老狗原作 v0.3.1 (24)。需要升级时请前往本分支的 Releases。'
+        'DogSC Windows · 非官方移植 0.4.3-beta.1。神烦老狗原作 v0.4.3 (28)。下载更新包后需要解压。'
     }
     for (const k of ['projects', 'library', 'exports'])
       for (const op of ['dir', 'reset'])
@@ -155,6 +196,10 @@ export function setup(ctx) {
       for (const k of Object.keys(s)) {
         const el = $('set-' + k)
         if (el) s[k] = el.type === 'checkbox' ? el.checked : el.value
+      }
+      if (!Number.isInteger(+s.cacheGB) || +s.cacheGB < 0 || +s.cacheGB > 65536) {
+        $('set-cacheGB').reportValidity()
+        return
       }
       await call('prefix', $('prefix').value)
       const changed = s.language !== prefs().language
@@ -176,7 +221,7 @@ export function setup(ctx) {
   }
   function tour() {
     popup(
-      '<h2>第一次使用</h2><div class="stack"><div class="card"><h3>1　选择要录的内容</h3><p>在录制条上滚动切换屏幕、窗口、区域或摄像头。点击红色按钮后确认来源。</p></div><div class="card"><h3>2　选择哪些声音入镜</h3><p>麦克风和相机可跳过。系统声音包含其他应用，录制前检查通知和隐私。</p></div><div class="card"><h3>3　剪辑和导出</h3><p>按 Ctrl + Alt + S 停止，按 S 分割，Ctrl + S 保存，Ctrl + E 导出。项目保留在本机。</p></div><button id="endTour" class="accent">知道了</button></div>',
+      '<h2>第一次使用</h2><div class="stack"><div class="card"><h3>1　选择要录的内容</h3><p>在录制条上滚动切换屏幕、窗口、区域或摄像头。点击蓝色圆环后确认来源。</p></div><div class="card"><h3>2　选择哪些声音入镜</h3><p>麦克风和相机可跳过。系统声音包含其他应用，录制前检查通知和隐私。</p></div><div class="card"><h3>3　剪辑和导出</h3><p>按 Ctrl + Alt + S 停止，按 S 分割，Ctrl + S 保存，Ctrl + E 导出。项目保留在本机。</p></div><button id="endTour" class="accent">知道了</button></div>',
     )
     $('endTour').onclick = () => {
       localStorage.toured = 'yes'

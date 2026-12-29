@@ -17,8 +17,8 @@ struct CaptureWindowInfo: Identifiable, Equatable, Sendable {
 
     @MainActor
     static func available() async throws -> [CaptureWindowInfo] {
-        let content = try await SCShareableContent.excludingDesktopWindows(
-            true,
+        let content = try await ScreenCaptureAccess.content(
+            excludingDesktopWindows: true,
             // Full-screen windows live in separate Spaces. Keep their exact
             // identities in the catalog; CGWindowList still restricts hover
             // and clicks to the frontmost visible window under the pointer.
@@ -32,15 +32,14 @@ struct CaptureWindowInfo: Identifiable, Equatable, Sendable {
         ]
         return content.windows
             .filter { window in
-                let bundleIdentifier = window.owningApplication?.bundleIdentifier
-                guard window.windowID != 0,
+                guard let owner = window.owningApplication, window.windowID != 0,
                       window.frame.width >= 160,
                       window.frame.height >= 100,
-                      window.owningApplication?.processID != getpid()
-                        || CaptureEditorWindows.shared.includes(window.windowID),
-                      !ignoredSystemApplications.contains(bundleIdentifier ?? "")
+                      !ignoredSystemApplications.contains(owner.bundleIdentifier)
                 else { return false }
-                return window.owningApplication != nil
+                return CaptureWindowSelectionPolicy.permitsCapture(
+                    id: window.windowID, ownerPID: owner.processID, bundleIdentifier: owner.bundleIdentifier
+                )
             }
             .map { window in
                 CaptureWindowInfo(
@@ -74,12 +73,16 @@ final class CaptureWindowSelector {
     var onSelect: ((CaptureWindowInfo, CaptureSelectionToken) -> Void)?
     var onUnlock: ((CaptureSelectionToken) -> Void)?
     var onStart: ((CaptureWindowInfo, CaptureSelectionToken) -> Void)?
-    var onCancel: ((CaptureSelectionToken) -> Void)?
+    var onCancel: ((CaptureSelectionToken, ScreenCaptureAccessIssue?) -> Void)?
 
     private var overlayPanels: [WindowSelectionPanel] = []
     private var pollingTask: Task<Void, Never>?
     private var localKeyMonitor: Any?
     private var windows: [CaptureWindowInfo] = []
+    private var surfaces: [CaptureWindowSurface] = []
+    private var intent: CaptureSelectionIntent = .record
+    private let stackLookup: @MainActor () -> [CaptureWindowSurface]
+    private let catalogLookup: @MainActor () async throws -> [CaptureWindowInfo]
     // Hover is presentation only; selectedWindowID owns the confirmed identity.
     private var hoveredWindow: CaptureWindowInfo?
     private var selectedWindowID: UInt32?
@@ -97,14 +100,19 @@ final class CaptureWindowSelector {
         geometryLookup: @escaping @MainActor (UInt32) -> CaptureWindowGeometry?
             = CaptureWindowGeometryLookup.live(windowID:),
         recordingWindowLookup: @escaping @MainActor (UInt32, CaptureWindowGeometry) -> CaptureWindowInfo?
-            = CaptureWindowSelector.recordingGuideWindow(windowID:geometry:)
+            = CaptureWindowSelector.recordingGuideWindow(windowID:geometry:),
+        stackLookup: @escaping @MainActor () -> [CaptureWindowSurface] = CaptureWindowSurface.onScreen,
+        catalogLookup: @escaping @MainActor () async throws -> [CaptureWindowInfo] = CaptureWindowInfo.available
     ) {
+        self.stackLookup = stackLookup
+        self.catalogLookup = catalogLookup
         self.geometryLookup = geometryLookup
         self.recordingWindowLookup = recordingWindowLookup
     }
 
-    func start(token: CaptureSelectionToken) {
+    func start(token: CaptureSelectionToken, intent: CaptureSelectionIntent = .record) {
         stop()
+        self.intent = intent
         activeToken = token
         isRecordingHighlight = false
         selectedWindowID = nil
@@ -135,6 +143,7 @@ final class CaptureWindowSelector {
         let retiringPanels = overlayPanels
         overlayPanels = []
         windows = []
+        surfaces = []
         hoveredWindow = nil
         selectedWindowID = nil
         refreshCounter = 0
@@ -210,7 +219,7 @@ final class CaptureWindowSelector {
     private func createOverlayPanels(token: CaptureSelectionToken) {
         overlayPanels.forEach { $0.orderOut(nil) }
         overlayPanels = NSScreen.screens.map { screen in
-            let panel = WindowSelectionPanel(screen: screen)
+            let panel = WindowSelectionPanel(screen: screen, intent: intent)
             panel.onStart = { [weak self] in
                 self?.startSelectedWindow(token: token)
             }
@@ -238,19 +247,56 @@ final class CaptureWindowSelector {
 
     private func installSelectionKeyMonitor(token: CaptureSelectionToken) {
         removeSelectionKeyMonitor()
-        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) {
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .mouseMoved]) {
             [weak self] event in
-            if event.keyCode == 53 {
-                self?.cancelSelection(token: token)
-                return nil
+            guard let self, activeToken == token else { return event }
+            if event.type == .mouseMoved {
+                // Match the pointer at event cadence using the cached stack.
+                // Clicks re-read the live stack before committing an identity.
+                refreshHoverHighlight(token: token)
+                return event
             }
-            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if modifiers.contains(.command),
-               event.charactersIgnoringModifiers?.lowercased() == "r" {
-                self?.startSelectedWindow(token: token)
-                return nil
+            return handleKey(event, token: token) ? nil : event
+        }
+    }
+
+    private func handleKey(_ event: NSEvent, token: CaptureSelectionToken) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if event.keyCode == 53 || (modifiers == [.command] && event.keyCode == 13) {
+            cancelSelection(token: token)
+            return true
+        }
+        if modifiers == [.command], event.charactersIgnoringModifiers?.lowercased() == "r" {
+            if !event.isARepeat { startSelectedWindow(token: token) }
+            return true
+        }
+        guard modifiers.subtracting(.shift).isEmpty else { return false }
+        switch event.keyCode {
+        case 36, 49, 76:
+            // Keyboard confirmation requires an explicit choice; a hover is
+            // never enough to start recording a real user's window.
+            if !event.isARepeat { startSelectedWindow(token: token) }
+            return true
+        case 48, 123...126, 18...21, 22, 23, 25, 26, 28:
+            surfaces = stackLookup()
+            let ids = CaptureWindowSurface.navigable(surfaces, catalog: windows,
+                                                     screens: overlayPanels.map(\.frame))
+            guard !ids.isEmpty else { return true }
+            let index: Int
+            if let key = event.charactersIgnoringModifiers, let number = Int(key), (1...9).contains(number) {
+                index = number - 1
+            } else {
+                let previous = event.keyCode == 123 || event.keyCode == 126
+                    || (event.keyCode == 48 && modifiers.contains(.shift))
+                let current = selectedWindowID.flatMap { ids.firstIndex(of: $0) }
+                index = ((current ?? (previous ? 0 : -1)) + (previous ? -1 : 1) + ids.count) % ids.count
             }
-            return event
+            guard ids.indices.contains(index), let chosen = windows.first(where: { $0.id == ids[index] }),
+                  let geometry = validGeometry(for: chosen.id) else { return true }
+            invalidatePendingSelectionClick()
+            lock(chosen, geometry: geometry, token: token)
+            return true
+        default: return false
         }
     }
 
@@ -261,10 +307,10 @@ final class CaptureWindowSelector {
         }
     }
 
-    private func cancelSelection(token: CaptureSelectionToken) {
+    private func cancelSelection(token: CaptureSelectionToken, issue: ScreenCaptureAccessIssue? = nil) {
         guard activeToken == token else { return }
         closeSelection(animated: true)
-        onCancel?(token)
+        onCancel?(token, issue)
     }
 
     private func refreshAndTrackSelection(token: CaptureSelectionToken) async {
@@ -275,7 +321,18 @@ final class CaptureWindowSelector {
         }
         if windows.isEmpty || refreshCounter % 8 == 0 || pendingSelectionClick != nil {
             let pendingClickAtRefresh = pendingSelectionClick
-            let refreshedWindows = try? await CaptureWindowInfo.available()
+            let refreshedWindows: [CaptureWindowInfo]?
+            do {
+                refreshedWindows = try await catalogLookup()
+            } catch let issue as ScreenCaptureAccessIssue {
+                guard !Task.isCancelled else { return }
+                // Stop polling on a terminal access failure, even when the
+                // selector already displayed a successful first catalog.
+                cancelSelection(token: token, issue: issue)
+                return
+            } catch {
+                refreshedWindows = nil
+            }
             guard activeToken == token, !Task.isCancelled else { return }
             // A successful empty catalog means the window disappeared. A
             // transient ScreenCaptureKit error must not impersonate that state.
@@ -310,6 +367,7 @@ final class CaptureWindowSelector {
             updateOverlays(for: selectedWindow, targetFrameOverride: geometry?.frame)
             return
         }
+        surfaces = stackLookup()
         refreshHoverHighlight(token: token)
     }
 
@@ -318,12 +376,10 @@ final class CaptureWindowSelector {
         let pointer = NSEvent.mouseLocation
         let candidate: CaptureWindowInfo?
         let geometry: CaptureWindowGeometry?
-        if let windowID = frontmostWindowID(at: quartzPoint(for: pointer)),
-           let window = windows.first(where: { $0.id == windowID }),
-           let currentGeometry = validGeometry(for: windowID),
-           currentGeometry.frame.contains(pointer) {
+        if let surface = surfaces.first(where: { $0.frame.contains(pointer) }),
+           let window = windows.first(where: { $0.id == surface.id }) {
             candidate = window
-            geometry = currentGeometry
+            geometry = CaptureWindowGeometry(windowID: window.id, frame: surface.frame)
         } else {
             candidate = nil
             geometry = nil
@@ -334,40 +390,21 @@ final class CaptureWindowSelector {
         updateOverlays(for: candidate, targetFrameOverride: geometry?.frame)
     }
 
-    private func frontmostWindowID(at quartzPoint: CGPoint) -> UInt32? {
-        guard let windowDescriptions = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
-            kCGNullWindowID
-        ) as? [[String: Any]] else { return nil }
-
-        for description in windowDescriptions {
-            let ownerPID = (description[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
-            let windowID = (description[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0
-            let layer = (description[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
-            let alpha = (description[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 0
-            guard ownerPID != getpid() || CaptureEditorWindows.shared.includes(windowID),
-                  layer == 0, alpha > 0.01,
-                  let boundsDictionary = description[kCGWindowBounds as String] as? NSDictionary,
-                  let bounds = CGRect(
-                      dictionaryRepresentation: boundsDictionary as CFDictionary
-                  ),
-                  bounds.contains(quartzPoint)
-            else { continue }
-
-            // Snapshot the exact visible surface at the event point. Catalog
-            // validation happens later and never falls through to a window
-            // hidden behind an unavailable target.
-            return windowID
-        }
-        return nil
+    private func frontmostWindowID(at point: CGPoint) -> UInt32? {
+        stackLookup().first(where: { $0.frame.contains(point) })?.id
     }
 
     private func startSelectedWindow(token: CaptureSelectionToken) {
-        guard activeToken == token else { return }
-        guard let selectedWindow else { return }
-        hoveredWindow = selectedWindow
-        lockSelectionForRecording(windowID: selectedWindow.id)
-        onSelect?(selectedWindow, token)
+        guard activeToken == token, let selectedWindow else { return }
+        guard validGeometry(for: selectedWindow.id) != nil else {
+            unlockMissingSelection(token: token)
+            return
+        }
+        if intent == .record {
+            lockSelectionForRecording(windowID: selectedWindow.id)
+        } else {
+            closeSelection(animated: true)
+        }
         onStart?(selectedWindow, token)
     }
 
@@ -379,27 +416,17 @@ final class CaptureWindowSelector {
         guard !isRecordingHighlight else { return }
         invalidatePendingSelectionClick()
 
+        let id = frontmostWindowID(at: screenPoint)
         if let selectedWindowID {
-            let geometry = validGeometry(for: selectedWindowID)
-            guard let selectedWindow = CaptureWindowSelectionPolicy.lockedWindow(
-                id: selectedWindowID,
-                catalog: windows,
-                geometry: geometry
-            ), let geometry else {
-                unlockMissingSelection(token: token)
+            if selectedWindowID == id, validGeometry(for: selectedWindowID)?.frame.contains(screenPoint) == true {
+                startSelectedWindow(token: token)
                 return
             }
-            guard !geometry.frame.contains(screenPoint) else {
-                hoveredWindow = selectedWindow
-                trackedGeometry = geometry
-                updateOverlays(for: selectedWindow, targetFrameOverride: geometry.frame)
-                return
-            }
+            // A single click switches even if the two windows overlap.
             unlockMissingSelection(token: token)
-            return
+            guard activeToken == token else { return }
         }
-
-        guard let windowID = frontmostWindowID(at: quartzPoint(for: screenPoint)) else { return }
+        guard let windowID = id else { return }
         let click = PendingSelectionClick(
             token: token,
             generation: selectionClickGeneration,
@@ -421,13 +448,18 @@ final class CaptureWindowSelector {
         guard let window = windows.first(where: { $0.id == click.windowID }),
               let geometry = validGeometry(for: click.windowID),
               geometry.frame.contains(click.screenPoint),
-              frontmostWindowID(at: quartzPoint(for: click.screenPoint)) == click.windowID else { return }
+              frontmostWindowID(at: click.screenPoint) == click.windowID else { return }
+        lock(window, geometry: geometry, token: click.token)
+    }
+
+    private func lock(_ window: CaptureWindowInfo, geometry: CaptureWindowGeometry,
+                      token: CaptureSelectionToken) {
+        let generation = selectionClickGeneration
         hoveredWindow = window
         selectedWindowID = window.id
         trackedGeometry = geometry
-        onSelect?(window, click.token)
-        guard activeToken == click.token,
-              selectionClickGeneration == click.generation,
+        onSelect?(window, token)
+        guard activeToken == token, selectionClickGeneration == generation,
               selectedWindowID == window.id else { return }
         updateOverlays(for: window, targetFrameOverride: geometry.frame)
     }
@@ -435,7 +467,7 @@ final class CaptureWindowSelector {
     private func isClickTargetStillValid(_ click: PendingSelectionClick) -> Bool {
         activeToken == click.token && selectionClickGeneration == click.generation
             && validGeometry(for: click.windowID)?.frame.contains(click.screenPoint) == true
-            && frontmostWindowID(at: quartzPoint(for: click.screenPoint)) == click.windowID
+            && frontmostWindowID(at: click.screenPoint) == click.windowID
     }
 
     private func invalidatePendingSelectionClick() {
@@ -464,9 +496,11 @@ final class CaptureWindowSelector {
                 ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == windowID
               }),
               (description[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
-              let ownerPID = (description[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-              ownerPID != getpid() || CaptureEditorWindows.shared.includes(windowID) else { return nil }
+              let ownerPID = (description[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value else { return nil }
         let application = NSRunningApplication(processIdentifier: ownerPID)
+        guard CaptureWindowSelectionPolicy.permitsCapture(
+            id: windowID, ownerPID: ownerPID, bundleIdentifier: application?.bundleIdentifier
+        ) else { return nil }
         let frame = geometry.frame
         return CaptureWindowInfo(
             id: windowID,
@@ -493,6 +527,7 @@ final class CaptureWindowSelector {
         trackedGeometry = nil
         onUnlock?(token)
         guard activeToken == token, selectedWindowID == nil else { return }
+        surfaces = stackLookup()
         refreshHoverHighlight(token: token, forceUpdate: true)
     }
 
@@ -540,13 +575,6 @@ final class CaptureWindowSelector {
         }
     }
 
-    private func quartzPoint(for appKitPoint: CGPoint) -> CGPoint {
-        CGPoint(
-            x: appKitPoint.x,
-            y: CGDisplayBounds(CGMainDisplayID()).height - appKitPoint.y
-        )
-    }
-
     private func appKitFrame(for quartzFrame: CGRect) -> CGRect {
         let mainDisplayHeight = CGDisplayBounds(CGMainDisplayID()).height
         return CGRect(
@@ -567,7 +595,7 @@ private final class WindowSelectionPanel: NSPanel {
     private var retiring = false
     private var recordingGuide = false
 
-    init(screen: NSScreen) {
+    init(screen: NSScreen, intent: CaptureSelectionIntent = .record) {
         super.init(
             contentRect: screen.frame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -584,6 +612,8 @@ private final class WindowSelectionPanel: NSPanel {
         hidesOnDeactivate = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications, .ignoresCycle]
         sharingType = .readOnly
+        selectionView.intent = intent
+        acceptsMouseMovedEvents = true
         selectionView.frame = CGRect(origin: .zero, size: screen.frame.size)
         selectionView.autoresizingMask = [.width, .height]
         contentView = selectionView
@@ -619,9 +649,9 @@ private final class WindowSelectionPanel: NSPanel {
         level = CaptureWindowLevelPolicy.level(
             for: recordingHighlight ? .recordingGuideOverlay : .selectionOverlay
         )
-        let icon = window.flatMap {
+        let icon = showsControls ? window.flatMap {
             NSRunningApplication(processIdentifier: $0.applicationProcessID)?.icon
-        }
+        } : nil
         selectionView.update(
             cutoutFrame: cutoutFrame,
             windowIdentity: window?.id,
@@ -637,18 +667,21 @@ private final class WindowSelectionPanel: NSPanel {
     }
 }
 
-private final class WindowSelectionOverlayView: NSView {
+final class WindowSelectionOverlayView: NSView {
+    var intent: CaptureSelectionIntent = .record
     var onStart: (() -> Void)?
     var onCancel: (() -> Void)?
     var onCanvasClick: ((CGPoint) -> Void)?
     private let dimmingLayer = CAShapeLayer()
     private let outlineLayer = CAShapeLayer()
-    private let card = NSView()
+    private let rim = CAShapeLayer()
+    private let card = CaptureSelectionCardView()
+    private let hint = CaptureSelectionCardView()
+    private let hintContent = EscapeHintContentView()
+    private let hintTransition = CaptureSelectionCardTransition()
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let detailLabel = NSTextField(labelWithString: "")
-    private let checkmark = NSImageView()
-    private let separator = NSView()
     private let cancelButton = CaptureSelectionNativeButton()
     private let startButton = CaptureSelectionNativeButton()
     private var cutoutFrame: CGRect?
@@ -656,7 +689,6 @@ private final class WindowSelectionOverlayView: NSView {
     private var showsControls = false
     private var selectionLocked = false
     private var recordingHighlight = false
-    private var thumbnailTask: Task<Void, Never>?
     private var acceptsSelectionInput = true
     private let cardTransition = CaptureSelectionCardTransition()
     private var languageBinding: AppLanguageBinding?
@@ -670,20 +702,20 @@ private final class WindowSelectionOverlayView: NSView {
     private func configureSubviews() {
         wantsLayer = true
         dimmingLayer.fillRule = .evenOdd
-        outlineLayer.fillColor = nil
-        outlineLayer.strokeColor = captureSelectionAccentNSColor.withAlphaComponent(0.95).cgColor
+        for stroke in [rim, outlineLayer] {
+            stroke.fillColor = nil
+            stroke.lineCap = .round
+            stroke.lineJoin = .round
+        }
         layer?.addSublayer(dimmingLayer)
+        layer?.addSublayer(rim)
         layer?.addSublayer(outlineLayer)
-        card.wantsLayer = true
-        card.layer?.backgroundColor = captureSelectionSurfaceNSColor.cgColor
-        card.layer?.cornerRadius = RecorderStyle.cardRadius
-        card.layer?.cornerCurve = .continuous
-        card.layer?.borderColor = RecorderStyle.chromeNSColor.withAlphaComponent(0.08).cgColor
-        card.layer?.borderWidth = 1
-        card.layer?.shadowColor = NSColor.black.cgColor
-        card.layer?.shadowOpacity = 0.22
-        card.layer?.shadowRadius = 24
-        card.layer?.shadowOffset = CGSize(width: 0, height: -14)
+        hintContent.kind = .window
+        hint.useSelectionStyle(radius: 12)
+        hint.addSubview(hintContent)
+        hint.isHidden = true
+        addSubview(hint)
+        card.useSelectionStyle(radius: RecorderStyle.cardRadius)
         addSubview(card)
         card.isHidden = true
         iconView.imageScaling = .scaleProportionallyUpOrDown
@@ -696,28 +728,22 @@ private final class WindowSelectionOverlayView: NSView {
         detailLabel.font = .systemFont(ofSize: 11)
         detailLabel.textColor = captureSelectionInkNSColor.withAlphaComponent(0.56)
         detailLabel.lineBreakMode = .byTruncatingTail
-        checkmark.image = EditorSymbolImage.image(.checkCircle, size: 18, description: appLocalized("已选择"))
-        checkmark.contentTintColor = captureSelectionAccentNSColor
-        separator.wantsLayer = true
-        separator.layer?.backgroundColor = captureSelectionInkNSColor.withAlphaComponent(0.08).cgColor
-        for view in [iconView, titleLabel, detailLabel, checkmark, separator, cancelButton, startButton] { card.addSubview(view) }
+        for view in [iconView, titleLabel, detailLabel, cancelButton, startButton] { card.addSubview(view) }
         for button in [cancelButton, startButton] {
             button.isBordered = false
             button.focusRingType = .none
             button.font = .systemFont(ofSize: 13, weight: .semibold)
             button.wantsLayer = true
-            button.layer?.cornerRadius = 22
+            button.layer?.cornerRadius = RecorderStyle.controlRadius
+            button.layer?.cornerCurve = .continuous
             button.target = self
         }
         cancelButton.title = appLocalized("取消")
         cancelButton.contentTintColor = captureSelectionInkNSColor
         cancelButton.layer?.backgroundColor = NSColor.clear.cgColor
-        // Locking is shown by the frame and by the action lighting up.
-        checkmark.isHidden = true
-        separator.isHidden = true
         cancelButton.action = #selector(cancelSelection(_:))
-        startButton.contentTintColor = .white
-        startButton.captureKeyboardFocusColor = RecorderStyle.chromeNSColor.withAlphaComponent(0.65)
+        startButton.contentTintColor = SkyInk.inverse
+        startButton.captureKeyboardFocusColor = SkyInk.title.withAlphaComponent(0.65)
         startButton.layer?.backgroundColor = captureSelectionPlatinumNSColor.cgColor
         startButton.action = #selector(startRecording(_:))
         languageBinding = AppLanguageBinding { [weak self] in self?.refreshLanguage() }
@@ -725,21 +751,25 @@ private final class WindowSelectionOverlayView: NSView {
 
     private func refreshLanguage() {
         cancelButton.title = appLocalized("取消")
-        checkmark.image?.accessibilityDescription = appLocalized("已选择")
+        hintContent.refreshLanguage()
+        needsLayout = true
         updateStartAppearance()
     }
 
     private func updateStartAppearance() {
         startButton.layer?.backgroundColor = (selectionLocked
-            ? captureSelectionPlatinumNSColor : RecorderStyle.chromeNSColor.withAlphaComponent(0.1)).cgColor
+            ? captureSelectionPlatinumNSColor : SkyInk.title.withAlphaComponent(0.1)).cgColor
+        let label = appLocalized(intent == .frame ? "选用窗口" : "开始录制")
+        let action = intent == .frame ? label : "●  " + label
+        startButton.setAccessibilityLabel(selectionLocked ? label : appLocalized("单击窗口以锁定"))
         let startTitle = NSMutableAttributedString(string: selectionLocked
-            ? "●  " + appLocalized("开始录制（窗口选择）") : appLocalized("单击窗口以锁定"), attributes: [
+            ? action : appLocalized("单击窗口以锁定"), attributes: [
             .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-            .foregroundColor: selectionLocked ? NSColor.white : captureSelectionInkNSColor.withAlphaComponent(0.56)])
+            .foregroundColor: selectionLocked ? SkyInk.inverse : captureSelectionInkNSColor.withAlphaComponent(0.56)])
         if selectionLocked {
-            startTitle.append(NSAttributedString(string: "  ⌘R", attributes: [
+            startTitle.append(NSAttributedString(string: "  ↩", attributes: [
                 .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
-                .foregroundColor: NSColor.white.withAlphaComponent(0.62)]))
+                .foregroundColor: SkyInk.inverse.withAlphaComponent(0.76)]))
         }
         startButton.attributedTitle = startTitle
     }
@@ -749,11 +779,9 @@ private final class WindowSelectionOverlayView: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            card.layer?.backgroundColor = captureSelectionSurfaceNSColor.cgColor
-            card.layer?.borderColor = RecorderStyle.chromeNSColor.withAlphaComponent(0.08).cgColor
-            card.layer?.shadowOpacity = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.38 : 0.16
-            separator.layer?.backgroundColor = captureSelectionInkNSColor.withAlphaComponent(0.08).cgColor
+            hintContent.needsDisplay = true
             updateStartAppearance()
+            needsLayout = true
             CATransaction.commit()
         }
     }
@@ -780,11 +808,9 @@ private final class WindowSelectionOverlayView: NSView {
         startButton.isEnabled = selectionLocked && self.showsControls
         startButton.alphaValue = 1
         updateStartAppearance()
-        if targetChanged {
-            thumbnailTask?.cancel()
+        if (targetChanged || firstLock), self.showsControls {
+            iconView.image = appIcon ?? EditorSymbolImage.image(.window, description: appName)
         }
-        if (targetChanged || firstLock), self.showsControls { iconView.image = appIcon }
-        if recordingHighlight { thumbnailTask?.cancel() }
         needsLayout = true
         needsDisplay = true
         layoutSubtreeIfNeeded()
@@ -800,11 +826,10 @@ private final class WindowSelectionOverlayView: NSView {
 
     func prepareForRetirement() {
         acceptsSelectionInput = false
+        hintTransition.stop()
         onStart = nil
         onCancel = nil
         onCanvasClick = nil
-        thumbnailTask?.cancel()
-        thumbnailTask = nil
         cardTransition.stop()
         cancelButton.isEnabled = false
         startButton.isEnabled = false
@@ -832,16 +857,27 @@ private final class WindowSelectionOverlayView: NSView {
     override func layout() {
         super.layout()
         updateSelectionMask()
+        if !recordingHighlight && !selectionLocked && !showsControls && acceptsSelectionInput {
+            let safe = window.flatMap { owner in
+                owner.screen.map { owner.convertFromScreen($0.visibleFrame).intersection(bounds) }
+            } ?? bounds
+            let width = min(safe.width, hintContent.preferredWidth(for: 1))
+            hintTransition.show(hint, at: CGRect(x: (safe.midX - width / 2).rounded(),
+                                                  y: safe.minY + 24, width: width, height: 40))
+            hintContent.frame = hint.bounds
+        } else {
+            hintTransition.hide(hint, animated: !recordingHighlight)
+        }
         guard let target = cutoutFrame, showsControls else {
             cardTransition.hide(card)
             return
         }
         cardTransition.show(card, at: confirmationCardFrame(for: target))
-        iconView.frame = CGRect(x: 16, y: 15, width: 30, height: 30)
-        titleLabel.frame = CGRect(x: 56, y: 31, width: 150, height: 17)
-        detailLabel.frame = CGRect(x: 56, y: 14, width: 150, height: 15)
-        cancelButton.frame = CGRect(x: 214, y: 8, width: 62, height: 44)
-        startButton.frame = CGRect(x: card.bounds.width - 152, y: 8, width: 144, height: 44)
+        iconView.frame = CGRect(x: 14, y: 13, width: 30, height: 30)
+        titleLabel.frame = CGRect(x: 52, y: 29, width: 144, height: 17)
+        detailLabel.frame = CGRect(x: 52, y: 12, width: 144, height: 15)
+        cancelButton.frame = CGRect(x: 198, y: 9, width: 60, height: 38)
+        startButton.frame = CGRect(x: card.bounds.width - 144, y: 9, width: 136, height: 38)
     }
     @objc private func startRecording(_ sender: Any?) {
         guard acceptsSelectionInput, showsControls, selectionLocked else { return }
@@ -864,71 +900,65 @@ private final class WindowSelectionOverlayView: NSView {
         var borderPath: CGPath?
         if hasTarget, let target = visibleTarget {
             maskPath.addRoundedRect(in: target.insetBy(dx: -1, dy: -1), cornerWidth: 9, cornerHeight: 9)
-            borderPath = CGPath(roundedRect: target.insetBy(dx: 1.5, dy: 1.5),
-                                cornerWidth: 9, cornerHeight: 9, transform: nil)
+            borderPath = FramingGuides.brackets(
+                in: target.insetBy(dx: 2, dy: 2),
+                length: recordingHighlight ? 46 : 26, radius: 9,
+                closed: selectionLocked && !recordingHighlight
+            )
         }
-        let reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let previousMask = dimmingLayer.presentation()?.path ?? dimmingLayer.path
         let previousBorder = outlineLayer.presentation()?.path ?? outlineLayer.path
-        let lineWidth: CGFloat = recordingHighlight ? 3 : (selectionLocked ? 3 : 2)
-        let lockedNow = selectionLocked && outlineLayer.lineWidth < 3 && borderPath != nil
+        let moves = previousBorder != nil && borderPath != nil && borderPath != outlineLayer.path
+        let animated = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && !recordingHighlight
+        var ink = NSColor.controlAccentColor.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance { ink = SkyInk.action.cgColor }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         dimmingLayer.frame = bounds
         dimmingLayer.path = maskPath
-        dimmingLayer.fillColor = NSColor.black.withAlphaComponent(recordingHighlight ? 0.58 : 0.42).cgColor
-        outlineLayer.frame = bounds
-        outlineLayer.path = borderPath
-        outlineLayer.lineWidth = lineWidth
+        dimmingLayer.fillColor = NSColor.black.withAlphaComponent(
+            recordingHighlight ? 0.48 : selectionLocked ? 0.35 : 0.27
+        ).cgColor
+        // A pale under-stroke keeps the same four marks legible over dark,
+        // light and saturated windows. No full-screen pulse on confirmation.
+        for stroke in [outlineLayer, rim] {
+            stroke.frame = bounds
+            stroke.path = borderPath
+        }
+        outlineLayer.lineWidth = selectionLocked ? 3 : 2
+        outlineLayer.strokeColor = recordingHighlight ? NSColor.white.cgColor : ink
+        rim.strokeColor = (recordingHighlight ? NSColor.black : NSColor.white).withAlphaComponent(0.76).cgColor
+        rim.lineWidth = outlineLayer.lineWidth + 2
         CATransaction.commit()
-        guard !reducesMotion, !recordingHighlight else { return }
-        // The frame glides from one window to the next instead of jumping,
-        // and the hole in the dimmer travels with it.
-        if let previousBorder, let borderPath, previousBorder != borderPath,
-           let previousMask, previousBorder.boundingBox != borderPath.boundingBox {
-            for (layer, from, to) in [(dimmingLayer, previousMask, maskPath as CGPath), (outlineLayer, previousBorder, borderPath)] {
+        guard borderPath != nil, animated else {
+            for stroke in [dimmingLayer, rim, outlineLayer] {
+                stroke.removeAnimation(forKey: "glide")
+                stroke.removeAnimation(forKey: "arrive")
+            }
+            return
+        }
+        if moves, let previousBorder, let borderPath, let previousMask {
+            // Source every interrupted move from its live presentation path.
+            for (layer, from, to) in [(dimmingLayer, previousMask, maskPath as CGPath),
+                                     (outlineLayer, previousBorder, borderPath), (rim, previousBorder, borderPath)] {
                 let glide = CABasicAnimation(keyPath: "path")
                 glide.fromValue = from
                 glide.toValue = to
-                glide.duration = 0.26
+                glide.duration = selectionLocked ? 0.16 : 0.21
                 glide.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.2, 1)
                 layer.add(glide, forKey: "glide")
             }
-        } else if previousBorder == nil, borderPath != nil {
+        } else if previousBorder == nil {
             let arrive = CABasicAnimation(keyPath: "opacity")
             arrive.fromValue = 0
             arrive.toValue = 1
-            arrive.duration = 0.18
-            outlineLayer.add(arrive, forKey: "arrive")
-        }
-        // Locking a window rings once around its frame.
-        if lockedNow, let borderPath {
-            let ring = CAShapeLayer()
-            ring.frame = bounds
-            ring.path = borderPath
-            ring.fillColor = nil
-            ring.strokeColor = NSColor.white.cgColor
-            ring.opacity = 0
-            layer?.addSublayer(ring)
-            let widen = CABasicAnimation(keyPath: "lineWidth")
-            widen.fromValue = 3
-            widen.toValue = 16
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0.55
-            fade.toValue = 0
-            let group = CAAnimationGroup()
-            group.animations = [widen, fade]
-            group.duration = 0.5
-            group.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
-            CATransaction.begin()
-            CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
-            ring.add(group, forKey: "lock")
-            CATransaction.commit()
+            arrive.duration = 0.14
+            for stroke in [rim, outlineLayer] { stroke.add(arrive, forKey: "arrive") }
         }
     }
 
     private func confirmationCardFrame(for target: CGRect) -> CGRect {
-        let size = CGSize(width: 436, height: 60)
+        let size = CGSize(width: 406, height: 56)
         let centerX = min(max(target.midX, size.width / 2 + 20), bounds.maxX - size.width / 2 - 20)
         let above = target.maxY + 14
         let below = target.minY - size.height - 14

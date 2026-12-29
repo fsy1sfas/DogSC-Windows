@@ -1,3 +1,7 @@
+import { playCues, stopCues } from './foley.mjs'
+import { installTools, quickControls } from './studio.mjs'
+import { previewStore } from './prepared.mjs'
+import { prepareRanges } from './media.mjs'
 import { createGuides } from './geometry.mjs'
 import { prefs, setup, newDefaults } from './settings.mjs'
 import { language } from './language.mjs'
@@ -5,7 +9,7 @@ import { nativeEdit } from './native-edit.mjs'
 import { hotkeys, cut, join, rangeProject, shortcutSheet } from './commands.mjs'
 import { tool } from './tools.mjs'
 import { motion } from './motion.mjs'
-import { assistant } from './assistant.mjs'
+import { assistant, resetAssistant } from './assistant.mjs'
 import { speech } from './speech.mjs'
 import {
   uid,
@@ -56,6 +60,7 @@ let timer,
   cam,
   camRec,
   camData = [],
+  cameraAnchors = [],
   recording = false,
   stopping = false
 let p = project(),
@@ -126,10 +131,12 @@ const state = {
     previews()
   },
   selectMore(id, range) {
-    const ids = p.clips.map((c) => c.id),
+    const rows = [...p.clips, ...p.captions, ...p.overlays]
+    const kind = rows.find((c) => c.id === id)?.type
+    const ids = rows.filter((c) => c.type === kind).map((c) => c.id),
       i = ids.indexOf(selected),
       j = ids.indexOf(id)
-    if (range && i !== -1) {
+    if (range && i !== -1 && j !== -1) {
       multi.clear()
       for (const x of ids.slice(Math.min(i, j), Math.max(i, j) + 1)) multi.add(x)
     } else {
@@ -147,13 +154,16 @@ const state = {
   get busy() {
     return busy
   },
+  blade: (at) => cut(state, 'split', at),
   cut: (op, t) => cut(state, op, t, true),
   join: (i) => join(state, i),
   motion: (qa) =>
     motion(
       state,
       async (f) => {
+        const owner = p
         const a = await addFile(f, 'video', { motion: f.motion })
+        if (owner !== p) return
         if (qa?.replace) {
           const prev = p.overlays.find((o) => o.id === qa.replace)
           if (prev)
@@ -163,7 +173,7 @@ const state = {
             })
           return
         }
-        if (qa?.start != null) seek(qa.start)
+        if (qa?.start != null || f.preparedAt != null) seek(qa?.start ?? f.preparedAt)
         if (qa?.placement === 'main') return state.insert(a, t)
         addEffect('画中画', a)
         const o = p.overlays.at(-1)
@@ -221,6 +231,9 @@ const state = {
   stop,
   updatePlan,
 }
+state.preview = previewStore(state, prepareRanges)
+state.prepare = state.preview.prepare
+Object.defineProperty(state, 'playing', { get: () => playing })
 function estimate() {
   const hevc = $('format').value === 'HEVC',
     save = mode === 'window' && hevc
@@ -282,6 +295,21 @@ function hide() {
   $('modal').close()
 }
 function show(name) {
+  document.body.dataset.mode = name
+  if (name === 'island') {
+    call('recent').then((rows) => {
+      $('continueEdit').textContent = rows.length ? '继续剪辑' : '打开项目…'
+      $('continueEdit').title = rows[0] || '打开项目'
+    })
+  }
+  if (name === 'record') {
+    $('record').classList.remove('small')
+    $('clock').dataset.seconds = '0'
+    $('liveMic').disabled = !$('mic').checked
+    $('liveMic').classList.toggle('active', $('mic').checked)
+    $('liveMic').innerHTML = icon($('mic').checked ? 'mic' : 'mic-off')
+    $('recKeys').style.display = prefs().keyHints && mode !== 'camera' ? 'inline-block' : 'none'
+  }
   for (const id of ['home', 'record', 'editor', 'island']) $(id).hidden = id !== name
   $('top').hidden = name === 'record' || name === 'island'
   $('headerEdit').hidden = $('max').hidden = name !== 'editor'
@@ -302,6 +330,14 @@ for (const id of ['mini', 'close', 'folder', 'note', 'credit', 'max'])
 bind('releasePage', () => call('releasePage'))
 bind('memo', () => call('note'))
 bind('recNote', () => call('note'))
+bind('clock', () => call('compactLive', $('record').classList.toggle('small')))
+bind('liveMic', () => {
+  const live = $('liveMic').classList.toggle('active')
+  $('liveMic').innerHTML = icon(live ? 'mic' : 'mic-off')
+  if (mode === 'camera') cam?.getAudioTracks().forEach((track) => (track.enabled = live))
+  else call('command', live ? 'u' : 's')
+  icons()
+})
 function stopCam() {
   cam?.getTracks().forEach((tr) => tr.stop())
   cam = null
@@ -336,7 +372,8 @@ async function list(kind = mode) {
   $('onlyApp').disabled = !supported
   if (!supported && win) $('appScope').title = '当前 Windows 版本不支持按应用录音，需系统版本 20348 或以上'
   if (seq !== ticket) return
-  for (const b of document.querySelectorAll('[data-tab]')) b.classList.toggle('active', b.dataset.tab === kind)
+  for (const b of document.querySelectorAll('[data-tab]'))
+    b.classList.toggle('active', b.dataset.tab === kind)
   const box = $('targets')
   box.className = 'solo'
   box.textContent = '正在读取…'
@@ -378,7 +415,8 @@ async function list(kind = mode) {
         stopCam()
         return
       }
-      box.innerHTML = '<video style="max-height:100%;max-width:100%;border-radius:12px" muted autoplay></video>'
+      box.innerHTML =
+        '<video style="max-height:100%;max-width:100%;border-radius:12px" muted autoplay></video>'
       box.querySelector('video').srcObject = s
       $('start').disabled = false
     })
@@ -476,7 +514,7 @@ async function begin() {
         '<h2 style="text-align:center;font-size:52px" id="count"></h2><button id="cancelCount">取消</button>',
       )
       bind('cancelCount', hide)
-      for (let i = 3; i > 0; i--) {
+      for (let i = +prefs().countSeconds === 5 ? 5 : 3; i > 0; i--) {
         $('count').textContent = i
         await sleep(1000)
         if (!$('modal').open) {
@@ -504,6 +542,7 @@ async function begin() {
     } else
       await call('capture', {
         key: target.key,
+        keyHints: prefs().keyHints,
         rect,
         hideBar: mode === 'screen' && $('hideBar').checked,
         hideIcons: ['screen', 'region'].includes(mode) && $('hideIcons').checked,
@@ -531,8 +570,14 @@ function recTime() {
 function ready() {
   if (stopping) return
   recStarted = performance.now()
+  cameraAnchors = []
   camRec?.start(1000)
-  recTimer = setInterval(() => ($('clock').textContent = time(recTime())), 80)
+  recTimer = setInterval(() => {
+    const t = recTime()
+    $('clock').dataset.seconds = t
+    $('clock').textContent =
+      String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(Math.floor(t % 60)).padStart(2, '0')
+  }, 80)
 }
 function resetRecording() {
   clearInterval(recTimer)
@@ -548,6 +593,7 @@ function pauseRec() {
   elapsed = recTime()
   recStarted = performance.now()
   paused = !paused
+  if (camRec) cameraAnchors.push({ paused, time: elapsed })
   if (mode !== 'camera') call('command', paused ? 'p' : 'r')
   if (camRec) camRec[paused ? 'pause' : 'resume']()
   $('record').classList.toggle('paused', paused)
@@ -593,7 +639,12 @@ bind('stop', stopRec)
 bind('pause', pauseRec)
 bind('mark', mark)
 async function addFile(file, kind, extra = {}) {
+  const owner = p
   const rec = await loadMedia(file)
+  if (owner !== p) {
+    rec.input?.dispose()
+    throw Error('项目已切换，未追加素材')
+  }
   media.set(file.name, rec)
   const a = {
     name: file.name,
@@ -629,7 +680,7 @@ async function complete(result) {
   const primary = screen || cameraFile
   if (!primary) throw Error('没有录到画面')
   const a = await addFile(primary, 'video', {
-    events: result.events,
+    events: result.events.filter((e) => e[3] < 5),
     ...(screen && result.frames && result.fps ? { duration: result.frames / result.fps } : {}),
     label: screen ? '屏幕录制' : '摄像头录制',
   })
@@ -639,11 +690,64 @@ async function complete(result) {
     a[kind] = f.name
   }
   if (screen && cameraFile) {
-    await addFile(cameraFile, 'camera')
+    const cameraAsset = await addFile(cameraFile, 'camera')
+    if (
+      Number.isFinite(cameraAsset.duration) &&
+      Math.abs(cameraAsset.duration - a.duration) < Math.max(2, a.duration * 0.04)
+    ) {
+      const samples = [{ time: 0, offset: 0 }]
+      for (const [i, event] of (result.sync || []).entries()) {
+        const anchor = cameraAnchors[i]
+        if (
+          !event.paused &&
+          anchor &&
+          !anchor.paused &&
+          event.time > samples.at(-1).time + 0.01 &&
+          event.time < a.duration - 0.01 &&
+          Math.abs(anchor.time - event.time) < 1
+        )
+          samples.push({ time: event.time, offset: anchor.time - event.time })
+      }
+      samples.push({ time: a.duration, offset: cameraAsset.duration - a.duration })
+      a.sync = samples
+    }
     a.camera = cameraFile.name
+  }
+  if (prefs().pointer === false) {
+    p.settings.cursorType = '隐藏'
+    p.settings.click = '无'
   }
   p.clips = [newClip(a)]
   p.settings.fps = result.fps || 30
+  let lastHint
+  for (const [at, , , kind] of result.events) {
+    if (kind < 5 || kind > 11 || at >= a.duration) continue
+    const text = ['正在输入', 'Ctrl + C', 'Ctrl + V', 'Ctrl + Z', 'Ctrl + S', 'Ctrl + A', 'Ctrl + X'][
+      kind - 5
+    ]
+    if (kind === 5 && lastHint?.typing && at <= lastHint.end) {
+      lastHint.end = Math.min(a.duration, at + 0.85)
+      lastHint.ticks.push(at - lastHint.start)
+      continue
+    }
+    if (lastHint && lastHint.end > at) lastHint.end = at
+    lastHint = {
+      id: uid(),
+      type: '按键',
+      text,
+      typing: kind === 5,
+      ticks: [0],
+      start: at,
+      end: Math.min(a.duration, at + (kind === 5 ? 0.85 : 1.25)),
+      x: 0.5,
+      y: 0.82,
+      size: 4,
+      opacity: 1,
+      hidden: false,
+      muted: false,
+    }
+    p.overlays.push(lastHint)
+  }
   p.markers = result.events.filter((e) => e[3] === 4 && e[0] < a.duration).map((e) => e[0])
   p.title =
     (result.recovered ? '恢复录屏 ' : '录屏 ') + new Date().toLocaleTimeString('zh-CN', { hour12: false })
@@ -719,8 +823,12 @@ async function completionCard(asset) {
   await list('recent')
 }
 function clearProject() {
+  state.baking?.cancel()
   peek(null)
   revision = uid()
+  state.preview.reset()
+  state.copied = null
+  resetAssistant()
   state.analysis = null
   multi.clear()
   stop()
@@ -802,6 +910,7 @@ async function save(feedback = true) {
   if (feedback) toast('工程已保存')
 }
 function dirty() {
+  state.preview.reset()
   revision = uid()
   call('dirty')
   $('title').textContent = p.title + '  ·'
@@ -846,6 +955,7 @@ function removeSelection() {
     const ids = p.clips.map((c) => c.id).filter((id) => multi.has(id))
     if (ids.length >= p.clips.length) throw Error('至少保留一个主轨片段')
     edit(() => {
+      for (const id of multi) if (!ids.includes(id)) remove(p, id)
       for (const id of ids.reverse()) remove(p, id)
       multi.clear()
       selected = null
@@ -864,6 +974,8 @@ function removeSelection() {
 }
 function refresh() {
   if (!p.clips.length) return
+  for (const id of multi)
+    if (![...p.clips, ...p.overlays, ...p.captions].some((o) => o.id === id)) multi.delete(id)
   $('scrub').max = duration(p)
   $('showCuts').classList.toggle('active', p.settings.showCuts !== false)
   if (!multi.has(selected)) multi.clear()
@@ -895,10 +1007,16 @@ async function updatePlan() {
 function paint() {
   if (!p.clips.length || $('editor').hidden) return
   const d = duration(p)
-  const map = draw($('view'), p, t, media, plan)
+  const prepared = state.preview.frame(t, playing && (!state.tempo || state.tempo === 1))
+  let map = null
+  if (prepared) {
+    const v = $('view')
+    v.getContext('2d').drawImage(prepared, 0, 0, v.width, v.height)
+  } else map = draw($('view'), p, t, media, plan)
   guides.show(map, playing ? null : p.overlays.find((o) => o.id === selected && t >= o.start && t < o.end))
   $('position').textContent = time(t) + ' / ' + time(d)
   $('scrub').value = t
+  $('scrub').style.setProperty('--progress', (100 * t) / d + '%')
   const head = $('head')
   if (head) {
     const x = 94 + (($('lanes').clientWidth - 112) * t) / d
@@ -912,11 +1030,15 @@ function paint() {
 }
 function seek(v) {
   t = clamp(v, 0, duration(p))
-  if (playing) anchor = performance.now() - t * 1000
-  sync(p, media, t, playing, true)
+  if (playing) anchor = performance.now() - (t * 1000) / (state.tempo || 1)
+  if (playing) playCues(state).catch(failure)
+  sync(p, media, t, playing, true, state.tempo || 1)
   paint()
 }
 function stop() {
+  stopCues()
+  state.endVoice?.()
+  state.preview.stop()
   playing = false
   cancelAnimationFrame(raf)
   for (const m of media.values()) m.el.pause?.()
@@ -928,15 +1050,19 @@ function play() {
   if (playing) return stop()
   if (t >= duration(p) - 0.002) seek(0)
   playing = true
-  anchor = performance.now() - t * 1000
+  playCues(state).catch(failure)
+  anchor = performance.now() - (t * 1000) / (state.tempo || 1)
   $('play').innerHTML = icon('pause')
   icons()
   function tick(now) {
     if (!playing) return
-    t = clamp((now - anchor) / 1000, 0, duration(p))
-    sync(p, media, t, true)
+    t = clamp(((now - anchor) / 1000) * (state.tempo || 1), 0, duration(p))
+    sync(p, media, t, true, false, state.tempo || 1)
     paint()
-    if (t >= duration(p)) stop()
+    if (t >= duration(p) && $('loop').classList.contains('active') && !$('dub').classList.contains('live')) {
+      seek(0)
+      raf = requestAnimationFrame(tick)
+    } else if (t >= duration(p)) stop()
     else raf = requestAnimationFrame(tick)
   }
   raf = requestAnimationFrame(tick)
@@ -985,7 +1111,10 @@ function addEffect(type, asset, span) {
     type,
     id: uid(),
     start,
-    end: Math.min(duration(p), start + (span || asset?.duration || 2.5)),
+    end: Math.min(
+      duration(p),
+      start + (span || (asset?.outPoint != null ? asset.outPoint - asset.inPoint : asset?.duration) || 2.5),
+    ),
     x: 0.5,
     y: 0.5,
     w: 0.34,
@@ -995,6 +1124,7 @@ function addEffect(type, asset, span) {
     color: '#ffffff',
     size: 5,
     asset: asset?.name,
+    offset: asset?.inPoint || 0,
     volume: 1,
     text: type === '字幕' ? '输入字幕' : '双击修改文字',
     rx: 5,
@@ -1004,13 +1134,16 @@ function addEffect(type, asset, span) {
     radius: 12,
   }
   edit(() => {
+    if (type === '画面效果') o.optics = { ...p.settings.optics, focusOn: true, depth: 0.55 }
+    if (['缩放', '屏幕 3D'].includes(type) && localStorage['optics-' + type])
+      o.optics = JSON.parse(localStorage['optics-' + type])
     ;(type === '字幕' ? p.captions : p.overlays).push(o)
     selected = o.id
     if (type === '字幕') page = '字幕'
   })
 }
 function openEffects() {
-  const types = ['缩放', '屏幕 3D', '推进', '文字', '字幕', '柔化', '聚光', '马赛克', '标记']
+  const types = ['缩放', '屏幕 3D', '推进', '文字', '字幕', '柔化', '聚光', '马赛克', '标记', '画面效果']
   popup(
     '<h2>添加到播放头</h2><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">' +
       types.map((x) => '<button class="fx" data-kind="' + x + '">' + x + '</button>').join('') +
@@ -1024,7 +1157,7 @@ function openEffects() {
 }
 function askExport(onlySelected = false) {
   stop()
-  const target = onlySelected ? rangeProject(p, selected) : p
+  const target = onlySelected ? rangeProject(p, selected, multi) : p
   const s = target.settings
   const row = (label, key, items) =>
     '<label class="row"><span>' +
@@ -1033,7 +1166,9 @@ function askExport(onlySelected = false) {
     key +
     '">' +
     items
-      .map(([k, v]) => '<option value="' + k + '" ' + (k === s[key] ? 'selected' : '') + '>' + v + '</option>')
+      .map(
+        ([k, v]) => '<option value="' + k + '" ' + (k === s[key] ? 'selected' : '') + '>' + v + '</option>',
+      )
       .join('') +
     '</select></label>'
   popup(
@@ -1075,18 +1210,20 @@ function askExport(onlySelected = false) {
       $('cancel').disabled = true
     })
     try {
+      let reuse = ''
       const filename = await exportFilm(
         target,
         media,
-        (f) => {
+        (f, ratio) => {
+          if (ratio != null) reuse = ' · 复用 ' + (ratio * 100).toFixed(1) + '%'
           $('progress').value = f
-          $('percent').textContent = Math.round(f * 100) + '%'
+          $('percent').textContent = Math.round(f * 100) + '%' + reuse
         },
         () => abort,
       )
       hide()
       if (filename) {
-        toast('已导出至 ' + filename, 6900)
+        toast('已导出至 ' + filename + reuse, 6900)
         if (prefs().notify) {
           const audio = new AudioContext(),
             tone = audio.createOscillator(),
@@ -1175,9 +1312,12 @@ for (const [id, d] of [
     $('zoom').oninput()
   })
 let dragging
+window.addEventListener('blur', () => {
+  if (state.cancelDrag) state.cancelDrag()
+})
 $('view').onpointerdown = (e) => {
   const o = p.overlays.find((o) => o.id === selected)
-  if (!o || t < o.start || t >= o.end || o.type === '声音') return
+  if (!o || t < o.start || t >= o.end || ['声音', '画面效果', '屏幕 3D', '推进'].includes(o.type)) return
   checkpoint()
   stop()
   dragging = guides.grab(o, e)
@@ -1279,11 +1419,20 @@ async function importProject() {
     p.clips.push(...data.state.clips)
     for (const key of ['overlays', 'captions'])
       p[key].push(...data.state[key].map((o) => ({ ...o, start: offset + o.start, end: offset + o.end })))
+    ;(p.notes ??= []).push(
+      ...(data.state.notes || []).map((n) => ({
+        ...n,
+        id: uid(),
+        start: offset + n.start,
+        end: offset + n.end,
+      })),
+    )
     p.markers.push(...data.state.markers.map((m) => offset + m))
   })
   seek(offset)
   previews()
 }
+installTools(state, play, panel, togglePanel)
 bind('keys', () => shortcutSheet(state))
 bind('another', () => call('another'))
 $('onlyApp').onchange = () => {
@@ -1333,6 +1482,11 @@ host.events(
         await call('mcpAnswer', key, { error: e.message })
       }
     }
+    if (op === 'updateProgress') {
+      const message = $('updateResult')
+      if (message) message.textContent = '正在下载更新 ' + data + '%'
+      else toast('下载更新 ' + data + '%')
+    }
     if (op === 'ready') ready()
     if (op === 'pause') pauseRec()
     if (op === 'stop') await stopRec()
@@ -1353,7 +1507,20 @@ onerror = (m, src, l, c, e) => failure(e || m)
 onunhandledrejection = (e) => failure(e.reason)
 icons()
 if (location.search === '?qa') {
-  window.qa = { state, complete, loadProject, exportFilm, media, getPlan, enter, refresh, save, show, guard }
+  window.qa = {
+    state,
+    roll,
+    complete,
+    loadProject,
+    exportFilm,
+    media,
+    getPlan,
+    enter,
+    refresh,
+    save,
+    show,
+    guard,
+  }
 } else if (sessionStorage.reopen) {
   delete sessionStorage.reopen
   guard(async () => {
@@ -1426,7 +1593,7 @@ function roll(d) {
         options.length
     ]
   mode = val
-  $('wheel').innerHTML = icon(symbol) + label + icon('chevrons-up-down')
+  $('wheel').innerHTML = icon(symbol) + label
   for (const [id, key, yes, no] of [
     ['isMic', 'mic', 'mic', 'mic-off'],
     ['isCam', 'camera', 'video', 'video-off'],
@@ -1450,14 +1617,30 @@ $('wheel').onwheel = (e) => {
   }
 }
 bind('wheel', () => roll(1))
+bind('nextMode', () => roll(1))
+bind('prevMode', () => roll(-1))
+bind('continueEdit', async () => {
+  const recent = await call('recent')
+  const data = await (recent.length ? call('recentOpen', recent[0]) : call('open'))
+  if (data) await loadProject(data)
+})
 bind('quit', () => call('close'))
-for (const b of ['options', 'arm'])
-  bind(b, async () => {
-    await call('home')
-    show('home')
-    await list(mode)
-    if (!localStorage.toured && !$('modal').open) options.tour()
+async function chooseSource(tour = true) {
+  await call('home')
+  show('home')
+  await list(mode)
+  if (tour && !localStorage.toured && !$('modal').open) options.tour()
+}
+bind('arm', () => chooseSource())
+bind('options', async () => {
+  await call('quick')
+  $('island').hidden = true
+  quickControls(state, chooseSource, async () => {
+    await call('island')
+    show('island')
+    roll(0)
   })
+})
 bind('compact', async () => {
   stopCam()
   ticket++
@@ -1487,4 +1670,40 @@ async function refreshDevices() {
 }
 $('camDevice').onchange = guard(async () => {
   if (cam && mode === 'camera') $('targets').querySelector('video').srcObject = await camera(true)
+})
+
+async function autoCheck() {
+  if (
+    !prefs().autoUpdates ||
+    busy ||
+    recording ||
+    $('modal').open ||
+    $('dub').classList.contains('live') ||
+    document.hidden
+  )
+    return
+  if (Number(localStorage.nextCheck || 0) > Date.now()) return
+  localStorage.nextCheck = Date.now() + 86400000
+  const status = await call('checkUpdates', false).catch(() => null)
+  if (!status || /任务结束|暂时无法|录制或导出/.test(status)) localStorage.nextCheck = Date.now() + 600000
+  else if (status.includes('下载完成')) toast(status)
+}
+if (location.search !== '?qa') {
+  setTimeout(autoCheck, 4000)
+  setInterval(autoCheck, 60000)
+}
+$('targets').addEventListener('keydown', (e) => {
+  if (mode !== 'window' || !e.target.closest('.target')) return
+  const buttons = [...$('targets').querySelectorAll('.target')]
+  if (e.key === 'Tab') {
+    e.preventDefault()
+    const next =
+      buttons[(buttons.indexOf(e.target) + buttons.length + (e.shiftKey ? -1 : 1)) % buttons.length]
+    next.focus()
+    next.click()
+  } else if (e.key === 'Enter') {
+    e.preventDefault()
+    e.target.click()
+    $('start').click()
+  }
 })

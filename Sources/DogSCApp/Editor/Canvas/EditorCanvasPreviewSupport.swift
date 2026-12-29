@@ -30,10 +30,25 @@ struct CanvasPlaybackEvaluationContext: Equatable, Sendable {
     let screenMotionTrack: ScreenMotionTrack
     let cameraMotionTrack: CameraMotionTrack
     let stickerTrack: StickerTransitionTrack
+    var overlayIndex: OverlayPlaybackIndex? = nil
     var primaryPlan: TimelineMediaPlan? = nil
     var recordingGeometry: [UUID: EditorRecordingGeometry] = [:]
     var aspectTransitions: RecordingAspectTransitions? = nil
+    var recordingMatches: [UUID: NormalizedCrop] = [:]
     var layoutAspectRatio: Double? = nil
+    var bypassScreenEffects = false
+
+    private func crossesOverlayBoundary(from sampledTime: Double, to presentationTime: Double) -> Bool {
+        if let overlayIndex, overlayIndex.matches(project.timeline) {
+            return overlayIndex.crossesBoundary(sampledTime, presentationTime)
+        }
+        return project.timeline.videoClips.contains(where: {
+                project.timeline.presentsVideo($0, at: presentationTime) != project.timeline.presentsVideo($0, at: sampledTime)
+            })
+            || project.timeline.animationClips.contains(where: {
+                $0.opacity > 0 && $0.timing.contains(presentationTime) != $0.timing.contains(sampledTime)
+            })
+    }
 
     func refreshingCursor(
         in cached: SharedPreviewPlaybackFrame,
@@ -46,12 +61,7 @@ struct CanvasPlaybackEvaluationContext: Equatable, Sendable {
         let sampledTime = cached.renderPlan.scene.time
         if current?.segmentID != previous?.segmentID
             || cameraPlan?.contains(outputTime: presentationTime) != cameraPlan?.contains(outputTime: sampledTime)
-            || project.timeline.videoClips.contains(where: {
-                project.timeline.presentsVideo($0, at: presentationTime) != project.timeline.presentsVideo($0, at: sampledTime)
-            })
-            || project.timeline.animationClips.contains(where: {
-                $0.opacity > 0 && $0.timing.contains(presentationTime) != $0.timing.contains(sampledTime)
-            }) {
+            || crossesOverlayBoundary(from: sampledTime, to: presentationTime) {
             // Prewarm requests also use this provider. Rounding a clip start
             // backwards would prepare the outgoing scene and miss its backing.
             return frame(at: presentationTime)
@@ -100,10 +110,13 @@ struct CanvasPlaybackEvaluationContext: Equatable, Sendable {
             screenMotionTrack: screenMotionTrack,
             cameraMotionTrack: cameraMotionTrack,
             stickerTrack: stickerTrack,
+            overlayIndex: overlayIndex,
             cameraTimeline: cameraPlan,
             recordingSourceID: sourceID,
-            geometrySourceAspectRatio: aspectTransitions?.sourceAspectRatio(atOutputTime: time, sourceID: sourceID),
-            layoutAspectRatio: layoutAspectRatio
+            recordingMatches: recordingMatches,
+            recordingAspects: aspectTransitions,
+            layoutAspectRatio: layoutAspectRatio,
+            bypassScreenEffects: bypassScreenEffects
         )
         // Reuse the already-evaluated presentation scene instead of running
         // the complete pointer/zoom/projection evaluator a second time.

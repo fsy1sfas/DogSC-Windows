@@ -41,6 +41,32 @@ enum EditorPersistenceBadgeState: CaseIterable, Hashable {
     }
 }
 
+/// Saving, saved and retrying are frequent transitions. Only this small
+/// surface needs to observe the persistence stream.
+struct EditorPersistenceIndicator: View {
+    let hostActions: EditorHostActions
+    let editorStore: EditorStore
+
+    @ViewBuilder
+    var body: some View {
+        let state = EditorPersistenceBadgeState(
+            status: hostActions.persistenceStatus, hasDraft: editorStore.interaction != nil
+        )
+        if case let .failed(message) = hostActions.persistenceStatus {
+            Button {
+                hostActions.reportError(String(format: appLocalized("自动保存失败：%@"), message))
+            } label: {
+                EditorPersistenceBadge(state: state)
+            }
+            .buttonStyle(.editorToolbarPress)
+            .help("自动保存失败：\(message)；点击查看")
+            .accessibilityLabel("查看自动保存失败原因")
+        } else {
+            EditorPersistenceBadge(state: state)
+        }
+    }
+}
+
 /// A quiet status beside the project title. Saved and mid-edit are the
 /// normal states and show nothing (every slider drag is "editing"); only a
 /// failure, which needs the user, takes space. Saving is a dim dot.
@@ -55,7 +81,7 @@ struct EditorPersistenceBadge: View {
                 marker.frame(width: 12, height: 12)
                 Text(appLocalized(state.titleKey))
                     .font(EditorTypography.helper)
-                    .foregroundStyle(RecorderStyle.amberInk)
+                    .foregroundStyle(EditorTheme.bodyText)
                     .fixedSize()
             case .saving:
                 marker.frame(width: 12, height: 12)
@@ -82,7 +108,7 @@ struct EditorPersistenceBadge: View {
             Circle().fill(EditorTheme.secondaryText).frame(width: 5, height: 5)
         case .failed:
             AppLineIcon(kind: .warning, size: 12)
-                .foregroundStyle(RecorderStyle.amberInk)
+                .foregroundStyle(EditorTheme.bodyText)
         }
     }
 }

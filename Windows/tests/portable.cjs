@@ -101,7 +101,7 @@ async function run() {
     null,
     { timeout: 12000 },
   )
-  const elapsed = () => w.locator('#clock').evaluate((el) => Number(el.textContent.split(':').at(-1)))
+  const elapsed = () => w.locator('#clock').evaluate((el) => Number(el.dataset.seconds))
   await app.evaluate(async ({ BrowserWindow }) => {
     const t = global.dogTestTarget,
       rect = t.getBounds()
@@ -160,12 +160,12 @@ async function run() {
   await w.waitForTimeout(500)
   await w.screenshot({ path: path.join(dest, 'portable.png') })
   assert.equal(await w.locator('.clip.video').count(), 2)
-  assert.equal(await w.locator('.flag').count(), 1)
+  assert.equal(await w.locator('.time-note').count(), 1)
   console.log(
     'video clips:',
     await w.locator('.clip.video').count(),
     'marker:',
-    await w.locator('.flag').count(),
+    await w.locator('.time-note').count(),
   )
   await w.locator('#export').click()
   await w.locator('#confirm').click()
@@ -187,7 +187,7 @@ async function run() {
   const state = () => JSON.parse(fs.readFileSync(path.join(dir, 'Windows.json'))).state
   const project = state()
   const end = await w.locator('#scrub').evaluate((el) => +el.max)
-  assert.equal(await w.locator('.flag').count(), 1)
+  assert.equal(await w.locator('.time-note').count(), 1)
   assert.equal(project.clips.length, 2)
   assert(Math.abs(project.markers[0] - stamp) < 0.25)
   assert(Math.abs(project.assets[0].duration - end) < 0.001)

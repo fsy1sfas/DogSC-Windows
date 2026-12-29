@@ -1,4 +1,5 @@
 import { uid, clamp, duration, remove, layout, speed, insertClip, projectedEvents } from './model.mjs'
+import { marker } from './annotations.mjs'
 const check = (condition, message) => {
   if (!condition) throw Error(message)
 }
@@ -99,6 +100,7 @@ export function describe(ctx, name, a) {
       main: layout(p),
       overlays: p.overlays,
       markers: p.markers,
+      notes: p.notes || [],
       zoom: ctx.plan?.zones,
       revision: ctx.revision,
     }
@@ -131,6 +133,10 @@ export function describe(ctx, name, a) {
 }
 export function applyOp(p, name, a, analysis) {
   const s = p.settings
+  if (name === 'marker_add') {
+    marker(p, a.start, a.end, a.name)
+    return
+  }
   if (name === 'settings_set') {
     patch(s, a.patch)
     return

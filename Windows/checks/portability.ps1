@@ -3,7 +3,7 @@ Set-Location -LiteralPath (Split-Path $PSScriptRoot -Parent)
 $dest=Join-Path $pwd 'build\swift-check'
 New-Item -ItemType Directory -Force -Path $dest |Out-Null
 $core=Get-ChildItem ..\Sources\RecorderCore\*.swift | ForEach-Object FullName
-swiftc -emit-module -parse-as-library -swift-version 6 -module-name RecorderCore -emit-module-path "$dest\RecorderCore.swiftmodule" $core native\WindowsHash.swift
+swiftc -package-name DogSC -emit-module -parse-as-library -swift-version 6 -module-name RecorderCore -emit-module-path "$dest\RecorderCore.swiftmodule" $core native\WindowsHash.swift
 if($LASTEXITCODE){throw 'RecorderCore module failed'}
 swiftc -emit-module -parse-as-library -swift-version 6 -module-name DogSCAgentProtocol -emit-module-path "$dest\DogSCAgentProtocol.swiftmodule" ..\Sources\DogSCAgentProtocol\AgentToolCatalog.swift
 if($LASTEXITCODE){throw 'Agent protocol failed'}

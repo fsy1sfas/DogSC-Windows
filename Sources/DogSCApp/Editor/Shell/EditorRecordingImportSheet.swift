@@ -6,120 +6,142 @@ import UniformTypeIdentifiers
 
 struct EditorRecordingImportSheet: View {
     let previews: [RecordingImportPreview]
-    /// Where the import used to be placed. An import now only joins the
-    /// media bin, so these are unused; they go away with the call site.
-    let initialTime: TimeInterval?
-    let playheadTime: TimeInterval
-    let outputDuration: TimeInterval
-    let perform: (RecordingProjectImportOptions, TimeInterval) async throws -> Void
+    let perform: (RecordingProjectImportOptions) async throws -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var copyCost = RecordingImportCopyCost()
+    @State private var copyCost: RecordingImportCopyCost?
+    @State private var options = RecordingProjectImportOptions()
     @State private var busy = false
     @State private var errorMessage: String?
 
+    private var additionalCount: Int { previews.reduce(0) { $0 + $1.otherRecordings.count } }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 15) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(previews.count == 1 ? appLocalized("导入录屏项目")
                      : String(format: appLocalized("导入 %ld 个录屏项目"), previews.count))
                     .font(.appUI(size: 17, weight: .semibold))
-                Text(appLocalized("导入到素材箱，之后拖到时间线上使用")).font(.appUI(size: 12.5)).foregroundStyle(RecordingDesign.tertiary)
-            }.padding(.horizontal, 20).padding(.top, 18)
-            VStack(spacing: 0) {
-                importGroup {
-                    if previews.count == 1, let preview = previews.first {
-                        projectCard(preview)
+                note(appLocalized("只导入录制和标记，来源项目的剪辑、字幕和其他素材保持独立。"))
+            }
+            if previews.count <= 3 {
+                VStack(spacing: 6) { ForEach(previews) { projectCard($0) } }
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 6) { ForEach(previews) { projectCard($0) } }
+                }
+                .frame(height: 246)
+            }
+            if additionalCount > 0 {
+                EditorToggle(isOn: $options.includesOtherRecordings,
+                    title: String(format: appLocalized("同时导入来源项目中的其他 %ld 段录制"), additionalCount))
+                    .disabled(busy)
+            }
+            VStack(alignment: .leading, spacing: 9) {
+                EditorSegmentedControl(options: [true, false],
+                    title: { $0 ? "独立保存" : "引用原文件" },
+                    icon: { $0 ? "doc.on.doc" : "link" }, selection: $options.copiesMedia)
+                    .disabled(busy)
+                HStack(alignment: .top, spacing: 7) {
+                    EditorSymbol(options.copiesMedia ? "folder" : "link", size: 13)
+                        .foregroundStyle(EditorTheme.secondaryText).frame(height: 17)
+                    if !options.copiesMedia {
+                        note(appLocalized("不复制录制。移动、删除来源项目或断开磁盘后，素材将无法使用。"))
+                    } else if let copyCost, copyCost.crossesVolumes, copyCost.bytes > 0 {
+                        note(String(format: appLocalized("与本项目不在同一磁盘，导入会复制约 %@ 素材。"),
+                                    ByteCountFormatter.string(fromByteCount: copyCost.bytes, countStyle: .file)))
                     } else {
-                        ScrollView {
-                            VStack(spacing: 8) {
-                                ForEach(previews) { projectCard($0) }
-                            }
-                        }
-                        .frame(height: CGFloat(min(previews.count, 3)) * 92 - 8)
+                        note(appLocalized("移走来源项目也能用。同一磁盘支持时，两个项目共享存储空间。"))
                     }
                 }
-                importGroup(divider: false) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        note(appLocalized("录制会出现在素材面板的「录制」里，原项目的缩放、字幕和叠加编辑不会一起导入。"))
-                        // Only worth a word when the bytes are really copied:
-                        // on one APFS volume the copy clones blocks instead.
-                        if copyCost.crossesVolumes, copyCost.bytes > 0 {
-                            note(String(format: appLocalized("与本项目不在同一磁盘，导入会复制约 %@ 素材。"),
-                                        ByteCountFormatter.string(fromByteCount: copyCost.bytes, countStyle: .file)))
-                        }
-                        if let errorMessage { Text(errorMessage).font(.appUI(size: 12)).foregroundStyle(RecorderStyle.destructiveInk) }
-                    }
-                }
-            }.padding(.horizontal, 20).padding(.top, 6).disabled(busy)
-            HStack(spacing: 6) {
-                Text(appLocalized("一步导入，⌘Z 可撤销")).font(.appUI(size: 12)).foregroundStyle(RecordingDesign.tertiary)
-                Spacer()
-                if busy { ProgressView().controlSize(.small) }
-                Button(appLocalized("取消")) { dismiss() }.buttonStyle(.plain).padding(.horizontal, 13).frame(height: 30).disabled(busy).keyboardShortcut(.cancelAction)
+                .frame(maxWidth: .infinity, minHeight: 35, alignment: .topLeading)
+            }
+            if let errorMessage {
+                Text(errorMessage).font(.appUI(size: 12)).foregroundStyle(EditorTheme.destructiveText)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                if busy { ActivityRing() }
+                Text(appLocalized(busy ? "正在导入录制…" : "一步导入，⌘Z 可撤销"))
+                    .font(EditorTypography.helper).foregroundStyle(EditorTheme.secondaryText)
+                Spacer(minLength: 0)
+                Button(appLocalized("取消")) { dismiss() }
+                    .buttonStyle(.editorGhost).disabled(busy).keyboardShortcut(.cancelAction)
                 Button(appLocalized("导入")) {
-                    busy = true; errorMessage = nil
+                    guard !busy else { return }
+                    let selection = options
+                    busy = true
+                    errorMessage = nil
                     Task { @MainActor in
+                        defer { busy = false }
                         do {
-                            // Nothing on this panel is a choice any more:
-                            // the recording joins the bin, files are copied.
-                            try await perform(RecordingProjectImportOptions(), 0)
+                            try await perform(selection)
                             dismiss()
                         } catch { errorMessage = appErrorDescription(error) }
-                        busy = false
                     }
                 }
-                .buttonStyle(.plain).font(.appUI(size: 13, weight: .medium))
-                .padding(.horizontal, 13).frame(height: 30)
-                .foregroundStyle(RecordingDesign.panel).background(RecordingDesign.ink, in: RoundedRectangle(cornerRadius: 8))
-                .disabled(busy).keyboardShortcut(.defaultAction)
-            }.padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 18)
+                .buttonStyle(.editorPrimary(minHeight: 32))
+                .disabled(busy || previews.isEmpty).keyboardShortcut(.defaultAction)
+            }
         }
-        .foregroundStyle(RecordingDesign.ink)
-        .frame(width: 460).background(RecordingDesign.raised)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .environment(\.recordingDesignControls, true)
+        .foregroundStyle(EditorTheme.primaryText)
+        .padding(22).frame(width: 472)
+        .background(EditorTheme.panelRaised)
+        .appControlFocusAppearance()
         .interactiveDismissDisabled(busy)
-        .task {
-            let previews = previews, destination = ProjectFiles.package
-            copyCost = await Task.detached { RecordingProjectImporter.copyCost(of: previews, into: destination) }.value
+        .task(id: options.includesOtherRecordings) {
+            copyCost = nil
+            let previews = previews, destination = ProjectFiles.package, include = options.includesOtherRecordings
+            let cost = await Task.detached {
+                RecordingProjectImporter.copyCost(of: previews, into: destination, includingOthers: include)
+            }.value
+            if !Task.isCancelled { copyCost = cost }
         }
     }
+
     private func note(_ text: String) -> some View {
-        Text(text).font(.appUI(size: 12)).foregroundStyle(RecordingDesign.tertiary)
+        Text(text).font(.appUI(size: 12)).foregroundStyle(EditorTheme.secondaryText)
             .fixedSize(horizontal: false, vertical: true)
     }
+
     private func projectCard(_ preview: RecordingImportPreview) -> some View {
-        HStack(spacing: 12) {
-            RecordingSourceThumbnail(url: preview.project.media.flatMap {
-                ProjectStore.resolveMediaPath($0.screen.relativePath, session: RecordingSession(packageURL: preview.packageURL))
-            }).frame(width: 96, height: 60).clipShape(RoundedRectangle(cornerRadius: 6))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(preview.name).font(.appUI(size: 14, weight: .semibold)).lineLimit(1)
-                Text(metadata(preview)).font(.system(size: 12, design: .monospaced)).foregroundStyle(RecordingDesign.tertiary)
-                HStack(spacing: 4) {
-                    chip("鼠标", symbol: "cursorarrow", available: preview.project.sources.contains { $0.media.pointerEvents != nil })
-                    chip("麦克风", symbol: "mic", available: preview.hasMicrophone)
-                    chip("摄像头", symbol: "video", available: preview.hasCamera)
+        let primary = preview.project.sources
+        let sources = options.includesOtherRecordings ? primary + preview.otherRecordings : primary
+        let file = preview.project.media.map { media in
+            let isCamera = preview.project.capture.source == .cameraOnly
+            return isCamera ? (media.camera ?? media.screen) : media.screen
+        }
+        return HStack(spacing: 12) {
+            RecordingSourceThumbnail(url: file.flatMap {
+                ProjectStore.resolveMediaPath($0.relativePath, session: RecordingSession(packageURL: preview.packageURL))
+            }).frame(width: 94, height: 58).clipShape(RoundedRectangle(cornerRadius: 6))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: preview.name).font(.appUI(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                Text(metadata(preview)).font(.appUI(size: 11)).monospacedDigit().foregroundStyle(EditorTheme.secondaryText)
+                HStack(spacing: 10) {
+                    if sources.contains(where: { $0.media.pointerEvents != nil }) { chip("鼠标", symbol: "cursorarrow") }
+                    if sources.contains(where: { $0.media.microphone != nil }) { chip("麦克风", symbol: "mic") }
+                    if sources.contains(where: { $0.media.camera != nil }) { chip("摄像头", symbol: "video") }
                 }
             }
             Spacer(minLength: 0)
-        }.padding(12).background(RecordingDesign.fill, in: RoundedRectangle(cornerRadius: 10))
+        }
+        .padding(10).background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 11))
     }
+
     private func metadata(_ preview: RecordingImportPreview) -> String {
-        let size = preview.sourceSizes[RecordingSource.primaryID] ?? .zero
-        return "\(RecordingSourcePresentation.duration(preview.outputDuration)) · \(Int(size.width)) × \(Int(size.height)) · \(preview.frameRate) fps"
+        var details = [RecordingSourcePresentation.duration(preview.outputDuration)]
+        if let size = preview.sourceSizes[RecordingSource.primaryID], size.width > 0, size.height > 0 {
+            details.append("\(Int(size.width)) × \(Int(size.height))")
+        }
+        if preview.frameRate > 0 { details.append("\(preview.frameRate) fps") }
+        return details.joined(separator: "  ·  ")
     }
-    private func importGroup<C: View>(divider: Bool = true, @ViewBuilder content: () -> C) -> some View {
-        content().frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 12)
-            .overlay(alignment: .bottom) { if divider { Rectangle().fill(RecordingDesign.line).frame(height: 1) } }
-    }
-    private func chip(_ title: String, symbol: String, available: Bool) -> some View {
+
+    private func chip(_ title: String, symbol: String) -> some View {
         HStack(spacing: 4) {
             EditorSymbol(symbol, size: 12)
-            Text(appLocalized(title)).strikethrough(!available)
-        }.font(.appUI(size: 11.5)).foregroundStyle(RecordingDesign.secondary)
-            .padding(.horizontal, 7).frame(height: 20)
-            .background(RecordingDesign.fill2, in: RoundedRectangle(cornerRadius: 5)).opacity(available ? 1 : 0.45)
+            Text(appLocalized(title))
+        }.font(.appUI(size: 11)).foregroundStyle(EditorTheme.bodyText)
     }
 }
 
@@ -170,7 +192,6 @@ extension EditorView {
         }
         resolveExternalAction(.importRecording)
         playbackController.pause()
-        recordingImportTime = time
         recordingImportTask = Task { @MainActor in
             defer {
                 recordingImportTask = nil
@@ -205,4 +226,35 @@ extension EditorView {
         prepareRecordingImports(next.0, at: next.1)
     }
 
+}
+
+extension EditorView {
+    var recentProjectsPanel: some View {
+        EditorRecentProjects(destination: hostActions.projectPackageURL(), store: editorStore) { url in
+            selectedRecentProject = url
+            showsRecentProjects = false
+        } importRecording: { url in
+            guard let package = hostActions.projectPackageURL() else { throw RecordingImportError.changed }
+            let generation = editorStore.recordingImportGeneration
+            let current = editorStore.project
+            let candidate = try await RecordingProjectImporter.inspect(url, existingIn: current, destination: package)
+            try Task.checkCancellation()
+            guard generation == editorStore.recordingImportGeneration, current == editorStore.project,
+                  hostActions.projectPackageURL() == package else { throw RecordingImportError.changed }
+            switch candidate {
+            case .existing(let id):
+                editorStore.revealRecording(id)
+            case .new(let preview):
+                _ = try await editorStore.importRecordingProject(preview, into: package,
+                    sourceDurations: mediaSession.sourceDurations, options: RecordingProjectImportOptions())
+            }
+        }
+    }
+
+    func openSelectedProject() {
+        guard let url = selectedRecentProject else { return }
+        selectedRecentProject = nil
+        WindowCoordinator.prepareExternalProjectPresentation()
+        WindowCoordinator.activeEditorModel?.requestOpenProject(at: url)
+    }
 }

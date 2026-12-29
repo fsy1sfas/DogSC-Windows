@@ -14,6 +14,7 @@ export function project() {
     clips: [],
     overlays: [],
     markers: [],
+    notes: [],
     captions: [],
     settings: {
       aspect: '适应',
@@ -38,7 +39,7 @@ export function project() {
       cursorType: '箭头',
       click: '涟漪扩散',
       clickColor: '#ff8455',
-      cursorSize: 1.25,
+      cursorSize: 1.3,
       hideIdle: true,
       auto: true,
       scale: 1.6,
@@ -59,10 +60,13 @@ export function project() {
       duck: false,
       normal: false,
       font: 'PuHui',
-      capSize: 5,
+      capSize: 4,
+      captionBold: true,
+      showSecondary: true,
+      captionAnimation: '无',
       capColor: '#ffffff',
       capHeight: 88,
-      capBG: 62,
+      capBG: 81,
       cropX: 0,
       cropY: 0,
       cropW: 100,
@@ -83,7 +87,14 @@ export function project() {
   }
 }
 export function newClip(asset) {
-  return { id: uid(), asset: asset.name, start: 0, length: asset.duration, rate: 1, volume: 1 }
+  return {
+    id: uid(),
+    asset: asset.name,
+    start: asset.inPoint || 0,
+    length: (asset.outPoint ?? asset.duration) - (asset.inPoint || 0),
+    rate: 1,
+    volume: 1,
+  }
 }
 export const seconds = (c) => c.freeze ?? c.length / c.rate
 export function layout(p) {
@@ -159,13 +170,28 @@ export function ripple(p, start, end, to) {
       if (timedMedia(o)) return rippleMedia(o, start, end, to)
       const a = start === end && o.start === start && redaction(o) ? start : warp(o.start)
       const b = start === end && o.end === start ? start : warp(o.end)
-      return b - a > 1e-8 ? [{ ...o, start: a, end: b }] : []
+      const ticks = o.ticks
+        ?.map((v) => o.start + v)
+        .filter((x) => to || x < start || x >= end)
+        .map((x) => warp(x) - a)
+      return b - a > 1e-8 ? [{ ...o, start: a, end: b, ...(ticks ? { ticks } : {}) }] : []
     })
   }
   if (p.exclusions)
     p.exclusions = p.exclusions
       .map((o) => ({ ...o, start: warp(o.start), end: warp(o.end) }))
       .filter((o) => o.end > o.start)
+  if (p.notes)
+    p.notes = p.notes.flatMap((n) => {
+      if (!to && n.start >= start && n.start < end && n.end <= end) return []
+      return [
+        {
+          ...n,
+          start: warp(n.start),
+          end: start === end && n.end === start && n.start < n.end ? n.end : warp(n.end),
+        },
+      ]
+    })
   p.markers = p.markers.filter((t) => to || t < start || t >= end).map(warp)
 }
 // Inspector endpoints are in source seconds. A cut removes time at one edge.
@@ -194,9 +220,18 @@ export function trim(p, id, edge, value) {
       p[k] = p[k].flatMap((o) => {
         if (timedMedia(o)) return rippleMedia(o, at, at, change)
         return [
-          { ...o, start: o.start >= at ? o.start + change : o.start, end: o.end > at ? o.end + change : o.end },
+          {
+            ...o,
+            start: o.start >= at ? o.start + change : o.start,
+            end: o.end > at ? o.end + change : o.end,
+          },
         ]
       })
+    if (p.notes)
+      for (const n of p.notes) {
+        if (n.end > at || n.start >= at) n.end += change
+        if (n.start >= at) n.start += change
+      }
     p.markers = p.markers.map((t) => (t >= at ? t + change : t))
   }
   return true
@@ -254,6 +289,11 @@ export function insertClip(p, asset, at) {
       ]
     })
   }
+  if (p.notes)
+    for (const n of p.notes) {
+      if (n.end > anchor || n.start >= anchor) n.end += c.length
+      if (n.start >= anchor) n.start += c.length
+    }
   p.markers = p.markers.map((t) => (t >= anchor ? t + c.length : t))
   p.clips.splice(index, 0, c)
   return c
@@ -280,9 +320,13 @@ export function moveClips(p, ids, toIndex) {
     starts = new Map(after.map((o) => [o.c.id, o.start]))
   const translate = (t, seg) => t + starts.get(seg.c.id) - seg.start
   p.markers = p.markers.map((t) => translate(t, position(p, t))).sort((a, b) => a - b)
-  for (const k of ['overlays', 'captions', 'exclusions']) {
+  for (const k of ['overlays', 'captions', 'exclusions', 'notes']) {
     if (!p[k]) continue
     p[k] = p[k].flatMap((o) => {
+      if (k === 'notes' && o.start === o.end) {
+        const t = translate(o.start, position(p, o.start))
+        return [{ ...o, start: t, end: t }]
+      }
       const parts = []
       for (const seg of before) {
         const a = Math.max(o.start, seg.start),
@@ -341,6 +385,9 @@ export function planInput(p, fps = 60) {
   }
   return {
     duration: canonicalTime(duration(p), fps),
+    recordingCuts: layout(p)
+      .filter(({ c, i }) => i > 0 && p.clips[i - 1].asset !== c.asset)
+      .map((x) => x.start),
     events,
     fps,
     scale: s.scale,
@@ -397,7 +444,8 @@ export function dimensions(p, res) {
         ? x / y
         : (a.w * clamp(s.cropW, 1, 100 - s.cropX)) / (a.h * clamp(s.cropH, 1, 100 - s.cropY))
   const major =
-    { 960: 960, '720p': 1280, '1080p': 1920, '1440p': 2560, '4K': 3840, 预览: 1280 }[res] || Math.max(a.w, a.h)
+    { 960: 960, '720p': 1280, '1080p': 1920, '1440p': 2560, '4K': 3840, 预览: 1280 }[res] ||
+    Math.max(a.w, a.h)
   return [
     Math.max(2, 2 * Math.round((major * Math.min(1, ratio)) / 2)),
     Math.max(2, 2 * Math.round(major / Math.max(1, ratio) / 2)),

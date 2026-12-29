@@ -48,7 +48,7 @@ private enum ScreenFrameAppearance: Hashable, CaseIterable {
 }
 
 struct EditorScreenFramePicker: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     var target: ScreenAppearanceTarget = .recording(RecordingSource.primaryID)
     var screenImage: NSImage? = nil
     let onError: (String) -> Void
@@ -289,7 +289,7 @@ enum ScreenFrameEditorCommand {
 
 private struct ScreenFrameMetadataField: View {
 
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let target: ScreenAppearanceTarget
     let kind: ScreenFrameMetadataKind
     let onError: (String) -> Void
@@ -300,7 +300,7 @@ private struct ScreenFrameMetadataField: View {
         HStack(spacing: 10) {
             Text(appLocalized(kind.title))
                 .font(.appUI(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(EditorTheme.secondaryText)
                 .frame(width: 62, alignment: .leading)
                 .accessibilityHidden(true)
 
@@ -330,7 +330,7 @@ private struct ScreenFrameMetadataField: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .stroke(
                             isFocused
-                                ? EditorTheme.platinumAccent.opacity(0.46)
+                                ? EditorTheme.primaryText.opacity(0.46)
                                 : EditorTheme.chrome(0.07),
                             lineWidth: 0.75
                         )
@@ -415,10 +415,7 @@ struct EditorMockupCard: View {
         GeometryReader { proxy in
             let size = proxy.size
             ZStack {
-                LinearGradient(colors: [EditorStageBackdrop.top, EditorStageBackdrop.bottom],
-                               startPoint: .top, endPoint: .bottom)
-                RadialGradient(colors: [EditorStageBackdrop.glow, .clear],
-                               center: UnitPoint(x: 0.5, y: 0.3), startRadius: 0, endRadius: size.width * 0.7)
+                EditorTheme.inset
                 mockup(in: size)
                     .scaleEffect(isHovered && !RecorderMotion.reduces ? 1.035 : 1)
             }

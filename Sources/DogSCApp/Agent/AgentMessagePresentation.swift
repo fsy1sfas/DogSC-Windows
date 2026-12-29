@@ -271,6 +271,7 @@ final class AgentMarkdownCache: @unchecked Sendable {
 struct AgentMarkdownView: View {
     let text: String
     var isStreaming: Bool = false
+    var fileLinkBase: URL?
     @State private var expanded = false
     @State private var fullHeight: CGFloat = 0
     @State private var foldedHeight: CGFloat = 0
@@ -322,29 +323,35 @@ struct AgentMarkdownView: View {
     }
 
     @ViewBuilder
+    private func inlineText(_ text: AttributedString, size: CGFloat = 14, spacing: CGFloat = 0,
+                            heading: Bool = false, quote: Bool = false) -> some View {
+        if let linked = AgentFileLinks.resolving(text, relativeTo: fileLinkBase) {
+            AgentLinkedText(text: linked, size: size, spacing: spacing, heading: heading, quote: quote)
+                .alignmentGuide(.firstTextBaseline) { _ in ceil(NSFont.systemFont(ofSize: size).ascender) }
+        } else {
+            Text(text)
+                .font(.appUI(size: size, weight: heading ? .semibold : .regular))
+                .lineSpacing(spacing)
+                .foregroundStyle(quote ? EditorTheme.secondaryText : EditorTheme.primaryText)
+        }
+    }
+
+    @ViewBuilder
     private func blockStack(_ blocks: [AgentMarkdownBlock]) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case let .heading(level, attributed):
-                    Text(attributed)
-                        .font(.appUI(size: level == 1 ? 16 : level == 2 ? 15 : 14, weight: .semibold))
-                        .foregroundStyle(EditorTheme.primaryText)
+                    inlineText(attributed, size: level == 1 ? 16 : level == 2 ? 15 : 14, heading: true)
                         .padding(.top, level <= 2 ? 4 : 2)
                 case let .paragraph(attributed):
-                    Text(attributed)
-                        .font(.appUI(size: 14))
-                        .lineSpacing(4)
-                        .foregroundStyle(EditorTheme.primaryText)
+                    inlineText(attributed, spacing: 4)
                 case let .bulletItem(attributed):
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Text("•")
                             .font(.appUI(size: 14, weight: .semibold))
                             .foregroundStyle(EditorTheme.secondaryText)
-                        Text(attributed)
-                            .font(.appUI(size: 14))
-                            .lineSpacing(3)
-                            .foregroundStyle(EditorTheme.primaryText)
+                        inlineText(attributed, spacing: 3)
                     }
                     .padding(.leading, 4)
                 case let .orderedItem(number, attributed):
@@ -352,10 +359,7 @@ struct AgentMarkdownView: View {
                         Text("\(number).")
                             .font(.appUI(size: 13, weight: .medium).monospacedDigit())
                             .foregroundStyle(EditorTheme.secondaryText)
-                        Text(attributed)
-                            .font(.appUI(size: 14))
-                            .lineSpacing(3)
-                            .foregroundStyle(EditorTheme.primaryText)
+                        inlineText(attributed, spacing: 3)
                     }
                     .padding(.leading, 4)
                 case let .quote(attributed):
@@ -363,10 +367,7 @@ struct AgentMarkdownView: View {
                         RoundedRectangle(cornerRadius: 1)
                             .fill(EditorTheme.accent.opacity(0.55))
                             .frame(width: 2.5)
-                        Text(attributed)
-                            .font(.appUI(size: 13.5))
-                            .lineSpacing(3)
-                            .foregroundStyle(EditorTheme.secondaryText)
+                        inlineText(attributed, size: 13.5, spacing: 3, quote: true)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 case let .codeBlock(language, code):
@@ -436,11 +437,20 @@ private struct AgentCodeBlockView: View {
 
 // MARK: - Step Grouping & Foldable Plain Text
 
-/// Display grouping never changes the actual operations or the agent's input.
+/// Display and prompt grouping share a summary. The saved steps are unchanged.
 struct AgentStepGroup: Identifiable {
     let steps: [AgentChatModel.Step]
     var id: UUID { steps[0].id }
     var isRepeatedRead: Bool { steps.count > 1 && steps[0].readOnlyMethod != nil }
+    var title: String {
+        guard isRepeatedRead else { return steps[0].title }
+        // Per-page counts vary. Show them on the individual rows only.
+        switch steps[0].readOnlyMethod {
+        case "audio.transcribe": return appLocalized("转写了音频")
+        case "canvas.review": return appLocalized("对照了原片画面")
+        default: return steps[0].title
+        }
+    }
 
     static func collect(_ steps: [AgentChatModel.Step]) -> [Self] {
         var groups: [Self] = []
@@ -525,11 +535,6 @@ struct AIFoldableText: View {
 
 // MARK: - Scroll Follow State
 
-struct AIConversationBottomKey: PreferenceKey {
-    static let defaultValue = AIConversationScrollMetrics(originY: 0, height: 0)
-    static func reduce(value: inout AIConversationScrollMetrics, nextValue: () -> AIConversationScrollMetrics) { value = nextValue() }
-}
-
 struct AIConversationScrollMetrics: Equatable, Sendable {
     let originY: CGFloat
     let height: CGFloat
@@ -541,18 +546,17 @@ struct AIConversationScrollMetrics: Equatable, Sendable {
 @MainActor
 final class AIConversationFollowState {
     enum Decision: Equatable { case atBottom, follow, readingHistory, none }
-    private var previous = AIConversationBottomKey.defaultValue
-
-    func reset() { previous = AIConversationBottomKey.defaultValue }
+    private var previous: AIConversationScrollMetrics?
 
     func observe(_ next: AIConversationScrollMetrics, viewportHeight: CGFloat, following: Bool) -> Decision {
-        let resized = abs(next.height - previous.height) > 0.5
-        let scrolledUp = next.originY > previous.originY + 2.0
-        let moved = abs(next.originY - previous.originY) > 0.5
-        previous = next
+        defer { previous = next }
+        guard viewportHeight > 0 else { return .none }
         if next.bottom <= viewportHeight + 40 { return .atBottom }
-        if scrolledUp { return .readingHistory }
-        if resized { return following ? .follow : .none }
-        return moved ? .readingHistory : .none
+        guard following else { return .none }
+        // A new list starts at its top inset. As lazy rows are measured,
+        // scrolling to the last row can take more than one downward step.
+        guard let previous else { return .follow }
+        if next.originY > previous.originY + 2 { return .readingHistory }
+        return abs(next.height - previous.height) > 0.5 ? .follow : .none
     }
 }

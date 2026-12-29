@@ -102,9 +102,10 @@ enum EditorSliderValueFormat: Equatable, Hashable, Sendable {
 }
 
 struct EditorTransactionalSlider: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let value: Binding<Double>
     let range: ClosedRange<Double>
+    let resetValue: Double
     let commandScope: EditorInteractionCommandScope
     let actionName: String
     var title: String? = nil
@@ -118,6 +119,7 @@ struct EditorTransactionalSlider: View {
         EditorSlider(
             value: transactionalValue,
             range: range,
+            resetValue: resetValue,
             title: title,
             formatValue: formatValue,
             showsFloatingValue: showsFloatingValue,
@@ -213,7 +215,9 @@ func updateEditorContinuousInteraction(
 /// Repositioning (not replacing) keeps an active text draft alive.
 enum EditorPropertyRowMetrics {
     /// EDT-079 (界面细则): one line — name, track, number.
-    static let labelWidth: CGFloat = 64
+    static var labelWidth: CGFloat {
+        AppLocalization.shared.locale.language.languageCode?.identifier == "en" ? 88 : 64
+    }
     static let valueWidth: CGFloat = 52
     static let gap: CGFloat = 10
     static let height: CGFloat = 30
@@ -225,6 +229,10 @@ enum EditorPropertyRowMetrics {
 /// the middle, and the editable number at the right (52). The thumb travels
 /// inside the track, so nothing reaches the panel's edge.
 struct EditorSliderRowLayout: Layout {
+    // Resolve in the parent's body so a language switch also relays out
+    // existing slider rows without rebuilding the inspector.
+    private let preferredLabelWidth = EditorPropertyRowMetrics.labelWidth
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         CGSize(width: proposal.width ?? 320, height: EditorPropertyRowMetrics.height)
     }
@@ -232,16 +240,17 @@ struct EditorSliderRowLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard subviews.count == 3 else { return }
         let m = EditorPropertyRowMetrics.self
+        let labelWidth = min(preferredLabelWidth, max(0, bounds.width - m.valueWidth - m.gap * 2 - 40))
         subviews[0].place(
             at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
-            proposal: ProposedViewSize(width: m.labelWidth, height: m.height)
+            proposal: ProposedViewSize(width: labelWidth, height: m.height)
         )
         subviews[1].place(
             at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing,
             proposal: ProposedViewSize(width: m.valueWidth, height: m.headHeight)
         )
-        let trackX = bounds.minX + m.labelWidth + m.gap
-        let trackWidth = max(bounds.width - m.labelWidth - m.valueWidth - m.gap * 2, 40)
+        let trackX = bounds.minX + labelWidth + m.gap
+        let trackWidth = max(bounds.width - labelWidth - m.valueWidth - m.gap * 2, 40)
         subviews[2].place(
             at: CGPoint(x: trackX, y: bounds.midY), anchor: .leading,
             proposal: ProposedViewSize(width: trackWidth, height: m.height)
@@ -250,14 +259,16 @@ struct EditorSliderRowLayout: Layout {
 }
 
 struct EditorTransactionalSliderRow: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let title: String
     let value: Binding<Double>
     let range: ClosedRange<Double>
+    let resetValue: Double
     let commandScope: EditorInteractionCommandScope
     var format: EditorSliderValueFormat = .decimal2
     var accessibilityTitle: String? = nil
     var showsCanvasValue = false
+    var mixedValues = false
     @State private var readoutID = UUID()
     let onError: (String) -> Void
     @State private var isSliderEditing = false
@@ -287,7 +298,7 @@ struct EditorTransactionalSliderRow: View {
                 .accessibilityHidden(true)
             EditorInspectorParameterReadout(
                 title: parameterTitle,
-                valueText: format.text(for: value.wrappedValue),
+                valueText: mixedValues ? "—" : format.text(for: value.wrappedValue),
                 isEditing: isSliderEditing || isTextEditing,
                 editConfiguration: EditorInspectorParameterEditConfiguration(
                     draftText: format.editingText(for: value.wrappedValue),
@@ -304,6 +315,7 @@ struct EditorTransactionalSliderRow: View {
                 editorStore: editorStore,
                 value: value,
                 range: range,
+                resetValue: resetValue,
                 commandScope: commandScope,
                 actionName: title,
                 title: nil,
@@ -317,7 +329,7 @@ struct EditorTransactionalSliderRow: View {
             )
             .disabled(isTextEditing)
             .accessibilityLabel(appLocalized(parameterTitle))
-            .accessibilityValue(format.text(for: value.wrappedValue))
+            .accessibilityValue(mixedValues ? appLocalized("多个值") : format.text(for: value.wrappedValue))
         }
     }
 
@@ -454,6 +466,7 @@ func editorCursorBinding<Value>(
     store: EditorStore,
     keyPath: WritableKeyPath<CursorStyle, Value>,
     actionName: String,
+    defaults: UserDefaults = .standard,
     onError: @escaping (String) -> Void
 ) -> Binding<Value> {
     editorDomainBinding(
@@ -461,7 +474,12 @@ func editorCursorBinding<Value>(
         commandScope: .cursor,
         get: { $0.sceneProject(forSegmentID: store.sceneEditingSegmentID).cursorStyle[keyPath: keyPath] },
         set: { $0.cursorStyle[keyPath: keyPath] = $1 },
-        replace: { try store.replaceCursor(with: $0.cursorStyle, actionName: actionName) },
+        replace: {
+            try store.replaceCursor(with: $0.cursorStyle, actionName: actionName)
+            if keyPath == \CursorStyle.assetID {
+                AppPreferences.rememberCursorTheme($0.cursorStyle.assetID, in: defaults)
+            }
+        },
         onError: onError
     )
 }
@@ -484,6 +502,27 @@ func editorMotionBinding<Value>(
 }
 
 @MainActor
+func editorKeyboardHintBinding(
+    store: EditorStore,
+    keyPath: WritableKeyPath<KeyboardHintStyle, Double>,
+    actionName: String,
+    onError: @escaping (String) -> Void
+) -> Binding<Double> {
+    editorDomainBinding(
+        store: store,
+        commandScope: .project,
+        get: { ($0.timeline.keyboardHintStyle ?? .init())[keyPath: keyPath] },
+        set: { project, value in
+            var style = project.timeline.keyboardHintStyle ?? KeyboardHintStyle()
+            style[keyPath: keyPath] = value
+            project.timeline.keyboardHintStyle = style.normalized == .init() ? nil : style.normalized
+        },
+        replace: { try store.replaceTimeline(with: $0.timeline, actionName: actionName) },
+        onError: onError
+    )
+}
+
+@MainActor
 func editorOpeningBinding<Value>(
     store: EditorStore,
     keyPath: WritableKeyPath<OpeningSequence, Value>,
@@ -495,7 +534,13 @@ func editorOpeningBinding<Value>(
         commandScope: .project,
         get: { $0.openingSequence[keyPath: keyPath] },
         set: {
+            let wasEnabled = $0.openingSequence.isEnabled
             $0.openingSequence[keyPath: keyPath] = $1
+            if !wasEnabled && $0.openingSequence.isEnabled,
+               !OpeningSequencePreset.gallery.contains($0.openingSequence.preset) {
+                $0.openingSequence.preset = .spotlight
+                $0.openingSequence.motionCurve = .smooth
+            }
             $0.openingSequence.normalizeTiming()
         },
         replace: { try store.replaceProject(with: $0, actionName: actionName) },

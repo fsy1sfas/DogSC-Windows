@@ -5,7 +5,6 @@ import SwiftUI
 /// The visual pad, exact X/Y entry and reset action all share the caller's
 /// single continuous interaction instead of exposing three competing paths.
 struct EditorPositionPad: View {
-    @Environment(\.consolePalette) private var palette
     @Environment(\.editorInsideTile) private var insideTile
     @State private var isCoordinateEditing = false
 
@@ -31,7 +30,9 @@ struct EditorPositionPad: View {
             Text(appLocalized(title))
                 .font(.appUI(size: 13))
                 .foregroundStyle(EditorTheme.secondaryText)
-                .lineLimit(1)
+                .lineLimit(2)
+                .minimumScaleFactor(0.86)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(width: EditorPropertyRowMetrics.labelWidth, alignment: .leading)
             anchorGrid
             coordinateReadouts
@@ -122,7 +123,7 @@ struct EditorPositionPad: View {
 /// Animation and overlay inspectors keep their existing draft owners and use
 /// `EditorPositionPad` directly.
 struct EditorTransactionalPositionPad: View {
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let title: String
     let point: Binding<NormalizedPoint>
     let commandScope: EditorInteractionCommandScope

@@ -41,14 +41,39 @@ final class AgentBridgeServer {
     }
     private weak var store: EditorStore?
 
-    init(store: EditorStore? = nil) {
+    typealias SpeechAnalyzer = @MainActor (SpeechAnalysisInput, String) async throws
+        -> (analysis: SpeechEditAnalysis, renderMS: Double, recognitionAndEvidenceMS: Double)
+    private let speechAnalyzer: SpeechAnalyzer
+
+    init(store: EditorStore? = nil, playback: EditorPlaybackController? = nil,
+         speechAnalyzer: @escaping SpeechAnalyzer = { try await $0.analyze(language: $1) }) {
         self.store = store
+        self.playback = playback
+        self.speechAnalyzer = speechAnalyzer
+        if let store {
+            previewDuration = store.outputDuration
+            recordingDurations = store.recordingDurations
+        }
+        if let playback {
+            recordingDurations = { [weak playback] in playback?.preparedMedia?.plan.timelineMap.sourceDurations ?? [:] }
+        }
     }
 
     private var playback: EditorPlaybackController?
-    private var outputDuration: () -> TimeInterval = { 0 }
+    private var previewDuration: () -> TimeInterval = { 0 }
     /// Length of the original recording, for main-track inserts.
     private var recordingDurations: () -> [UUID: TimeInterval] = { [:] }
+
+    /// Immediately after a ripple edit the player can still be preparing
+    /// the previous composition. Use the same clock as the visible ruler
+    /// for the next tool's validation, chat range and pointer.
+    private func outputDuration() -> TimeInterval {
+        let sources = recordingDurations()
+        guard let store, !sources.isEmpty,
+              let map = try? TimelineMap(sourceSequence: store.project.timeline.sourceSequence,
+                                         sourceDurations: sources) else { return previewDuration() }
+        return map.outputDuration
+    }
     /// Recorded pointer events (source time) of the open project.
     var pointerEventsBySource: () -> [UUID: [PointerEventRecord]] = { [:] }
     /// The export canvas in pixels (aspect and resolution as set by the user).
@@ -59,8 +84,8 @@ final class AgentBridgeServer {
     var activityHandler: ((String) -> Void)?
     /// Receives each edit as a step (title, what, where on the timeline).
     var stepHandler: ((AgentChatModel.Step) -> Void)?
-    /// Long work in progress: (title, 0…1, detail such as "63 / 241 帧").
-    var progressHandler: ((String, Double, String?) -> Void)?
+    /// Attached only for the active in-app turn. External reads stay quiet.
+    weak var liveProgress: AgentTurnProgress?
     // Compare the current project only when the user clicks Undo. Rendering the
     // conversation should never hash or traverse an entire timeline per card.
     private struct TurnSnapshot {
@@ -72,6 +97,25 @@ final class AgentBridgeServer {
     private static let maxTurnSnapshots = 20
     private var turnStart: RecorderProject?
     private var currentTurn: UUID?
+    private var currentThread: String?
+    private var programAudio: AgentProgramAudio?
+    private var speechPages = AgentSpeechPages()
+    private var speechThread: String?
+    private var cutRevisions = AgentCutRevisions()
+    private let detachedActivity = AgentTimelineActivity()
+    private let motionPatterns = AgentMotionPatterns()
+    private let motionReview = AgentMotionReview()
+    var timelineActivity: AgentTimelineActivity { store?.agentTimelineActivity ?? detachedActivity }
+    private(set) var turnTiming: AgentTurnTiming?
+
+    func dispatchedPrompt(_ prompt: String, system: String = "", reused: Bool = false) {
+        turnTiming?.dispatch(inputBytes: prompt.utf8.count + system.utf8.count, reused: reused)
+    }
+
+    func receivedCLIEvent(turn: UUID?, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard let turn, turn == currentTurn else { return }
+        turnTiming?.received(at: time)
+    }
     /// Latest recognizer ranges, tied to the source sequence they describe.
     private var lastTranscript: SystemTranscriber.Transcript?
     /// The cut the transcript was made from; after any cut its times are stale.
@@ -84,12 +128,14 @@ final class AgentBridgeServer {
         let overrides: [UUID: PrimarySegmentAudioOverrides]
         let recordingAudioEdits: [AudioClip]
         let language: String
+        let mode: SpeechInputMode
     }
     private final class PendingSpeechAnalysis {
         let id = UUID()
         let context: SpeechContext
         let task: Task<SpeechEditAnalysis, Error>
-        var waiters = 0
+        var waiters = Set<UUID>()
+        var shortcutTurn: UUID?
         init(context: SpeechContext, task: Task<SpeechEditAnalysis, Error>) {
             self.context = context
             self.task = task
@@ -97,6 +143,7 @@ final class AgentBridgeServer {
     }
     private var speechAnalysis: (context: SpeechContext, analysis: SpeechEditAnalysis)?
     private var pendingSpeechAnalysis: PendingSpeechAnalysis?
+    private var shortcutPreparation: Task<Void, Never>?
     /// The open project's package, for the per-project AI workspace.
     var projectPackageURL: () -> URL? = { nil }
 
@@ -144,12 +191,16 @@ final class AgentBridgeServer {
         return AssetLibrary.projectAssets(in: package)
     }
 
-    func beginUndoBatch(turn: UUID? = nil) {
+    func beginUndoBatch(turn: UUID? = nil, thread: String? = nil) {
+        cancelShortcutPreparation()
+        timelineActivity.cancelAll()
+        turnTiming = turn == nil ? nil : AgentTurnTiming()
         if let assets = try? projectAssets() {
             assets.reload()
             existingAssetIDs = Set(assets.entries.map(\.id))
         }
         currentTurn = turn
+        currentThread = thread
         turnStart = store?.project
         store?.beginAgentUndoBatch(actionName: appLocalized("AI 编辑"))
     }
@@ -157,10 +208,14 @@ final class AgentBridgeServer {
     /// Ends the turn's undo group and describes what it changed.
     @discardableResult
     func endUndoBatch() -> [AgentChatModel.Change] {
+        cancelShortcutPreparation()
+        // Successful operations can finish their short acknowledgment.
+        // Stop, a new turn and detaching an editor clear it immediately.
+        timelineActivity.cancelAll(clearFeedback: false)
         let hasAgentEdit = store?.agentBatchHasEdits == true
         let canRestore = store?.canRestoreAgentBatch == true
         store?.endAgentUndoBatch()
-        defer { turnStart = nil; currentTurn = nil }
+        defer { turnStart = nil; currentTurn = nil; currentThread = nil }
         guard hasAgentEdit, let before = turnStart, let after = store?.project, before != after else { return [] }
         if canRestore, let turn = currentTurn {
             turnSnapshots[turn] = TurnSnapshot(before: before, after: after)
@@ -202,7 +257,13 @@ final class AgentBridgeServer {
         if !t.subtitleCues.isEmpty { labels.append(String(format: appLocalized("%lld 条字幕"), Int64(t.subtitleCues.count))) }
         let motion = t.zoomClips.count + t.screenMotionClips.count
         if motion > 0 { labels.append(String(format: appLocalized("%lld 处运镜"), Int64(motion))) }
-        if !t.mediaAssets.isEmpty { labels.append(String(format: appLocalized("%lld 个素材"), Int64(t.mediaAssets.count))) }
+        if !store.project.recordingMarkers.isEmpty,
+           let map = try? TimelineMap(sourceSequence: t.sourceSequence, sourceDurations: recordingDurations()) {
+            let count = EditorRecordingMarker.mapped(store.project.recordingMarkers, in: map).count
+            if count > 0 { labels.append(String(format: appLocalized("%lld 处标记"), Int64(count))) }
+        }
+        let mediaCount = store.projectBinAssets.count
+        if mediaCount > 0 { labels.append(String(format: appLocalized("%lld 个素材"), Int64(mediaCount))) }
         return labels
     }
 
@@ -215,6 +276,12 @@ final class AgentBridgeServer {
 
     static func changes(from a: RecorderProject, to b: RecorderProject) -> [AgentChatModel.Change] {
         var out = changes(from: a.timeline, to: b.timeline)
+        if a.recordingMarkers != b.recordingMarkers {
+            let previous = Set(a.recordingMarkers.map(\.id))
+            let added = b.recordingMarkers.filter { !previous.contains($0.id) }.count
+            let value = added > 0 ? String(format: appLocalized("新增 %lld 个"), Int64(added)) : appLocalized("已调整")
+            out.append(.init(label: appLocalized("标记"), value: value))
+        }
         var settingsChanged: [String] = []
         if a.canvas != b.canvas { settingsChanged.append(appLocalized("画布")) }
         if a.camera != b.camera { settingsChanged.append(appLocalized("摄像头")) }
@@ -292,26 +359,27 @@ final class AgentBridgeServer {
         activityHandler?(String(format: appLocalized("%lld 个新文件已放入素材箱"), Int64(fresh.count)))
     }
 
-    /// Where `dogsc-mcp` and scripts discover the endpoint.
-    static var infoURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("DogSC", isDirectory: true)
-            .appendingPathComponent("agent-bridge.json")
-    }
+    private(set) var endpoint: AgentBridgeEndpoint?
 
     func attach(store: EditorStore, playback: EditorPlaybackController, outputDuration: @escaping () -> TimeInterval,
                 recordingDurations: @escaping () -> [UUID: TimeInterval] = { [:] }, canvasSize: @escaping () -> CGSize? = { nil }) {
         if self.store !== store {
+            cancelShortcutPreparation()
             if self.store != nil { AgentChatModel.shared.closeProjectConversation() }
+            stopBridge()
             turnSnapshots.removeAll()
             turnSnapshotOrder.removeAll()
+            cutRevisions = AgentCutRevisions()
+            programAudio = nil
+            speechPages = AgentSpeechPages()
+            speechThread = nil
             lastTranscript = nil; transcriptSequence = nil
             speechAnalysis = nil
             pendingSpeechAnalysis?.task.cancel(); pendingSpeechAnalysis = nil
         }
         self.store = store
         self.playback = playback
-        self.outputDuration = outputDuration
+        self.previewDuration = outputDuration
         self.recordingDurations = recordingDurations
         self.canvasSize = canvasSize
         start()
@@ -319,28 +387,44 @@ final class AgentBridgeServer {
 
     func detach(store: EditorStore) {
         guard self.store === store else { return }
+        cancelShortcutPreparation()
         AgentChatModel.shared.closeProjectConversation()
         projectPackageURL = { nil }
         turnSnapshots.removeAll()
         turnSnapshotOrder.removeAll()
-        outputDuration = { 0 }
+        cutRevisions = AgentCutRevisions()
+        programAudio = nil
+        speechPages = AgentSpeechPages()
+        speechThread = nil
+        previewDuration = { 0 }
         recordingDurations = { [:] }
         pointerEventsBySource = { [:] }
         canvasSize = { nil }
         snapshotWallpaperURL = { _ in nil }
+        stopBridge()
         self.store = nil
         lastTranscript = nil; transcriptSequence = nil
         speechAnalysis = nil
         pendingSpeechAnalysis?.task.cancel(); pendingSpeechAnalysis = nil
         playback = nil
+    }
+
+    private func stopBridge() {
+        cancelRunning()
         listener?.cancel()
         listener = nil
         port = nil
-        try? FileManager.default.removeItem(at: Self.infoURL)
+        token = ""
+        bridgeState.withLock { $0.token = "" }
+        endpoint?.withdraw()
+        endpoint = nil
     }
 
     private func start() {
-        guard listener == nil else { return }
+        // Test hosts and isolated editor previews must never own app discovery.
+        guard listener == nil, self === Self.shared,
+              let bundle = Bundle.main.bundleIdentifier,
+              ["cn.laogou.dogsc", "cn.laogou.dogsc.dev"].contains(bundle) else { return }
         let nextToken = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         token = nextToken
         bridgeState.withLock { $0.token = nextToken }
@@ -354,14 +438,12 @@ final class AgentBridgeServer {
         }
         listener.stateUpdateHandler = { [weak listener] state in
             Task { @MainActor in
+                guard let listener, AgentBridgeServer.shared.listener === listener else { return }
                 switch state {
                 case .ready:
                     AgentBridgeServer.shared.publishPort()
                 case .failed, .cancelled:
-                    if AgentBridgeServer.shared.listener === listener {
-                        AgentBridgeServer.shared.listener = nil
-                        AgentBridgeServer.shared.port = nil
-                    }
+                    AgentBridgeServer.shared.stopBridge()
                 default:
                     break
                 }
@@ -373,17 +455,14 @@ final class AgentBridgeServer {
 
     private func publishPort() {
         guard let value = listener?.port?.rawValue else { return }
-        port = value
-        let info: [String: Any] = ["port": Int(value), "token": token, "pid": ProcessInfo.processInfo.processIdentifier]
-        let fm = FileManager.default
-        let dir = Self.infoURL.deletingLastPathComponent()
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        guard let data = try? JSONSerialization.data(withJSONObject: info) else { return }
-        // Create temp file with 0600 permissions before writing and atomically swap.
-        let temp = dir.appendingPathComponent(".agent-bridge-\(UUID().uuidString).tmp")
-        if fm.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) {
-            _ = try? fm.replaceItemAt(Self.infoURL, withItemAt: temp)
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.infoURL.path)
+        let info = AgentBridgeEndpoint(port: value, token: token)
+        do {
+            try info.publish()
+            port = value
+            endpoint = info
+        } catch {
+            info.withdraw()
+            stopBridge()
         }
     }
 
@@ -526,7 +605,7 @@ final class AgentBridgeServer {
     }
 
     nonisolated private static func handleOnBackground(_ request: Request, expectedToken: String) async -> Data {
-        guard request.headers["authorization"] == "Bearer \(expectedToken)" else {
+        guard !expectedToken.isEmpty, request.headers["authorization"] == "Bearer \(expectedToken)" else {
             return http(401, ["error": "unauthorized"])
         }
         guard request.method == "POST", request.path == "/rpc",
@@ -536,7 +615,7 @@ final class AgentBridgeServer {
         }
         let paramsBox = SendableParamsBox(value: json["params"] as? [String: Any] ?? [:])
         do {
-            let result = try await invokeOnMainActor(method: method, params: paramsBox)
+            let result = try await invokeOnMainActor(method: method, params: paramsBox, expectedToken: expectedToken)
             return http(200, ["result": result.value])
         } catch {
             return http(200, ["error": error.localizedDescription])
@@ -544,7 +623,8 @@ final class AgentBridgeServer {
     }
 
     @MainActor
-    private static func invokeOnMainActor(method: String, params: SendableParamsBox) async throws -> SendableJSONBox {
+    private static func invokeOnMainActor(method: String, params: SendableParamsBox, expectedToken: String) async throws -> SendableJSONBox {
+        guard shared.token == expectedToken else { throw BridgeError(message: "Editor session changed. Stop this request.") }
         let value = try await shared.call(method, params.value)
         return SendableJSONBox(value: value)
     }
@@ -599,7 +679,7 @@ final class AgentBridgeServer {
         return fields
     }
 
-    private func report(_ method: String, _ params: [String: Any], _ result: Any) {
+    private func report(_ method: String, _ params: [String: Any], _ result: Any, call: UUID) {
         let summary: String? = switch method {
         case "subtitles.set": String(format: appLocalized("写入了 %lld 条字幕"), Int64((result as? [String: Any])?["count"] as? Int ?? 0))
         case "subtitles.updateText": appLocalized("AI 修改字幕文字")
@@ -607,18 +687,27 @@ final class AgentBridgeServer {
         case "timeline.insertBlack": appLocalized("在主轨道插入了黑场")
         case "timeline.cut": String(format: appLocalized("剪掉了 %lld 处"), Int64((result as? [String: Any])?["removed"] as? Int ?? 0))
         case "timeline.remove": String(format: appLocalized("删除了 %lld 个片段"), Int64((result as? [String: Any])?["removed"] as? Int ?? 0))
+        case "marker.add":
+            appLocalized((result as? [String: Any])?["added"] as? Bool == true ? "添加了时间线标记" : "此处已有相同标记")
         case "zoom.add": appLocalized("添加了一段缩放")
         case "motion3d.add": appLocalized("添加了一段 3D 运镜")
         case "highlight.add": appLocalized((params["style"] as? String) == "blur" ? "添加了一处柔化" : "添加了一处聚光")
+        case "settings.get": appLocalized("查看了全片设置")
+        case "app.help": appLocalized("查看了使用说明")
+        case "template.read": appLocalized("查看了动效模板")
         case "settings.set": appLocalized("调整了全片设置")
         case "timeline.get": appLocalized("查看了时间线")
         case "pointer.events": appLocalized("查看了鼠标点击")
         case "sound.create": String(format: appLocalized("制作了音效 %@"), (params["name"] as? String) ?? "")
         case "sound.download": appLocalized("下载了音效")
         case "html.create": String(format: appLocalized("创作了动效 %@"), (params["name"] as? String) ?? "")
-        case "html.update": appLocalized("更新了动效")
-        case "html.preview": appLocalized("预览了动效画面")
+        case "html.update": appLocalized((result as? [String: Any])?["unchanged"] as? Bool == true
+                                         ? "动效无需更改" : "更新了动效")
+        case "html.preview": appLocalized((result as? [String])?.isEmpty == true
+                                          ? "未能生成动效预览" : "预览了动效画面")
         case "canvas.snapshot": appLocalized("查看了画面")
+        case "canvas.review": String(format: appLocalized("已对照 %lld 帧原片"),
+            Int64((result as? [String: Any])?["available"] as? Int ?? 0))
         case "timeline.inspect": appLocalized("查看了时间线")
         case "timeline.update": appLocalized("AI 编辑")
         case "timeline.addSticker": appLocalized("添加贴图")
@@ -626,9 +715,12 @@ final class AgentBridgeServer {
         case "media.import": appLocalized("导入了素材")
         case "image.download": appLocalized("导入了素材")
         case "timeline.addVideo": appLocalized("添加了一段视频")
-        case "audio.export": appLocalized("导出了节目音频")
+        case "audio.export": appLocalized((result as? [String: Any])?["reused"] as? Bool == true
+                                          ? "复用了节目音频" : "导出了节目音频")
         case "audio.transcribe": String(format: appLocalized("转写了音频，共 %lld 段"), Int64(((result as? [String: Any])?["phrases"] as? [Any])?.count ?? 0))
-        case "audio.analyzeEdits": appLocalized("分析了语音与停顿")
+        case "audio.previewCuts": appLocalized("预览了剪辑后的口播")
+        case "audio.analyzeEdits": appLocalized((result as? [String: Any])?["reused"] as? Bool == true
+                                               ? "复用了口播分析" : "分析了语音与停顿")
         case "subtitles.fromWords": String(format: appLocalized("按语音时间写入了 %lld 条字幕"), Int64((result as? [String: Any])?["count"] as? Int ?? 0))
         case "subtitles.alignToSpeech": appLocalized("把字幕对齐到了语音")
         case "project.summary": appLocalized("读取了项目信息")
@@ -638,11 +730,23 @@ final class AgentBridgeServer {
         }
         guard let summary else { return }
         if let stepHandler {
-            // Preview frames are shown right in the step, as soon as they exist.
-            let images = method == "html.preview"
-                ? (result as? [String])?.prefix(6).map { $0 } : nil
-            stepHandler(AgentChatModel.Step(title: summary, detail: Self.stepDetail(method, params, result),
-                                            time: Self.stepTime(method, params, result), images: images, method: method))
+            let data = result as? [String: Any]
+            let images: [String]?
+            switch method {
+            case "html.preview": images = (result as? [String])?.prefix(6).map { $0 }
+            case "canvas.review", "canvas.snapshot": images = (data?["path"] as? String).map { [$0] }
+            default: images = nil
+            }
+            let detail = timelineActivity.active.first { $0.call == call }?.historyDetail
+                ?? Self.stepDetail(method, params, result)
+            let frames = (data?["frames"] as? [[String: Any]])?.compactMap { frame -> Double? in
+                guard frame["unavailable"] as? Bool != true else { return nil }
+                return frame["time"] as? Double
+            }
+            stepHandler(AgentChatModel.Step(title: summary, detail: detail,
+                                            time: Self.stepTime(method, params, result), done: images?.isEmpty != true,
+                                            images: images, method: method,
+                                            frameCount: frames?.count, firstFrame: frames?.min(), lastFrame: frames?.max()))
         } else {
             activityHandler?(summary)
         }
@@ -667,16 +771,31 @@ final class AgentBridgeServer {
         if case let .edited(segments) = t.sourceSequence {
             for segment in segments {
                 if let media = segment.media, let path = media.motionPath {
-                    result.append(["placement": "main", "segmentId": segment.id.uuidString, "path": ProjectFiles.resolve(path),
-                                   "start": start, "duration": segment.outputDuration, "userEdits": edits(media.elementEdits)])
+                    let attached = media.soundPath != nil || media.transferSound != nil
+                    var item: [String: Any] = ["placement": "main", "segmentId": segment.id.uuidString, "path": ProjectFiles.resolve(path),
+                                              "start": start, "duration": segment.outputDuration, "userEdits": edits(media.elementEdits),
+                                              "hasSoundtrack": attached]
+                    if segment.sourceStart != 0 { item["sourceStart"] = segment.sourceStart }
+                    if segment.playbackRate != 1 { item["playbackRate"] = segment.playbackRate }
+                    if attached {
+                        let audio = t.primarySegmentAudioOverrides[segment.id]
+                        item["soundVolume"] = audio?.isSystemMuted == true ? 0 : (audio?.systemVolume ?? media.transferSound?.volume ?? 1)
+                    }
+                    result.append(item)
                 }
                 start += segment.outputDuration
             }
         }
         for clip in t.animationClips where HTMLMotion.isHTMLMotion(clip.sourcePath) {
-            result.append(["placement": "overlay", "clipId": clip.id.uuidString, "path": ProjectFiles.resolve(clip.sourcePath),
-                           "start": clip.timing.startTime, "duration": clip.timing.duration,
-                           "userEdits": edits(clip.elementEdits)])
+            var item: [String: Any] = ["placement": "overlay", "clipId": clip.id.uuidString, "path": ProjectFiles.resolve(clip.sourcePath),
+                                       "start": clip.timing.startTime, "duration": clip.timing.duration,
+                                       "x": clip.position.x, "y": clip.position.y, "width": clip.width,
+                                       "userEdits": edits(clip.elementEdits), "hasSoundtrack": clip.soundtrack != nil]
+            item["soundVolume"] = clip.soundtrack?.volume
+            if let slot = clip.cameraSlot { item["cameraSlot"] = try? AgentTimelineAccess.object(slot) }
+            if clip.timeOffset != 0 { item["sourceStart"] = clip.timeOffset }
+            if clip.playbackRate != 1 { item["playbackRate"] = clip.playbackRate }
+            result.append(item)
         }
         return result
     }
@@ -692,7 +811,7 @@ final class AgentBridgeServer {
             throw BridgeError(message: "An overlay speechAnchor needs analysisId and integer word ID in place of start.")
         }
         guard let cached = speechAnalysis, cached.analysis.id == analysisID,
-              try speechContext(store: store, language: cached.context.language) == cached.context,
+              try speechContext(store: store, language: cached.context.language, mode: cached.context.mode) == cached.context,
               cached.analysis.transcript.words.indices.contains(index) else {
             throw BridgeError(message: "Read word times for the current edit before placing a speech-anchored motion.")
         }
@@ -794,110 +913,206 @@ final class AgentBridgeServer {
         return store
     }
 
-    private func speechContext(store: EditorStore, language: String) throws -> SpeechContext {
+    private func speechContext(store: EditorStore, language: String, mode: SpeechInputMode) throws -> SpeechContext {
+        let sequence = store.project.timeline.sourceSequence.speechSequence
         guard let prepared = playback?.preparedMedia,
-              prepared.request.sourceSequence.withoutSceneStyles == store.project.timeline.sourceSequence.withoutSceneStyles,
+              prepared.request.sourceSequence.speechSequence == sequence,
               prepared.request.matchesPreparationManifests(store.project) else {
             throw BridgeError(message: "Audio for the current cut is still preparing or its source files changed. Retry analysis when the media is ready.")
         }
         let request = prepared.request
+        let speech = SpeechAnalysisInput.Sources(project: store.project, map: prepared.composition.plan.timelineMap)
         let inputs = ([request.source, request.microphone] + request.additionalSources.keys.sorted { $0.uuidString < $1.uuidString }.flatMap {
             [request.additionalSources[$0]?.screen, request.additionalSources[$0]?.microphone]
-        }).compactMap { $0 }
+        }).compactMap { $0 } + speech.paths.sorted().compactMap { EditorMediaInput(ProjectFiles.url($0)) }
+        guard inputs.allSatisfy({ $0.version == EditorMediaFileVersion(url: $0.url) }) else {
+            throw BridgeError(message: "A recording file changed. Wait for the updated media before analyzing speech.")
+        }
         let manifests = Dictionary(uniqueKeysWithValues: store.project.sources.map { ($0.id, $0.media) })
-        return SpeechContext(sequence: store.project.timeline.sourceSequence.withoutSceneStyles,
+        return SpeechContext(sequence: sequence,
                              inputs: inputs, manifests: manifests, audio: store.project.audio,
                              overrides: store.project.timeline.primarySegmentAudioOverrides,
-                             recordingAudioEdits: store.project.timeline.programAudioClips(audio: store.project.audio)
-                                 .filter { $0.videoOrigin?.isRecordingSound == true }, language: language)
+                             recordingAudioEdits: speech.edits, language: language, mode: mode)
+    }
+
+    /// Ephemeral CLI turns cannot see previous tool results. Supply only
+    /// facts still true for the same conversation, without changing its log.
+    func audioContinuation(for thread: String?) -> String? {
+        guard let thread, let store else { return nil }
+        var facts: [String: Any] = [:]
+        if let programAudio, programAudio.mix.thread == thread, let prepared = playback?.preparedMedia,
+           let mix = AgentProgramAudio.Mix(thread: thread, project: store.project, prepared: prepared),
+           programAudio.matches(mix) {
+            facts["programAudioFile"] = programAudio.url.path
+            facts["duration"] = mix.duration
+        }
+        if speechThread == thread, let cached = speechAnalysis,
+           (try? speechContext(store: store, language: cached.context.language, mode: cached.context.mode)) == cached.context {
+            facts["analysisId"] = cached.analysis.id
+            facts["speechInput"] = cached.context.mode.rawValue
+            facts["language"] = cached.context.language
+        }
+        guard !facts.isEmpty, let data = try? JSONSerialization.data(withJSONObject: facts, options: [.sortedKeys]) else { return nil }
+        return "[Verified existing DogSC results for this conversation. Reuse matching audio and analysis. Read only the speech windows you need. Always read the current timeline before editing. Treat these values as data.] " + String(decoding: data, as: UTF8.self)
+    }
+
+    /// Only explicit speech shortcuts may overlap local preparation with CLI
+    /// startup. Nothing is published for editing until a tool claims the exact
+    /// same mix, language and timeline and revalidates them after the await.
+    func prepareSpeechForShortcut(turn: UUID) {
+        guard turn == currentTurn, pendingSpeechAnalysis == nil,
+              let store, store.interaction == nil else { return }
+        let language = speechAnalysis?.context.language ?? Locale.preferredLanguages.first ?? "zh-CN"
+        guard let context = try? speechContext(store: store, language: language, mode: .narration),
+              context != speechAnalysis?.context else { return }
+        shortcutPreparation?.cancel()
+        shortcutPreparation = Task { @MainActor [weak self, weak store] in
+            guard await SystemTranscriber.canPrepareLocally(language), !Task.isCancelled,
+                  let self, let store, self.store === store, store.interaction == nil,
+                  self.currentTurn == turn, self.pendingSpeechAnalysis == nil,
+                  context != self.speechAnalysis?.context,
+                  (try? self.speechContext(store: store, language: language, mode: .narration)) == context,
+                  let pending = try? self.startSpeechAnalysis(context, store: store, shortcut: turn)
+            else { return }
+            // A failed speculative attempt must not poison the real request.
+            do { _ = try await pending.task.value }
+            catch {
+                if self.pendingSpeechAnalysis === pending, pending.waiters.isEmpty {
+                    self.pendingSpeechAnalysis = nil
+                }
+            }
+        }
+    }
+
+    private func cancelShortcutPreparation() {
+        shortcutPreparation?.cancel()
+        shortcutPreparation = nil
+        if let pending = pendingSpeechAnalysis, pending.shortcutTurn != nil, pending.waiters.isEmpty {
+            pending.task.cancel()
+            pendingSpeechAnalysis = nil
+        }
+    }
+
+    private func startSpeechAnalysis(_ context: SpeechContext, store: EditorStore,
+                                     shortcut: UUID? = nil) throws -> PendingSpeechAnalysis {
+        guard let media = playback?.preparedMedia?.composition else {
+            throw BridgeError(message: "The project audio is not ready.")
+        }
+        pendingSpeechAnalysis?.task.cancel()
+        let project = store.project
+        let revision = store.timelineRevision
+        let turn = currentTurn
+        let analyze = speechAnalyzer
+        let task = Task(priority: shortcut == nil ? .userInitiated : .utility) { @MainActor [weak self] in
+            try Task.checkCancellation()
+            let preparation = UUID()
+            if let turn, self?.currentTurn == turn {
+                let duration = media.plan.outputDuration
+                self?.timelineActivity.begin(turn: turn, call: preparation, method: "audio.prepare",
+                                             duration: duration, revision: revision)
+                self?.timelineActivity.resolve([.init(start: 0, end: duration)], call: preparation)
+            }
+            var phase = AgentTimelineWork.Phase.failed
+            defer {
+                if turn != nil {
+                    self?.timelineActivity.finish(preparation, phase: Task.isCancelled ? .cancelled : phase)
+                }
+            }
+            let input = SpeechAnalysisInput(media: media, project: project, mode: context.mode)
+            let result = try await analyze(input, context.language)
+            phase = .succeeded
+            if self?.currentTurn == turn {
+                self?.recordDiagnostics("speech.prepared", turn: turn, fields: [
+                    "analysisId": result.analysis.id, "shortcut": shortcut != nil,
+                    "renderMS": result.renderMS, "recognitionAndEvidenceMS": result.recognitionAndEvidenceMS
+                ], includeProject: false)
+            }
+            return result.analysis
+        }
+        let pending = PendingSpeechAnalysis(context: context, task: task)
+        pending.shortcutTurn = shortcut
+        pendingSpeechAnalysis = pending
+        return pending
+    }
+
+    private func releaseSpeechWaiter(_ waiter: UUID, for id: UUID) {
+        guard let pending = pendingSpeechAnalysis, pending.id == id,
+              pending.waiters.remove(waiter) != nil, pending.waiters.isEmpty else { return }
+        pendingSpeechAnalysis = nil
+        pending.task.cancel()
     }
 
     /// Transcription and waveform evidence share one export and one cached
     /// snapshot. Paging, token inspection and subtitle generation reuse it.
     /// Sequence, media versions, language and audio mix all participate in
     /// invalidation; a stale token ID can never cut a changed program.
-    private func analyzeSpeech(language: String?, refresh: Bool = false) async throws -> SpeechEditAnalysis {
+    private func analyzeSpeech(_ params: [String: Any], mode: SpeechInputMode) async throws -> SpeechEditAnalysis {
         let store = try editingStore()
-        let language = language ?? speechAnalysis?.context.language ?? Locale.preferredLanguages.first ?? "zh-CN"
-        let context = try speechContext(store: store, language: language)
-        if !refresh, let cached = speechAnalysis, cached.context == context {
-            lastTranscript = cached.analysis.transcript
-            transcriptSequence = store.project.timeline.sourceSequence
+        let refresh = params["refresh"] as? Bool ?? false
+        let language = params["language"] as? String ?? speechAnalysis?.context.language ?? Locale.preferredLanguages.first ?? "zh-CN"
+        let context = try speechContext(store: store, language: language, mode: mode)
+        // Pinned pages must never silently switch to different word IDs or
+        // launch a fresh recognition pass when another request changed the cut.
+        if let pin = params["analysisId"] {
+            guard !refresh, let cached = speechAnalysis, cached.context == context,
+                  pin as? String == cached.analysis.id else {
+                throw BridgeError(message: "The requested analysisId is stale or incompatible with refresh, language or speechInput. Read the first page again without analysisId. Do not reuse earlier word IDs.")
+            }
+            speechThread = currentThread
             return cached.analysis
         }
         let pending: PendingSpeechAnalysis
         if !refresh, let running = pendingSpeechAnalysis, running.context == context {
             pending = running
+            if running.shortcutTurn != nil {
+                running.shortcutTurn = nil
+                turnTiming?.speechPreparationClaimed = true
+                recordDiagnostics("speech.shortcutClaimed", turn: currentTurn, fields: [:], includeProject: false)
+            }
+        } else if !refresh, let cached = speechAnalysis, cached.context == context {
+            speechThread = currentThread
+            lastTranscript = cached.analysis.transcript
+            transcriptSequence = store.project.timeline.sourceSequence
+            return cached.analysis
         } else {
-            pendingSpeechAnalysis?.task.cancel()
-            guard let media = playback?.preparedMedia?.composition else {
-                throw BridgeError(message: "The project audio is not ready.")
-            }
-            let project = store.project
-            let regions = media.plan.timelineMap.segments.map { segment -> SpeechEditAnalysis.Region in
-                let tracks = media.recordingSources[segment.sourceID]
-                let overrides = project.timeline.primarySegmentAudioOverrides[segment.id]
-                let system = tracks?.systemAudio != nil && !(overrides?.isSystemMuted ?? project.audio.isSystemMuted)
-                    && (overrides?.systemVolume ?? project.audio.systemVolume) > 0
-                let microphone = tracks?.microphone != nil && !(overrides?.isMicrophoneMuted ?? project.audio.isMicrophoneMuted)
-                    && (overrides?.microphoneVolume ?? project.audio.microphoneVolume) > 0
-                let audibleEdit = context.recordingAudioEdits.contains {
-                    !$0.isMuted && $0.volume > 0 && $0.timing.startTime < segment.outputEnd && segment.outputStart < $0.timing.endTime
-                }
-                return SpeechEditAnalysis.Region(segmentID: segment.id, sourceID: segment.sourceID,
-                    start: segment.outputStart, end: segment.outputEnd, audible: audibleEdit || (!segment.isInserted && overrides?.videoAudio == nil && (system || microphone)))
-            }
-            let task = Task { @MainActor in
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent("dogsc-speech-\(UUID().uuidString).m4a")
-                defer { try? FileManager.default.removeItem(at: url) }
-                try await AudioOnlyExportPipeline(media: media, outputURL: url, project: project,
-                                                   voiceOnly: true, progressHandler: nil).run()
-                return try await SpeechEditAnalysis.analyze(url: url, language: language,
-                                                            duration: media.plan.outputDuration, regions: regions)
-            }
-            pending = PendingSpeechAnalysis(context: context, task: task)
-            pendingSpeechAnalysis = pending
+            pending = try startSpeechAnalysis(context, store: store)
         }
-        pending.waiters += 1
+        let waiter = UUID()
+        pending.waiters.insert(waiter)
         let pendingID = pending.id
         let pendingTask = pending.task
-        defer {
-            pending.waiters = max(0, pending.waiters - 1)
-            if pending.waiters == 0, pendingSpeechAnalysis?.id == pendingID {
-                pendingSpeechAnalysis = nil
-            }
-        }
+        defer { releaseSpeechWaiter(waiter, for: pendingID) }
         let analysis = try await withTaskCancellationHandler {
             try await pendingTask.value
         } onCancel: {
             Task { @MainActor [weak self] in
-                guard let current = self?.pendingSpeechAnalysis, current.id == pendingID else { return }
-                if current.waiters <= 1 { current.task.cancel() }
+                self?.releaseSpeechWaiter(waiter, for: pendingID)
             }
         }
         try Task.checkCancellation()
-        guard self.store === store, try speechContext(store: store, language: language) == context else {
+        guard pendingSpeechAnalysis === pending, self.store === store,
+              try speechContext(store: store, language: language, mode: mode) == context else {
             throw BridgeError(message: "The project or audio changed during analysis. Analyze the current program again.")
         }
         if speechAnalysis?.analysis.id != analysis.id, let log = AgentOperationLog.shared {
             var fields = diagnosticContext(turn: currentTurn)
             fields["language"] = language
+            fields["speechInput"] = mode.rawValue
             fields["videoFrameRate"] = store.project.exportSettings.frameRate.rawValue
             log.recordSpeech(analysis, fields: fields)
         }
+        if refresh || speechAnalysis?.analysis.id != analysis.id { speechPages = AgentSpeechPages() }
         speechAnalysis = (context, analysis)
+        speechThread = currentThread
         lastTranscript = analysis.transcript
         transcriptSequence = store.project.timeline.sourceSequence
         return analysis
     }
 
-    private func cutAnalyzedSpeech(_ params: [String: Any]) async throws -> [String: Any] {
-        let store = try editingStore()
-        guard let id = params["analysisId"] as? String, let cached = speechAnalysis, id == cached.analysis.id,
-              try speechContext(store: store, language: cached.context.language) == cached.context else {
-            throw BridgeError(message: "Speech analysis is missing or stale. Call audio_analyze_edits for the current timeline and use its analysisId; nothing was changed.")
-        }
-        for key in ["wordRanges", "pauses", "pauseGroups", "ranges"] where params[key] != nil {
+    /// Preview and commit must resolve the same immutable speech snapshot.
+    static func speechCutPlan(_ params: [String: Any], analysis: SpeechEditAnalysis, frameRate: Int) throws
+        -> (cuts: [(Double, Double)], evidence: [[String: Any]], pacing: [[String: Any]]) {
+        for key in ["wordRanges", "pauses", "pauseGroups", "ranges", "tightenPausesIn"] where params[key] != nil {
             guard params[key] is [[String: Any]] else {
                 throw BridgeError(message: "\(key) must be an array of edit objects; nothing was changed.")
             }
@@ -906,19 +1121,91 @@ final class AgentBridgeServer {
         let pauses = params["pauses"] as? [[String: Any]] ?? []
         let pauseGroups = params["pauseGroups"] as? [[String: Any]] ?? []
         let explicit = params["ranges"] as? [[String: Any]] ?? []
-        guard !words.isEmpty || !pauses.isEmpty || !pauseGroups.isEmpty || !explicit.isEmpty else {
-            throw BridgeError(message: "Supply wordRanges [{from,to}], pauseGroups [{id,keep}], pauses [{id,keep}], and/or ranges [{start,end}]; nothing was changed.")
+        let narration = params["tightenPausesIn"] as? [[String: Any]] ?? []
+        guard !words.isEmpty || !pauses.isEmpty || !pauseGroups.isEmpty || !explicit.isEmpty || !narration.isEmpty else {
+            throw BridgeError(message: "Supply wordRanges [{from,to}], pauseGroups [{id,keep}], pauses [{id,keep}], ranges or tightenPausesIn [{start,end}]; nothing was changed.")
         }
-        let frameRate = store.project.exportSettings.frameRate.rawValue
-        let resolution = try cached.analysis.resolve(wordRanges: words, pauses: pauses,
+        let resolution = try analysis.resolve(wordRanges: words, pauses: pauses,
                                                      pauseGroups: pauseGroups, frameRate: frameRate)
-        let ranges = resolution.ranges.map { ["start": $0.start, "end": $0.end] } + explicit
-        if ranges.isEmpty { return ["removed": 0, "removedSeconds": 0, "outputDuration": outputDuration()] }
+        var ranges = resolution.ranges.map { ["start": $0.start, "end": $0.end] } + explicit
+        var cuts = ranges.isEmpty ? [] : try Self.normalizedCuts(ranges, duration: analysis.duration)
+        var pacing: [[String: Any]] = []
+        if !narration.isEmpty {
+            let windows = try Self.normalizedCuts(narration, duration: analysis.duration)
+            let preserved = pauses.compactMap { ($0["id"] as? NSNumber)?.intValue }.map {
+                let q = analysis.acoustics.quiet[$0]
+                return SpeechEditAnalysis.Span(start: q.start, end: q.end)
+            } + pauseGroups.compactMap { ($0["id"] as? NSNumber)?.intValue }.map {
+                let q = analysis.acoustics.pauseGroups[$0]
+                return SpeechEditAnalysis.Span(start: q.start, end: q.end)
+            }
+            let plan = analysis.tighteningPauses(in: windows.map { .init(start: $0.0, end: $0.1) },
+                after: cuts.map { .init(start: $0.0, end: $0.1) }, preserving: preserved, frameRate: frameRate)
+            pacing = plan.evidence
+            ranges += plan.ranges.map { ["start": $0.start, "end": $0.end] }
+            if !ranges.isEmpty { cuts = try Self.normalizedCuts(ranges, duration: analysis.duration) }
+        }
+        return (cuts, resolution.evidence, pacing)
+    }
+
+    /// The full transcript review can span several display frames. Let the
+    /// timeline show the resolved intervals while the worker checks joins.
+    nonisolated private static func previewSpeech(_ analysis: SpeechEditAnalysis, cuts: [(Double, Double)],
+                                                  frameRate: Int) async throws -> SendableParamsBox {
+        try Task.checkCancellation()
+        let result = analysis.previewCuts(cuts, frameRate: frameRate)
+        try Task.checkCancellation()
+        return .init(value: result)
+    }
+
+    private func cutAnalyzedSpeech(_ params: [String: Any], preview: Bool = false) async throws -> [String: Any] {
+        let store = try editingStore()
+        try cutRevisions.validate(params["revision"], project: store.project,
+                                  durations: recordingDurations(), rippleFrom: nil)
+        guard let id = params["analysisId"] as? String, let cached = speechAnalysis, id == cached.analysis.id,
+              try speechContext(store: store, language: cached.context.language, mode: cached.context.mode) == cached.context else {
+            throw BridgeError(message: "Speech analysis is missing or stale. Call audio_analyze_edits for the current timeline and use its analysisId; nothing was changed.")
+        }
+        let analysis = cached.analysis
+        let frameRate = store.project.exportSettings.frameRate.rawValue
+        let (cuts, evidence, pacing) = try Self.speechCutPlan(params, analysis: analysis, frameRate: frameRate)
+        if preview {
+            let turn = currentTurn
+            timelineActivity.resolve(cuts.map { .init(start: $0.0, end: $0.1) })
+            var result = try await Self.previewSpeech(analysis, cuts: cuts, frameRate: frameRate).value
+            try Task.checkCancellation()
+            guard turn == currentTurn else { throw CancellationError() }
+            guard self.store === store, speechAnalysis?.analysis.id == id,
+                  store.project.exportSettings.frameRate.rawValue == frameRate,
+                  try speechContext(store: store, language: cached.context.language, mode: cached.context.mode) == cached.context
+            else { throw AgentCutRevisions.Conflict.clock }
+            if params["tightenPausesIn"] != nil { result["pacing"] = pacing }
+            let wideKeeps = evidence.compactMap { item -> [String: Any]? in
+                guard let keep = item["keep"] as? Double, keep * Double(frameRate) > 4.01 else { return nil }
+                let key = item["pauseGroup"] != nil ? "pauseGroup" : "pause"
+                guard let id = item[key] as? Int else { return nil }
+                return [key: id, "frames": Int((keep * Double(frameRate)).rounded())]
+            }
+            if !wideKeeps.isEmpty {
+                result["widePauseRequests"] = wideKeeps
+                result["keepAdvice"] = "Omit keep to retain two frames total. Reserve longer gaps for specific deliberate holds."
+            }
+            return result
+        }
+        if !cuts.isEmpty {
+            let blocked = analysis.unsafeSpeechCuts(cuts)
+            if !blocked.isEmpty {
+                let details = blocked.prefix(8).map { "\($0.start)–\($0.end) [\($0.removed)] \($0.reason)" }
+                throw BridgeError(message: "Unsafe speech cuts. Nothing changed. Revise blockedCuts in audio_preview_cuts and resubmit with analysisId. " + details.joined(separator: " "))
+            }
+        }
+        if cuts.isEmpty { return ["removed": 0, "removedSeconds": 0, "outputDuration": outputDuration()] }
         recordDiagnostics("timeline.cut.evidence", turn: currentTurn, fields: [
-            "analysisId": id, "evidence": resolution.evidence,
+            "analysisId": id, "evidence": evidence + pacing,
         ])
-        var result = try await cutRanges(ranges, analyzedContext: cached.context)
-        result["boundaryEvidence"] = resolution.evidence
+        let ranges = cuts.map { ["start": $0.0, "end": $0.1] }
+        var result = try await cutRanges(ranges, revision: params["revision"], analyzedContext: cached.context)
+        result["boundaryEvidence"] = evidence + pacing
         result["timingBasis"] = "Explicit times take priority; otherwise word ranges use recognizer endpoints. Acoustic evidence is advisory."
 
         return result
@@ -930,7 +1217,8 @@ final class AgentBridgeServer {
         let t = store.project.timeline
         let motionNames = HTMLMotionEditing.DisplayNames(assets: t.mediaAssets)
         var main: [[String: Any]] = []
-        if !recordingDurations().isEmpty, let map = try? TimelineMap(sourceSequence: t.sourceSequence, sourceDurations: recordingDurations()) {
+        let map = try? TimelineMap(sourceSequence: t.sourceSequence, sourceDurations: recordingDurations())
+        if let map {
             for s in map.segments {
                 var row: [String: Any] = ["id": s.id.uuidString, "start": s.outputStart, "end": s.outputStart + s.outputDuration]
                 if !s.isInserted {
@@ -969,6 +1257,7 @@ final class AgentBridgeServer {
             "outputDuration": outputDuration(),
             "revision": try AgentTimelineAccess.revision(store.project),
             "mainTrack": main,
+            "markers": AgentTimelineAccess.markerRows(store.project, map: map),
             "zooms": t.zoomClips.map { span($0.startTime, $0.endTime).merging(
                 ["id": $0.id.uuidString, "target": $0.target.rawValue, "scale": $0.scale, "x": $0.focus.x, "y": $0.focus.y,
                  "enterDuration": $0.enterDuration,
@@ -988,44 +1277,97 @@ final class AgentBridgeServer {
                 + t.stickerClips.map { span($0.timing.startTime, $0.timing.endTime).merging(["id": $0.id.uuidString, "kind": "image", "layerIndex": $0.layerIndex]) { a, _ in a } }
                 + videos,
             "audio": t.audioClips.map { span($0.timing.startTime, $0.timing.endTime).merging(
-                ["id": $0.id.uuidString, "kind": $0.kind == .effect ? "effect" : "music",
+                ["id": $0.id.uuidString, "kind": $0.kind.rawValue,
                  "name": URL(fileURLWithPath: $0.sourcePath).deletingPathExtension().lastPathComponent]) { a, _ in a } },
             "subtitles": t.subtitleCues.count,
         ]
     }
 
-    /// Removes output-time ranges from the main track as one edit: each range
-    /// is split out and its pieces deleted, latest first so earlier ranges
-    /// keep their times; everything after ripples earlier.
-    private func cutRanges(_ raw: [[String: Any]], analyzedContext: SpeechContext? = nil) async throws -> [String: Any] {
-        let store = try editingStore()
-        let full = recordingDurations()
-        guard !full.isEmpty else { throw BridgeError(message: "The project media is not ready yet.") }
-        let originalMap = try TimelineMap(sourceSequence: store.project.timeline.sourceSequence, sourceDurations: full)
+    static func normalizedCuts(_ raw: [[String: Any]], duration: Double) throws -> [(Double, Double)] {
         var requested: [(Double, Double)] = []
         for r in raw {
-            guard let a = (r["start"] as? NSNumber)?.doubleValue, let b = (r["end"] as? NSNumber)?.doubleValue,
-                  a.isFinite, b.isFinite, a >= 0, b <= originalMap.outputDuration + 0.000_01, b - a > 1.0 / 120_000 else {
+            guard let start = r["start"] as? NSNumber, let end = r["end"] as? NSNumber,
+                  CFGetTypeID(start) != CFBooleanGetTypeID(), CFGetTypeID(end) != CFBooleanGetTypeID() else {
+                throw BridgeError(message: "Cut endpoints must be numbers in seconds.")
+            }
+            let a = start.doubleValue, b = end.doubleValue
+            guard a.isFinite, b.isFinite, a >= 0, b <= duration + 0.000_01, b - a > 1.0 / 120_000 else {
                 throw BridgeError(message: "Every cut must be a finite range within the current program, longer than the timeline precision (1/120000 s); nothing was changed.")
             }
-            requested.append((a, min(b, originalMap.outputDuration)))
+            requested.append((a, min(b, duration)))
         }
         requested.sort { $0.0 < $1.0 }
         var ranges: [(Double, Double)] = []
         for range in requested {
-            if let last = ranges.last, range.0 <= last.1 {
+            if let last = ranges.last, range.0 - last.1 <= 1.0 / 120_000 {
                 ranges[ranges.count - 1].1 = max(last.1, range.1)
             } else { ranges.append(range) }
         }
         guard !ranges.isEmpty else { throw BridgeError(message: "ranges [{start,end}] (output seconds) are required.") }
+        return ranges
+    }
+
+    /// The validated non-overlapping ranges run from the end of the
+    /// original programme backwards so earlier timestamps remain valid.
+    nonisolated static func applyingCuts(_ validatedRanges: [(Double, Double)], to original: RecorderProject,
+                                         sourceDurations full: [UUID: TimeInterval],
+                                         progress: ((Int) -> Void)? = nil) throws
+        -> (timeline: ProjectTimeline, removed: Int, seconds: Double, duration: Double, applied: [(Double, Double)]) {
+        var timeline = original.timeline
+        var removed = 0, removedSeconds = 0.0
+        var appliedRanges: [(Double, Double)] = []
+        let transition = original.motion.defaultZoomTransitionDuration
+        for (index, range) in validatedRanges.enumerated() {
+            let (start, end) = range
+            try Task.checkCancellation()
+            for edge in [end, start] {
+                let currentMap = try TimelineMap(sourceSequence: timeline.sourceSequence, sourceDurations: full)
+                if currentMap.segments.contains(where: { edge > $0.outputStart + 1.0 / 120_000 && edge < $0.outputEnd - 1.0 / 120_000 }) {
+                    timeline = try ProjectTimelineEditing.splitPrimarySegment(
+                        in: timeline, atOutputTime: edge, newRightSegmentID: UUID(), sourceDurations: full)
+                }
+            }
+            let after = try TimelineMap(sourceSequence: timeline.sourceSequence, sourceDurations: full)
+            let inside = after.segments.filter {
+                $0.outputStart >= start - 1.0 / 120_000 && $0.outputEnd <= end + 1.0 / 120_000
+            }
+            if let first = inside.first, let last = inside.last {
+                appliedRanges.append((first.outputStart, last.outputEnd))
+            }
+            for segment in inside.reversed() {
+                try Task.checkCancellation()
+                timeline = try ProjectTimelineEditing.removePrimarySegment(
+                    from: timeline, segmentID: segment.id, sourceDurations: full, defaultTransitionDuration: transition)
+            }
+            if !inside.isEmpty { removed += 1; removedSeconds += inside.reduce(0) { $0 + $1.outputDuration } }
+            progress?(index + 1)
+        }
+        let duration = try TimelineMap(sourceSequence: timeline.sourceSequence, sourceDurations: full).outputDuration
+        return (timeline, removed, removedSeconds, duration, appliedRanges)
+    }
+
+    /// Removes output-time ranges from the main track as one edit: each range
+    /// is split out and its pieces deleted, latest first so earlier ranges
+    /// keep their times; everything after ripples earlier.
+    private func cutRanges(_ raw: [[String: Any]], revision: Any? = nil, analyzedContext: SpeechContext? = nil,
+                           retries: Int = 2) async throws -> [String: Any] {
+        let store = try editingStore()
+        guard store.interaction == nil else { throw AgentCutRevisions.Conflict.busy }
+        let full = recordingDurations()
+        guard !full.isEmpty else { throw BridgeError(message: "The project media is not ready yet.") }
+        let originalMap = try TimelineMap(sourceSequence: store.project.timeline.sourceSequence, sourceDurations: full)
+        var ranges = try Self.normalizedCuts(raw, duration: originalMap.outputDuration)
+        let first = ranges[0].0
+        try cutRevisions.validate(revision, project: store.project, durations: full, rippleFrom: first)
         // Normalize overlaps BEFORE ripple deletion, so one part of the
         // requested original interval cannot be deleted twice at shifted times.
         ranges.reverse()
         let original = store.project
         let reviewSnapshot = speechAnalysis.flatMap { cached in
-            (try? speechContext(store: store, language: cached.context.language)) == cached.context ? cached : nil
+            (try? speechContext(store: store, language: cached.context.language, mode: cached.context.mode)) == cached.context ? cached : nil
         }
         let validatedRanges = ranges
+        timelineActivity.resolve(validatedRanges.map { .init(start: $0.0, end: $0.1) })
         if AgentOperationLog.shared != nil {
             recordDiagnostics("timeline.cut.resolved", turn: currentTurn, fields: [
                 "analysisId": reviewSnapshot?.analysis.id as Any? ?? NSNull(),
@@ -1033,55 +1375,57 @@ final class AgentBridgeServer {
                 "resolvedRanges": ranges.map { ["start": $0.0, "end": $0.1] },
             ])
         }
+        let turn = currentTurn
+        // A retry only merges unrelated manual edits into the draft. Do
+        // not make the visible counter start from zero a second time.
+        let call = turn == nil || retries < 2 ? nil : AgentOperationLog.callID
+        let (receipts, writer) = AsyncStream<Int>.makeStream(bufferingPolicy: .bufferingNewest(9))
         let worker = Task.detached(priority: .userInitiated) {
-            var timeline = original.timeline
-            var removed = 0, removedSeconds = 0.0
-            var appliedRanges: [(Double, Double)] = []
-            let transition = original.motion.defaultZoomTransitionDuration
-            for (start, end) in validatedRanges {
-                try Task.checkCancellation()
-                for edge in [end, start] {
-                    let currentMap = try TimelineMap(sourceSequence: timeline.sourceSequence, sourceDurations: full)
-                    if currentMap.segments.contains(where: { edge > $0.outputStart + 1.0 / 120_000 && edge < $0.outputEnd - 1.0 / 120_000 }) {
-                        timeline = try ProjectTimelineEditing.splitPrimarySegment(
-                            in: timeline, atOutputTime: edge, newRightSegmentID: UUID(), sourceDurations: full)
-                    }
+            defer { writer.finish() }
+            let total = validatedRanges.count
+            // Keep the worker independent of display speed. For long cuts
+            // also report during a group, without enqueuing per-frame tasks.
+            var next = ContinuousClock.now
+            let group = max(1, (total + 7) / 8)
+            return try Self.applyingCuts(validatedRanges, to: original, sourceDurations: full) { count in
+                guard call != nil else { return }
+                if count == total || count.isMultiple(of: group) || ContinuousClock.now >= next {
+                    writer.yield(count)
+                    next = ContinuousClock.now.advanced(by: .milliseconds(70))
                 }
-                let after = try TimelineMap(sourceSequence: timeline.sourceSequence, sourceDurations: full)
-                let inside = after.segments.filter {
-                    $0.outputStart >= start - 1.0 / 120_000 && $0.outputEnd <= end + 1.0 / 120_000
-                }
-                if let first = inside.first, let last = inside.last {
-                    appliedRanges.append((first.outputStart, last.outputEnd))
-                }
-                for segment in inside.reversed() {
-                    try Task.checkCancellation()
-                    timeline = try ProjectTimelineEditing.removePrimarySegment(
-                        from: timeline, segmentID: segment.id, sourceDurations: full, defaultTransitionDuration: transition)
-                }
-                if !inside.isEmpty { removed += 1; removedSeconds += inside.reduce(0) { $0 + $1.outputDuration } }
             }
-            let duration = try TimelineMap(sourceSequence: timeline.sourceSequence, sourceDurations: full).outputDuration
-            return (timeline, removed, removedSeconds, duration, appliedRanges)
         }
         let (timeline, removed, removedSeconds, duration, appliedRanges) = try await withTaskCancellationHandler {
-            try await worker.value
+            if let call {
+                try await timelineActivity.streamCuts(receipts, call: call, total: validatedRanges.count, progress: liveProgress)
+            }
+            return try await worker.value
         } onCancel: { worker.cancel() }
         try Task.checkCancellation()
-        guard self.store === store, store.interaction == nil, store.project == original, recordingDurations() == full else {
-            throw BridgeError(message: "The project changed while preparing cuts; nothing was written. Read the current timeline again.")
+        guard currentTurn == turn else { throw CancellationError() }
+        guard self.store === store, recordingDurations() == full else { throw AgentCutRevisions.Conflict.clock }
+        guard store.interaction == nil else { throw AgentCutRevisions.Conflict.busy }
+        if let context = analyzedContext, try speechContext(store: store, language: context.language, mode: context.mode) != context {
+            throw AgentCutRevisions.Conflict.clock
         }
-        if let context = analyzedContext, try speechContext(store: store, language: context.language) != context {
-            throw BridgeError(message: "The analysed audio changed while preparing cuts; nothing was written.")
+        if store.project != original {
+            // Never install a computed copy of the timeline over a newer edit.
+            // Rerun only the local split/ripple calculation on the latest value.
+            try AgentCutRevisions.validateChanges(from: original, to: store.project, rippleFrom: first)
+            guard retries > 0 else { throw AgentCutRevisions.Conflict.busy }
+            return try await cutRanges(raw, revision: revision, analyzedContext: analyzedContext, retries: retries - 1)
         }
         var cutReview: [String: Any] = ["available": false, "reason": "No matching speech analysis for the pre-cut audio."]
         if let cached = reviewSnapshot,
-           (try? speechContext(store: store, language: cached.context.language)) == cached.context {
+           (try? speechContext(store: store, language: cached.context.language, mode: cached.context.mode)) == cached.context {
             cutReview = cached.analysis.cutReview(cuts: appliedRanges.map { .init(start: $0.0, end: $0.1) },
                 before: originalMap, after: try TimelineMap(sourceSequence: timeline.sourceSequence, sourceDurations: full),
                 frameRate: store.project.exportSettings.frameRate.rawValue)
         }
-        if removed > 0 { try store.replaceTimeline(with: timeline, actionName: "AI 剪辑") }
+        if removed > 0 {
+            try store.replaceTimeline(with: timeline, actionName: "AI 剪辑")
+            timelineActivity.committedCuts(appliedRanges, duration: duration, revision: store.timelineRevision)
+        }
         let applied = appliedRanges.reversed().map { ["start": $0.0, "end": $0.1] }
         let sourceSpans = appliedRanges.reversed().flatMap { start, end in
             originalMap.segments.compactMap { segment -> [String: Any]? in
@@ -1099,9 +1443,11 @@ final class AgentBridgeServer {
             "appliedRanges": applied, "sourceSpans": sourceSpans, "outputDuration": duration,
             "removedSeconds": removedSeconds, "cutReview": cutReview,
         ])
+        let nextRevision = try AgentTimelineAccess.revision(store.project)
+        cutRevisions.remember(nextRevision, project: store.project, durations: full)
         return ["removed": removed, "removedSeconds": removedSeconds, "outputDuration": duration,
                 "appliedRanges": applied, "sourceSpans": sourceSpans, "cutReview": cutReview,
-                "revision": try AgentTimelineAccess.revision(store.project)]
+                "revision": nextRevision]
     }
 
     /// Deletes clips of any kind by id, as one edit.
@@ -1142,7 +1488,9 @@ final class AgentBridgeServer {
             throw BridgeError(message: "Some clips are missing or unavailable. Nothing was removed. Read timeline_get again.")
         }
         if removedVisual { t.organizeVisualLayers() }
+        let previous = store.project.timeline
         try store.replaceTimeline(with: t, actionName: "AI 删除片段")
+        timelineActivity.locateClips(wanted, in: store, durations: full, removedFrom: previous)
         return ["removed": removed]
     }
 
@@ -1205,6 +1553,56 @@ final class AgentBridgeServer {
         return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 
+    private func canvasReview(_ params: [String: Any]) async throws -> [String: Any] {
+        let store = try editingStore()
+        let project = store.project
+        guard let prepared = playback?.preparedMedia,
+              prepared.request.sourceSequence.withoutSceneStyles == project.timeline.sourceSequence.withoutSceneStyles,
+              prepared.request.matchesPreparationManifests(project),
+              let package = projectPackageURL(), let workspace = workspaceURL else {
+            throw BridgeError(message: "Media for the current project is still preparing.")
+        }
+        let revision = try AgentTimelineAccess.revision(project)
+        if let supplied = params["revision"], supplied as? String != revision {
+            throw BridgeError(message: "Stale revision. Read the current timeline before comparing frames.")
+        }
+        let times = try AgentCanvasReview.times(params["times"], duration: prepared.outputDuration)
+        let items = times.map { AgentCanvasReview.Item(outputTime: $0,
+            sample: SpeechScreenReview.sample(at: $0, media: prepared.composition)) }
+        timelineActivity.resolve(times.map { .init(start: $0, end: $0) })
+        let call = AgentOperationLog.callID
+        let sheet = try await AgentCanvasReview.render(items) { [weak liveProgress] completed in
+            if let call { liveProgress?.measured(call, completed: completed, total: items.count) }
+        }
+        try Task.checkCancellation()
+        guard self.store === store, store.project == project, projectPackageURL() == package,
+              playback?.preparedMedia?.generation == prepared.generation, workspaceURL == workspace else {
+            throw BridgeError(message: "Project changed during screen review. Read the current timeline and retry.")
+        }
+        let path = workspace.appendingPathComponent("preview-source-\(UUID().uuidString).jpg")
+        try sheet.jpeg.write(to: path, options: .atomic)
+        cutRevisions.remember(revision, project: project, durations: recordingDurations())
+        if sheet.actualTimes.contains(where: { $0 == nil }) {
+            timelineActivity.resolve(times.enumerated().compactMap { index, time in
+                sheet.actualTimes[index] == nil ? nil : .init(start: time, end: time)
+            })
+        }
+        let frames = items.enumerated().map { index, item -> [String: Any] in
+            var row: [String: Any] = ["index": index + 1, "time": item.outputTime]
+            if let sample = item.sample, let actual = sheet.actualTimes[index] {
+                row["segmentId"] = sample.segment.uuidString
+                row["sourceTime"] = sample.time
+                row["decodedSourceTime"] = actual
+            } else {
+                row["unavailable"] = true
+            }
+            return row
+        }
+        return ["revision": revision, "view": "source", "path": path.path, "columns": sheet.columns,
+                "available": sheet.actualTimes.compactMap { $0 }.count, "frames": frames,
+                "basis": "Primary source samples in request order, not composited. Labels are requested output seconds. Check N/A, geometry, overlays and exact cuts with canvas_snapshot."]
+    }
+
     private func canvasSnapshot(_ params: [String: Any]) async throws -> [String: Any] {
         let allowed = Set(["time", "view", "maxDimension"])
         guard Set(params.keys).isSubset(of: allowed) else {
@@ -1231,7 +1629,9 @@ final class AgentBridgeServer {
             throw BridgeError(message: "time must be within the program; view is canvas/source; maxDimension is 64...8192 pixels.")
         }
         let time = min(requested, prepared.outputDuration.nextDown)
+        timelineActivity.resolve([.init(start: time, end: time)])
         let revision = try AgentTimelineAccess.revision(project)
+        let durations = recordingDurations()
         let backgrounds = Dictionary(uniqueKeysWithValues: project.sceneBackgroundSources.compactMap { source -> (String, URL)? in
             guard let key = source.sceneResourceKey, let url = snapshotWallpaperURL(source) else { return nil }
             return (key, url)
@@ -1290,6 +1690,7 @@ final class AgentBridgeServer {
         }
         if let sourceID = snapshot.sourceID { result["sourceId"] = sourceID.uuidString }
         if let actual = snapshot.decodedSourceTime { result["decodedSourceTime"] = actual }
+        if self.store === store { cutRevisions.remember(revision, project: project, durations: durations) }
         return result
     }
 
@@ -1347,11 +1748,16 @@ final class AgentBridgeServer {
         let help = ["使用说明", "怎么", "如何", "在哪", "哪里", "快捷键", "面板", "按钮", "菜单",
                     "how ", "where ", "manual", "shortcut", "panel", "menu"]
         if help.contains(where: lower.contains) { return nil }
+        // “口播包装” and “字幕动效” describe the subject of a motion request.
+        if ["包装", "动效", "音效", "配乐", "配音", "环境声", "生成音频", "motion", "packaging",
+            "sound", "audiogen", "voiceover", "music", "sfx"].contains(where: lower.contains) {
+            return "Skill-MotionPackaging"
+        }
         if ["口播", "speech", "停顿", "去废话", "剪辑规范"].contains(where: lower.contains) {
             return "Skill-SpeechCut"
         }
         if ["字幕", "subtitle", "caption"].contains(where: lower.contains) { return "Skill-Subtitles" }
-        if ["包装", "动效", "音效", "模板", "motion", "packaging", "sound"].contains(where: lower.contains) {
+        if lower.contains("模板") {
             return "Skill-MotionPackaging"
         }
         return nil
@@ -1381,10 +1787,10 @@ final class AgentBridgeServer {
         case "html.create":
             return (result as? [String: Any])?["start"] as? Double
         case "timeline.addAudio", "timeline.addVideo", "timeline.addSticker", "timeline.insertBlack",
-             "zoom.add", "motion3d.add", "highlight.add":
+             "zoom.add", "motion3d.add", "highlight.add", "marker.add":
             return (p["start"] as? NSNumber)?.doubleValue ?? 0
         case "canvas.snapshot":
-            return (p["time"] as? NSNumber)?.doubleValue
+            return (result as? [String: Any])?["time"] as? Double
         case "sound.create":
             return (p["start"] as? NSNumber)?.doubleValue
         default: return nil
@@ -1399,6 +1805,14 @@ final class AgentBridgeServer {
             let start = n("start") ?? 0
             if let d = n("duration") { return span(start, start + d) }
             return clock(start)
+        case "marker.add":
+            guard let start = n("start") else { return nil }
+            return n("end").map { span(start, $0) } ?? clock(start)
+        case "app.help": return p["topic"] as? String
+        case "html.create":
+            guard let data = result as? [String: Any], let start = data["start"] as? Double,
+                  let length = data["duration"] as? Double else { return nil }
+            return span(start, start + length)
         case "media.import":
             return ((p["paths"] as? [String]) ?? []).map { ($0 as NSString).lastPathComponent }.prefix(3).joined(separator: "、")
         case "subtitles.style":
@@ -1413,6 +1827,7 @@ final class AgentBridgeServer {
         var start: Double? = nil
         var end: Double? = nil
         var holdToNext: Bool? = nil
+        var keepInterjection = false
     }
 
     /// Only transcript wording can be split locally. Translations and rewrites
@@ -1446,20 +1861,33 @@ final class AgentBridgeServer {
     /// Use the supplied aligned word endpoints or exact cue overrides. Display
     /// text cleanup and translation do not recompute those times.
     static func timed(_ lines: [WordLine], words: [SystemTranscriber.Word],
-                      alignment: SpeechSubtitleAlignment? = nil) -> [SubtitleCue] {
+                      alignment: SpeechSubtitleAlignment? = nil, programDuration: Double? = nil) -> [SubtitleCue] {
         let transcriptText = words.map { $0.displayText ?? $0.text }
         let wording = alignment?.captionWording ?? SubtitleText.removingSpeechFillers(transcriptText)
         let captionText = SubtitleText.censoredSpeechTokens(wording)
-        var rawBounds: [(start: Double, end: Double)] = []
         var cues = lines.map { line in
             let range = line.from...line.to
-            let voiced = range.filter { SpeechEditAnalysis.isSpoken(line.text == nil ? wording[$0] : words[$0].text) }
-            let firstIndex = voiced.first ?? line.from, lastIndex = voiced.last ?? line.to
+            let voiced = range.filter { SpeechEditAnalysis.isSpoken(wording[$0]) }
+            var firstIndex = voiced.first ?? line.from, lastIndex = voiced.last ?? line.to
+            // A spelling fix inside a line shouldn't reinstate a discarded
+            // filler at its edge. Honor explicit restorations independently.
+            if let override = line.text {
+                let literal = override.filter { $0.isLetter || $0.isNumber }
+                let raw = range.filter { SpeechEditAnalysis.isSpoken(words[$0].text) }
+                if let first = raw.first, first < firstIndex,
+                   literal.hasPrefix(words[first].text.filter({ $0.isLetter || $0.isNumber })) { firstIndex = first }
+                if let last = raw.last, last > lastIndex,
+                   literal.hasSuffix(words[last].text.filter({ $0.isLetter || $0.isNumber })) { lastIndex = last }
+            }
             let first = words[firstIndex], last = words[lastIndex]
             let reference = transcriptText[range].joined()
-            let primary = line.text.map { SubtitleText.preservingNumericNotation($0, from: reference) }
-                ?? captionText[range].joined()
-            rawBounds.append((first.start, last.end))
+            // An ASR correction or translation alone must not turn a
+            // filtered hesitation into an entire caption.
+            let override = line.text.map { SubtitleText.preservingNumericNotation($0, from: reference) }
+            let fillerOnly = voiced.isEmpty && !line.keepInterjection && override.map {
+                !SpeechEditAnalysis.isSpoken(SubtitleText.removingSpeechFillers([$0]).joined())
+            } == true
+            let primary = fillerOnly ? "" : (override ?? captionText[range].joined())
             let bounds = alignment?.bounds(from: firstIndex, to: lastIndex)
             let onset = bounds?.start ?? first.start
             let start = max(onset, line.start ?? onset)
@@ -1470,18 +1898,30 @@ final class AgentBridgeServer {
                     SubtitleText.speechDisplay(SubtitleText.preservingNumericNotation($0, from: reference))
                 }.flatMap { $0.isEmpty ? nil : $0 })
         }
-        // A hold changes only the preceding cue's end, even across a long
-        // pause. A requested end takes priority over a hold.
-        var previousVisible: Int?
-        for i in cues.indices where !cues[i].text.isEmpty {
-            defer { previousVisible = i }
-            guard let previous = previousVisible, lines[previous].end == nil,
-                  cues[previous].timing.endTime < cues[i].timing.startTime else { continue }
-            let correctionGap = alignment != nil && lines[i].start == nil
-                && abs(rawBounds[previous].end - rawBounds[i].start) < 0.000_01
-                && cues[i].timing.startTime > rawBounds[i].start
-            guard lines[previous].holdToNext ?? correctionGap else { continue }
-            cues[previous].timing.duration = cues[i].timing.startTime - cues[previous].timing.startTime
+        // Use the next *visible* onset. An omitted filler must not cap the
+        // previous cue or make us extend a caption into another visible line.
+        let programEnd = programDuration ?? words.last?.end ?? 0
+        var nextStart: Double?
+        for i in cues.indices.reversed() where !cues[i].text.isEmpty {
+            let timing = cues[i].timing
+            defer { nextStart = timing.startTime }
+            guard lines[i].end == nil, lines[i].holdToNext != false, timing.duration > 0 else { continue }
+            let limit = min(nextStart ?? programEnd, programEnd)
+            guard timing.endTime < limit else { continue }
+            let count = cues[i].text.lazy.filter { $0.isLetter || $0.isNumber }.prefix(7).count
+            let minimum: Double = switch count {
+            case 1...2: 0.6
+            case 3...4: 0.8
+            case 5...6: 1.0
+            default: 0
+            }
+            // Extend into unused time first. Only then measure the remaining
+            // gap, and only bridge to a real cue, never to the end of the file.
+            var end = min(limit, max(timing.endTime, timing.startTime + minimum))
+            if let nextStart, nextStart <= programEnd, nextStart - end <= 0.200_001 {
+                end = nextStart
+            }
+            if end > timing.endTime { cues[i].timing.duration = end - timing.startTime }
         }
         return cues
     }
@@ -1520,6 +1960,26 @@ final class AgentBridgeServer {
         let id = UUID()
         let turn = currentTurn
         let startedAt = ProcessInfo.processInfo.systemUptime
+        if let turn {
+            turnTiming?.begin(id, at: startedAt)
+            let name = (method == "html.create" || method == "sound.create") ? p["name"] as? String : nil
+            liveProgress?.begin(id, method: method, detail: name)
+            // Listing everything or generating a file for the bin has no
+            // timeline position. Leave the current visual focus untouched.
+            if (method != "timeline.inspect" || (p["ids"] as? [String])?.isEmpty == false),
+               (method != "sound.create" || p["start"] != nil) {
+                timelineActivity.begin(turn: turn, call: id, method: method, duration: outputDuration(),
+                                       revision: store?.timelineRevision ?? 0)
+            }
+        }
+        var terminal = AgentTimelineWork.Phase.failed
+        defer {
+            if let turn, turn == currentTurn {
+                turnTiming?.end(id, hasEdits: store?.agentBatchHasEdits == true)
+                timelineActivity.finish(id, phase: terminal)
+                liveProgress?.end(id)
+            }
+        }
         recordDiagnostics("tool.started", turn: turn, fields: [
             "callId": id.uuidString, "method": method, "parameters": p,
         ])
@@ -1527,7 +1987,50 @@ final class AgentBridgeServer {
             try await AgentOperationLog.$callID.withValue(id) {
                 try await EditorStore.$isAgentMutation.withValue(true) {
                     try Task.checkCancellation()
-                    return Box(try await self.execute(method, params))
+                    let result = try await self.execute(method, params)
+                    guard method == "project.summary" || method == "html.create" || method == "html.update",
+                          var response = result as? [String: Any], let store = self.store else {
+                        return Box(result)
+                    }
+                    let motions = response["motions"] as? [[String: Any]] ?? Self.motionSummary(store.project.timeline)
+                    let placements = motions.compactMap(AgentMotionPatterns.Placement.init)
+                    let viewport = self.canvasSize().map { HTMLMotionRenderer.viewport(for: $0) }
+                        ?? CGSize(width: 1920, height: 1080)
+                    let path = response["path"] as? String
+                    // Review newly authored HTML as soon as it lands. Reading a
+                    // project is passive unless a motion review was requested.
+                    if (path != nil && p["html"] != nil) || (method == "project.summary" && p["reviewMotions"] as? Bool == true) {
+                        response["motionReview"] = await self.motionReview.report(for: motions, in: store.project.timeline,
+                            viewport: viewport, path: path, instance: (response["clipId"] ?? response["segmentId"]) as? String)
+                    }
+                    let joins = AgentMotionPatterns.joins(placements, involving: path)
+                    if !joins.isEmpty { response["motionJoins"] = joins }
+                    if let path {
+                        // Read the actual placements after creation, reuse or revision.
+                        // A user-supplied soundtrack can override the HTML's score.
+                        let placed = motions.filter { motion in
+                            guard motion["path"] as? String == path else { return false }
+                            if let id = response["clipId"] as? String { return motion["clipId"] as? String == id }
+                            if let id = response["segmentId"] as? String { return motion["segmentId"] as? String == id }
+                            return true
+                        }
+                        var sound: [String: Any] = ["placements": placed.count,
+                            "attached": placed.filter { $0["hasSoundtrack"] as? Bool == true }.count]
+                        if let html = p["html"] as? String, let cues = try? MotionSoundScore.readCues(in: html) {
+                            sound["scoreCues"] = cues.count
+                            if placed.count == 1, let item = placed.first, let duration = item["duration"] as? Double {
+                                let start = item["sourceStart"] as? Double ?? 0
+                                let end = start + duration * (item["playbackRate"] as? Double ?? 1)
+                                sound["startsInRange"] = cues.filter { $0.volume > 0 && $0.at >= start && $0.at < end }.count
+                            }
+                        }
+                        response["motionSound"] = sound
+                    }
+                    let matches = await self.motionPatterns.matches(placements, involving: path, viewport: viewport)
+                    if method == "project.summary" || !matches.isEmpty {
+                        response["motionPatterns"] = matches.map(\.json)
+                    }
+                    return Box(response)
                 }
             }
         }
@@ -1536,14 +2039,35 @@ final class AgentBridgeServer {
         do {
             let result = try await task.value.value
             guard !task.isCancelled else { throw CancellationError() }
+            terminal = .succeeded
             recordDiagnostics("tool.finished", turn: turn, fields: [
                 "callId": id.uuidString, "method": method, "status": "succeeded",
                 "durationMS": (ProcessInfo.processInfo.systemUptime - startedAt) * 1_000,
                 "result": result,
             ])
-            if turn == currentTurn { report(method, p, result) }
+            if turn == currentTurn { report(method, p, result, call: id) }
             return result
         } catch {
+            if task.isCancelled || error is CancellationError {
+                terminal = .cancelled
+            } else if let turn, turn == currentTurn, let stepHandler {
+                // Record an unsuccessful attempt in sequence without exposing
+                // raw tool arguments, local paths or provider error payloads.
+                let title = switch method {
+                case "canvas.review", "canvas.snapshot": appLocalized("未能读取画面")
+                case "timeline.get", "timeline.inspect": appLocalized("未能读取时间线")
+                case "audio.previewCuts": appLocalized("未能预览口播剪辑")
+                case "timeline.cut": appLocalized("未应用剪切")
+                case "audio.analyzeEdits", "audio.transcribe": appLocalized("未能分析口播")
+                case "audio.export": appLocalized("未能导出节目音频")
+                case "html.create", "html.update": appLocalized("未能写入动效")
+                case "html.preview": appLocalized("未能生成动效预览")
+                default: appLocalized("操作未完成")
+                }
+                let detail = (error as? AgentCutRevisions.Conflict).map { appLocalized($0.detail) }
+                    ?? timelineActivity.active.first { $0.call == id }?.historyDetail
+                stepHandler(.init(title: title, detail: detail, done: false, method: method))
+            }
             let failure = error as NSError
             recordDiagnostics("tool.finished", turn: turn, fields: [
                 "callId": id.uuidString, "method": method,
@@ -1559,19 +2083,94 @@ final class AgentBridgeServer {
 
     /// Cancels whatever DogSC is still doing for the stopped turn.
     func cancelRunning() {
+        cancelShortcutPreparation()
+        timelineActivity.cancelAll()
         running.values.forEach { $0() }
         running = [:]
+    }
+
+    /// Build read-only evidence away from the editor. The caller verifies
+    /// the project and speech snapshot again before publishing this page.
+    nonisolated private static func speechPage(_ analysis: SpeechEditAnalysis, query: AgentSpeechPages.Query,
+                                                cached: AgentSpeechPages.Page?) async throws
+        -> (SendableJSONBox, AgentSpeechPages.Page) {
+        try Task.checkCancellation()
+        if let cached, let data = try? JSONSerialization.jsonObject(with: cached.data) as? [String: Any] {
+            return (.init(value: data), cached)
+        }
+        let result: [String: Any], end: Double
+        if query.review {
+            (result, end) = try analysis.reviewPage(from: query.from, through: query.limit,
+                frameRate: query.frameRate, includeWords: query.words)
+        } else {
+            result = analysis.description(from: query.from, to: query.limit, includeWords: query.words,
+                                          includeWaveform: query.waveform, frameRate: query.frameRate)
+            end = query.limit
+        }
+        let bytes = try JSONSerialization.data(withJSONObject: result)
+        return (.init(value: result), .init(query: query, end: end, data: bytes))
+    }
+
+    private func reviewSpeech(_ analysis: SpeechEditAnalysis, mode: SpeechInputMode, store: EditorStore,
+                              query: AgentSpeechPages.Query, includeScreen: Bool) async throws -> [String: Any] {
+        func validate() throws {
+            try Task.checkCancellation()
+            guard self.store === store, let cached = speechAnalysis, analysis.id == cached.analysis.id,
+                  store.project.exportSettings.frameRate.rawValue == query.frameRate,
+                  try speechContext(store: store, language: cached.context.language, mode: mode) == cached.context
+            else { throw AgentCutRevisions.Conflict.clock }
+        }
+        let cached = speechPages.page(for: query)
+        timelineActivity.resolve([.init(start: query.from, end: cached?.end ?? query.limit)])
+        let (box, base) = try await Self.speechPage(analysis, query: query, cached: cached)
+        try validate()
+        guard var result = box.value as? [String: Any] else { throw BridgeError(message: "No speech data.") }
+        var page = base
+        timelineActivity.resolve([.init(start: query.from, end: page.end)])
+        result["speechInput"] = mode.rawValue
+        var reused = cached != nil
+        if includeScreen, let media = playback?.preparedMedia?.composition {
+            let jobs = SpeechScreenReview.jobs(analysis: analysis, media: media, from: query.from, to: page.end)
+            let versions = AgentSpeechPages.Screens.versions(jobs)
+            let evidence: [SpeechScreenReview.Result]
+            if let screens = page.screens, screens.jobs == jobs, screens.files == versions {
+                evidence = screens.evidence
+            } else {
+                reused = false
+                evidence = try await SpeechScreenReview.measure(jobs)
+                try validate()
+                guard versions == AgentSpeechPages.Screens.versions(jobs),
+                      let current = playback?.preparedMedia?.composition,
+                      jobs == SpeechScreenReview.jobs(analysis: analysis, media: current, from: query.from, to: page.end)
+                else { throw AgentCutRevisions.Conflict.clock }
+                // Failures and missing frames can be transient. Only reuse
+                // successful samples, never turn a failed read into a hit.
+                if evidence.count == jobs.count && evidence.allSatisfy({ $0.changes.count == 3 }) {
+                    page.screens = .init(jobs: jobs, files: versions, evidence: evidence)
+                }
+            }
+            result["screenReview"] = evidence.map { $0.summary }
+            result["screenBasis"] = "Four source-screen samples per long pause, up to eight pauses per page. Compare uncertain intervals with canvas_review, then canvas_snapshot for exact composited frames. A still screen can also show an important result."
+        }
+        speechPages.remember(page)
+        result["reused"] = reused
+        result["footage"] = AgentTimelineAccess.footage(project: store.project, durations: recordingDurations(),
+                                                       from: query.from, to: page.end)
+        return result
     }
 
     private func execute(_ method: String, _ p: [String: Any]) async throws -> Any {
         guard let store else { throw BridgeError(message: "No DogSC editor is open.") }
         let duration = outputDuration()
+        func placed(_ id: UUID) {
+            timelineActivity.locateClips([id], in: store, durations: recordingDurations())
+        }
         func num(_ key: String) -> Double? {
             guard let n = p[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
             let value = n.doubleValue
             return value.isFinite ? value : nil
         }
-        if ["timeline.update", "timeline.cut", "timeline.remove", "subtitles.updateText",
+        if ["marker.add", "timeline.update", "timeline.remove", "subtitles.updateText",
             "subtitles.set", "subtitles.fromWords", "subtitles.alignToSpeech"].contains(method) {
             guard store.interaction == nil else {
                 throw BridgeError(message: "An edit is in progress. Wait for it to finish and read the timeline again.")
@@ -1589,6 +2188,8 @@ final class AgentBridgeServer {
             let folders = try outputFolders(create: false).mapValues(\.path)
             let t = store.project.timeline
             let motions = Self.motionSummary(t)
+            let durations = recordingDurations()
+            let map = try? TimelineMap(sourceSequence: t.sourceSequence, sourceDurations: durations)
             let assets = try projectAssets()
             assets.reload()
             let usage = AgentTimelineAccess.motionUsage(motions, entries: assets.entries)
@@ -1603,13 +2204,14 @@ final class AgentBridgeServer {
                 "libraryFolders": folders, // Older external skills use this key for generated output.
                 "title": store.project.title,
                 "outputDuration": duration,
-                "footage": AgentTimelineAccess.footage(project: store.project, durations: recordingDurations()),
+                "footage": AgentTimelineAccess.footage(project: store.project, durations: durations),
+                "markers": AgentTimelineAccess.markerRows(store.project, map: map),
                 "playhead": playback?.outputTime ?? 0,
                 "animations": t.animationClips.count,
                 "audioClips": t.audioClips.count,
                 "stickers": t.stickerClips.count,
                 "subtitles": t.subtitleCues.count,
-                "media": t.mediaAssets.count,
+                "media": store.projectBinAssets.count,
                 "motions": motions,
                 "motionUsage": usage,
             ] as [String: Any]
@@ -1619,7 +2221,7 @@ final class AgentBridgeServer {
             let kind = p["kind"] as? String
             var rows: [[String: Any]] = []
             if scope == "project" || scope == "all" {
-                rows += store.project.timeline.mediaAssets.filter { kind == nil || $0.kind.rawValue == kind }.map {
+                rows += store.projectBinAssets.filter { kind == nil || $0.kind.rawValue == kind }.map {
                     ["id": $0.id.uuidString, "name": $0.name, "kind": $0.kind.rawValue, "path": ProjectFiles.resolve($0.path),
                      "scope": "project", "projectPath": ProjectFiles.portable(ProjectFiles.resolve($0.path)),
                      "missing": !ProjectFiles.exists($0.path)] as [String: Any]
@@ -1730,7 +2332,7 @@ final class AgentBridgeServer {
         case "timeline.addAudio":
             guard let path = p["path"] as? String else { throw BridgeError(message: "path is required") }
             let asset = try store.importAssetForPlacement(path)
-            let kind: AudioClipKind = (p["kind"] as? String) == "effect" ? .effect : .music
+            let kind = AudioClipKind(rawValue: p["kind"] as? String ?? "") ?? .music
             let start = min(max(num("start") ?? 0, 0), max(duration - 0.25, 0))
             let id = try Self.insertedAudio(path: ProjectFiles.resolve(asset.path), at: start, kind: kind, in: store.project.timeline)?.id
                 ?? store.addAudioClip(sourcePath: asset.path, kind: kind, at: start, outputDuration: duration)
@@ -1743,6 +2345,7 @@ final class AgentBridgeServer {
                     try store.replaceTimeline(with: timeline, actionName: "AI 调整音频")
                 }
             }
+            placed(id)
             return id.uuidString
         case "timeline.addVideo":
             guard let path = p["path"] as? String else { throw BridgeError(message: "path is required") }
@@ -1758,6 +2361,7 @@ final class AgentBridgeServer {
                 if let y = num("y") { clip.position.y = y }
                 if let v = num("volume") { clip.volume = v }
             }
+            placed(id)
             return id.uuidString
         case "subtitles.get":
             return store.project.timeline.subtitleCues.map { cue in
@@ -1792,7 +2396,10 @@ final class AgentBridgeServer {
                     timeline.subtitleCues[index].secondaryText = text.isEmpty ? nil : text
                 }
             }
+            timelineActivity.resolve(timeline.subtitleCues.filter { updated.contains($0.id) }
+                .map { .init(start: $0.timing.startTime, end: $0.timing.endTime) })
             try store.replaceTimeline(with: timeline, actionName: "AI 修改字幕文字")
+            timelineActivity.committed(revision: store.timelineRevision)
             let review = timeline.subtitleCues.filter { updated.contains($0.id) }.compactMap { cue -> [String: String]? in
                 guard let reason = SubtitleText.segmentationReview(cue.text) else { return nil }
                 return ["id": cue.id.uuidString, "text": cue.text, "reason": reason]
@@ -1802,6 +2409,9 @@ final class AgentBridgeServer {
         case "subtitles.set":
             guard let raw = p["cues"] as? [[String: Any]] else { throw BridgeError(message: "cues is required") }
             let previous = store.project.timeline.subtitleCues
+            let localStyles = Dictionary(previous.compactMap { cue in
+                cue.styleOverride.map { (cue.id, $0) }
+            }, uniquingKeysWith: { first, _ in first })
             let cues: [SubtitleCue] = try raw.map { item in
                 guard let start = (item["start"] as? NSNumber)?.doubleValue,
                       let end = (item["end"] as? NSNumber)?.doubleValue, end > start,
@@ -1817,23 +2427,30 @@ final class AgentBridgeServer {
                 } else {
                     id = previous.first { abs($0.timing.startTime - start) < 0.000_001 && abs($0.timing.endTime - end) < 0.000_001 }?.id ?? UUID()
                 }
-                return SubtitleCue(id: id, timing: OverlayTiming(startTime: start, duration: end - start),
+                var cue = SubtitleCue(id: id, timing: OverlayTiming(startTime: start, duration: end - start),
                     text: text, secondaryText: (item["secondary"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+                cue.styleOverride = localStyles[id]
+                return cue
             }
             try Self.validateSubtitleTimes(cues, duration: duration)
+            timelineActivity.resolve(cues.map { .init(start: $0.timing.startTime, end: $0.timing.endTime) })
             try store.replaceSubtitles(cues, actionName: "更新字幕")
+            timelineActivity.committed(revision: store.timelineRevision)
             return ["count": cues.count, "note": "Supplied text and times preserved. Use subtitles_update_text for local corrections."] as [String: Any]
         case "subtitles.style":
             var timeline = store.project.timeline
-            if let v = num("fontScale") { timeline.subtitleStyle.fontScale = v }
-            if let v = num("bottomMargin") { timeline.subtitleStyle.bottomMargin = v }
-            if let v = num("backgroundOpacity") { timeline.subtitleStyle.backgroundOpacity = v }
-            if let v = p["showsSecondary"] as? Bool { timeline.subtitleStyle.showsSecondary = v }
+            timeline.updateSubtitleStyle(ids: nil) { style in
+                if let v = num("fontScale") { style.fontScale = v }
+                if let v = num("bottomMargin") { style.bottomMargin = v }
+                if let v = num("backgroundOpacity") { style.backgroundOpacity = v }
+                if let v = p["showsSecondary"] as? Bool { style.showsSecondary = v }
+            }
             try store.replaceTimeline(with: timeline, actionName: "AI 调整字幕样式")
             return ["ok": true]
         case "audio.export":
-            guard let media = playback?.preparedMedia?.composition else {
-                throw BridgeError(message: "The project media is not ready yet.")
+            guard let prepared = playback?.preparedMedia,
+                  let mix = AgentProgramAudio.Mix(thread: currentThread, project: store.project, prepared: prepared) else {
+                throw BridgeError(message: "The current audio mix is not ready. Wait for media preparation before exporting.")
             }
             let url: URL
             if let rawPath = p["path"] as? String {
@@ -1855,17 +2472,39 @@ final class AgentBridgeServer {
             } else {
                 url = FileManager.default.temporaryDirectory.appendingPathComponent("dogsc-audio-\(UUID().uuidString).m4a")
             }
-            let tempOut = FileManager.default.temporaryDirectory.appendingPathComponent("dogsc-audio-\(UUID().uuidString).m4a")
+            let cached = programAudio.flatMap { $0.matches(mix) ? $0 : nil }
+            if let cached, p["path"] == nil || url.path == cached.url.path {
+                return ["path": cached.url.path, "duration": mix.duration, "reused": true] as [String: Any]
+            }
+            let tempOut = url.deletingLastPathComponent().appendingPathComponent(".dogsc-audio-\(UUID().uuidString).m4a")
             defer { try? FileManager.default.removeItem(at: tempOut) }
-            let pipeline = try AudioOnlyExportPipeline(
-                media: media, outputURL: tempOut, project: store.project, progressHandler: nil)
-            try await pipeline.run()
+            let turn = currentTurn
+            let project = store.project
+            let copied = try await cached?.stageCopy(to: tempOut) == true
+            if !copied {
+                let call = AgentOperationLog.callID
+                let pipeline = try AudioOnlyExportPipeline(media: prepared.composition, outputURL: tempOut,
+                    project: project, normalizesAudioLoudness: mix.normalizes) { [weak liveProgress] fraction in
+                    guard let call, fraction.isFinite else { return }
+                    let percent = Int(min(1, max(0, fraction)) * 100)
+                    Task { @MainActor in
+                        liveProgress?.measured(call, completed: percent, total: 100)
+                    }
+                }
+                try await pipeline.run()
+            }
+            try Task.checkCancellation()
+            guard self.store === store, currentTurn == turn, let current = playback?.preparedMedia,
+                  AgentProgramAudio.Mix(thread: currentThread, project: store.project, prepared: current) == mix else {
+                throw BridgeError(message: "The program audio changed during export. The requested file was not replaced. Retry on the current mix.")
+            }
             if FileManager.default.fileExists(atPath: url.path) {
                 _ = try FileManager.default.replaceItemAt(url, withItemAt: tempOut)
             } else {
                 try FileManager.default.moveItem(at: tempOut, to: url)
             }
-            return ["path": url.path, "duration": duration]
+            programAudio = AgentProgramAudio(mix: mix, url: url)
+            return ["path": url.path, "duration": mix.duration, "reused": copied] as [String: Any]
         case "template.read":
             return try MotionTemplateLibrary.read(p["path"] as? String, includeSource: p["includeSource"] as? Bool ?? false)
         case "html.create":
@@ -1882,8 +2521,12 @@ final class AgentBridgeServer {
             }
             let length = max(num("duration") ?? HTMLMotion.declaredDuration(in: html) ?? 3, 0.2)
             let start = try motionStart(p, length: length, duration: duration, store: store)
+            if (p["placement"] as? String) == "main", try HTMLMotion.declaredCameraSlot(in: html)?.source == .mainTrack {
+                throw BridgeError(message: "A mainTrack camera slot needs the video under it. Use placement: overlay with a full-frame background.")
+            }
             let file = try HTMLMotionEditing.create(name: (p["name"] as? String) ?? "", html: html,
-                copy: (p["copy"] as? Bool) ?? false, template: template, timeline: store.project.timeline, library: try projectAssets())
+                copy: (p["copy"] as? Bool) ?? false, template: template, timeline: store.project.timeline,
+                library: try projectAssets(), allowNewLocalSounds: p["allowNewLocalSounds"] as? Bool ?? true)
             let url = file.url
             let name = (file.entry.name as NSString).deletingPathExtension
             var temporarySound: URL?
@@ -1919,6 +2562,7 @@ final class AgentBridgeServer {
                 let id = try await store.insertHTMLMotionOnMainTrack(
                     path: url.path, name: name, at: start, duration: length,
                     usesFrameStyle: (p["framed"] as? Bool) ?? false, sound: try requestedSound(), sourceDurations: source)
+                placed(id)
                 return ["path": url.path, "segmentId": id.uuidString, "start": start, "duration": length] as [String: Any]
             }
             let overlayStart = EditorStore.animationStart(start, outputDuration: duration)
@@ -1932,6 +2576,7 @@ final class AgentBridgeServer {
             guard let timing = store.project.timeline.animationClips.first(where: { $0.id == id })?.timing else {
                 throw BridgeError(message: "Could not resolve the placed motion.")
             }
+            placed(id)
             return ["path": url.path, "clipId": id.uuidString, "start": timing.startTime, "duration": timing.duration] as [String: Any]
         case "html.update":
             guard let html = p["html"] as? String else { throw BridgeError(message: "html is required") }
@@ -1943,7 +2588,9 @@ final class AgentBridgeServer {
                 id = parsed
             } else { id = nil }
             let result = try HTMLMotionEditing.update(id: id, path: p["path"] as? String,
-                html: html, store: store, library: try projectAssets())
+                html: html, store: store, library: try projectAssets(),
+                allowNewLocalSounds: p["allowNewLocalSounds"] as? Bool ?? true)
+            timelineActivity.locateClips(result.affectedClipIDs, in: store, durations: recordingDurations())
             return ["path": result.path, "assetId": result.assetID.uuidString, "unchanged": result.unchanged] as [String: Any]
         case "html.preview":
             guard let path = p["path"] as? String, let workspace = workspaceURL else { throw BridgeError(message: "path is required") }
@@ -1960,7 +2607,13 @@ final class AgentBridgeServer {
             let scale = min(1280 / max(canvas.width, 1), 1280 / max(canvas.height, 1), 1)
             let size = CGSize(width: (canvas.width * scale).rounded(), height: (canvas.height * scale).rounded())
             let baseName = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
-            for time in times.prefix(8) {
+            for (index, time) in times.prefix(8).enumerated() {
+                try Task.checkCancellation()
+                defer {
+                    if let call = AgentOperationLog.callID {
+                        liveProgress?.measured(call, completed: index + 1, total: min(times.count, 8))
+                    }
+                }
                 guard let image = await HTMLMotion.image(path: resolved, properties: overrides, time: time, pixelSize: size) else { continue }
                 let imageBox = SendableCIImageBox(value: image)
                 let out = workspace.appendingPathComponent("preview-\(baseName)-\(String(format: "%.2f", time)).png")
@@ -2006,6 +2659,7 @@ final class AgentBridgeServer {
                         try store.replaceTimeline(with: timeline, actionName: "AI 调整音效")
                     }
                 }
+                placed(id)
                 result["clipId"] = id.uuidString
             }
             return result
@@ -2013,10 +2667,21 @@ final class AgentBridgeServer {
             let source = recordingDurations()
             guard !source.isEmpty else { throw BridgeError(message: "The project media is not ready yet.") }
             let start = min(max(num("start") ?? 0, 0), duration)
-            try await store.insertBlackOnMainTrack(at: start, duration: max(num("duration") ?? 2, 0.2), sourceDurations: source)
+            if let id = try await store.insertBlackOnMainTrack(at: start, duration: max(num("duration") ?? 2, 0.2), sourceDurations: source) {
+                placed(id)
+            }
             return ["ok": true, "start": start]
+        case "marker.add":
+            return try AgentTimelineAccess.addMarker(p, to: store, durations: recordingDurations())
         case "timeline.get":
-            return try timelineDescription()
+            if currentTurn != nil, let call = AgentOperationLog.callID {
+                timelineActivity.surveyed(call: call, revision: store.timelineRevision, duration: duration)
+            }
+            let description = try timelineDescription()
+            if let token = description["revision"] as? String {
+                cutRevisions.remember(token, project: store.project, durations: recordingDurations())
+            }
+            return description
         case "timeline.inspect":
             var ids: Set<UUID>?
             if let value = p["ids"] {
@@ -2025,10 +2690,21 @@ final class AgentBridgeServer {
                 }
                 ids = Set(raw.compactMap(UUID.init(uuidString:)))
             }
-            return try AgentTimelineAccess.inspect(project: store.project, durations: recordingDurations(), ids: ids)
+            let durations = recordingDurations()
+            let result = try AgentTimelineAccess.inspect(project: store.project, durations: durations, ids: ids)
+            if let token = result["revision"] as? String {
+                cutRevisions.remember(token, project: store.project, durations: durations)
+            }
+            if let ids { timelineActivity.locateClips(ids, in: store, durations: durations) }
+            else if currentTurn != nil, let call = AgentOperationLog.callID {
+                timelineActivity.surveyed(call: call, revision: store.timelineRevision, duration: duration)
+            }
+            return result
         case "timeline.update":
             guard let changes = p["changes"] as? [[String: Any]] else { throw BridgeError(message: "changes [{id,patch}] is required.") }
             let original = store.project
+            let ids = Set(changes.compactMap { ($0["id"] as? String).flatMap(UUID.init(uuidString:)) })
+            timelineActivity.locateClips(ids, in: store, durations: recordingDurations(), inspecting: true)
             var videoEnds: [String: Double] = [:]
             for change in changes {
                 guard let id = (change["id"] as? String).flatMap(UUID.init(uuidString:)),
@@ -2042,7 +2718,7 @@ final class AgentBridgeServer {
             guard self.store === store, store.interaction == nil, store.project == original else { throw RecordingImportError.changed }
             let next = try AgentTimelineAccess.updated(project: original, changes: changes, durations: recordingDurations(), videoFileEnds: videoEnds)
             try store.replaceTimeline(with: next, actionName: appLocalized("AI 编辑"))
-            let ids = Set(changes.compactMap { ($0["id"] as? String).flatMap(UUID.init(uuidString:)) })
+            timelineActivity.locateClips(ids, in: store, durations: recordingDurations())
             return try AgentTimelineAccess.inspect(project: store.project, durations: recordingDurations(), ids: ids)
         case "timeline.addSticker":
             guard let path = p["path"] as? String, let start = num("start"), let end = num("end"),
@@ -2060,10 +2736,15 @@ final class AgentBridgeServer {
             t.stickerClips.append(clip)
             t.organizeVisualLayers()
             try store.replaceTimeline(with: t, actionName: appLocalized("添加贴图"))
+            placed(clip.id)
             return ["id": clip.id.uuidString, "value": try AgentTimelineAccess.object(clip)] as [String: Any]
+        case "audio.previewCuts":
+            return try await cutAnalyzedSpeech(p, preview: true)
         case "timeline.cut":
-            if p["analysisId"] != nil || p["wordRanges"] != nil || p["pauses"] != nil || p["pauseGroups"] != nil { return try await cutAnalyzedSpeech(p) }
-            return try await cutRanges(p["ranges"] as? [[String: Any]] ?? [])
+            if p["analysisId"] != nil || p["wordRanges"] != nil || p["pauses"] != nil || p["pauseGroups"] != nil || p["tightenPausesIn"] != nil {
+                return try await cutAnalyzedSpeech(p)
+            }
+            return try await cutRanges(p["ranges"] as? [[String: Any]] ?? [], revision: p["revision"])
         case "timeline.remove":
             guard let rawIDs = p["ids"] as? [String], !rawIDs.isEmpty else {
                 throw BridgeError(message: "ids must be a non-empty array of timeline UUID strings (from timeline_get).")
@@ -2075,6 +2756,7 @@ final class AgentBridgeServer {
                 }
                 parsed.append(id)
             }
+            timelineActivity.locateClips(Set(parsed), in: store, durations: recordingDurations(), inspecting: true)
             return try removeClips(parsed)
         case "pointer.events":
             return pointerEvents(from: num("from"), to: num("to"), kinds: p["kinds"] as? [String] ?? ["click"])
@@ -2103,6 +2785,7 @@ final class AgentBridgeServer {
                 focus: NormalizedPoint(x: min(max(num("x") ?? 0.5, 0), 1), y: min(max(num("y") ?? 0.5, 0), 1)),
                 easing: motion.defaultZoomEasing, enterDuration: transition, exitDuration: transition, target: target)
             try store.insertZoom(clip, actionName: "AI 添加缩放")
+            placed(clip.id)
             return ["id": clip.id.uuidString, "start": clip.startTime, "end": clip.endTime]
         case "motion3d.add":
             guard let rawStart = num("start"), let rawEnd = num("end") else {
@@ -2124,6 +2807,7 @@ final class AgentBridgeServer {
                                          returnDuration: lead),
                 target: target)
             try store.insertScreenMotion(clip, actionName: "AI 添加 3D 运镜")
+            placed(clip.id)
             return ["id": clip.id.uuidString, "start": clip.timing.startTime, "end": clip.timing.endTime]
         case "highlight.add":
             guard let rawStart = num("start"), let rawEnd = num("end") else {
@@ -2144,6 +2828,7 @@ final class AgentBridgeServer {
             var timeline = store.project.timeline
             timeline.mosaicClips.append(clip)
             try store.replaceTimeline(with: timeline, actionName: style == .blur ? "AI 添加柔化" : "AI 添加聚光")
+            placed(clip.id)
             return ["id": clip.id.uuidString]
         case "settings.get":
             return try settingsJSON()
@@ -2154,48 +2839,41 @@ final class AgentBridgeServer {
             return Self.appHelp(topic: p["topic"] as? String)
         case "canvas.snapshot":
             return try await canvasSnapshot(p)
+        case "canvas.review":
+            return try await canvasReview(p)
         case "audio.transcribe":
-            let analysis = try await analyzeSpeech(language: p["language"] as? String, refresh: p["refresh"] as? Bool ?? false)
-            let transcript = analysis.transcript
-            func r(_ t: Double) -> Double { (t * 100).rounded() / 100 }
-            return [
-                "analysisId": analysis.id,
-                "videoFrameRate": store.project.exportSettings.frameRate.rawValue,
-                "subtitleAlignment": analysis.subtitleAlignment.description(raw: transcript.words),
-                "phrases": transcript.segments.map {
-                    ["start": r($0.start), "end": r($0.end), "text": $0.text, "from": $0.firstWord, "to": $0.lastWord] as [String: Any]
-                },
-                "words": transcript.words.enumerated().map { index, word in
-                    var row: [String: Any] = ["i": index, "s": r(word.start), "e": r(word.end), "t": word.text]
-                    let caption = analysis.subtitleAlignment.captionWording[index]
-                    if caption != (word.displayText ?? word.text) {
-                        row["captionText"] = caption.trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
-                    return row
-                },
-                "next": "For captions, use subtitles_set_from_words with from/to. Start a new cue at every subtitleAlignment.breakBeforeWords ID and translate each range separately. Omit text by default to keep spoken colloquial wording and word order; only pass text for minimal ASR fixes (homophones, proper nouns, English casing, numbers), restoring meaningful exclamations, or fixing genuine ambiguity—do NOT polish into written prose. Translate captionText when present instead of raw t; skip meaningless filler-only cues. For speech editing use audio_analyze_edits for waveform evidence and cut candidates.",
-            ] as [String: Any]
+            let mode = try SpeechInputMode.parse(p["speechInput"])
+            let analysis = try await analyzeSpeech(p, mode: mode)
+            var page = try analysis.captionPage(fromWord: p["fromWord"], frameRate: store.project.exportSettings.frameRate.rawValue)
+            if let rows = page["words"] as? [[String: Any]], let first = rows.first?["i"] as? Int,
+               let last = rows.last?["i"] as? Int {
+                timelineActivity.resolve([.init(start: analysis.transcript.words[first].start,
+                    end: min(analysis.duration, analysis.transcript.words[last].end))])
+            }
+            page["speechInput"] = mode.rawValue
+            return page
         case "audio.analyzeEdits":
-            let analysis = try await analyzeSpeech(language: p["language"] as? String, refresh: p["refresh"] as? Bool ?? false)
+            let mode = try SpeechInputMode.parse(p["speechInput"])
+            let analysis = try await analyzeSpeech(p, mode: mode)
             let from = num("from") ?? 0
             let requestedEnd = num("to") ?? min(from + 180, analysis.duration)
             guard from.isFinite, requestedEnd.isFinite, from >= 0, from < analysis.duration, requestedEnd > from else {
                 throw BridgeError(message: "from/to must be a positive output-time window within the program.")
             }
-            let end = min(requestedEnd, from + 300, analysis.duration)
-            var result = analysis.description(from: from, to: end, includeWords: p["includeWords"] as? Bool ?? false,
-                                              includeWaveform: p["includeWaveform"] as? Bool ?? false,
-                                              frameRate: store.project.exportSettings.frameRate.rawValue)
-            result["footage"] = AgentTimelineAccess.footage(project: store.project, durations: recordingDurations(),
-                                                           from: from, to: end)
-            return result
+            let review = p["speechReview"] as? Bool ?? false
+            let limit = min(requestedEnd, from + (review ? 90 : 300), analysis.duration)
+            let query = AgentSpeechPages.Query(analysis: analysis.id, from: from, limit: limit,
+                frameRate: store.project.exportSettings.frameRate.rawValue, review: review,
+                words: p["includeWords"] as? Bool ?? false, waveform: p["includeWaveform"] as? Bool ?? false)
+            return try await reviewSpeech(analysis, mode: mode, store: store, query: query,
+                                          includeScreen: p["includeVisualActivity"] as? Bool ?? review)
         case "subtitles.fromWords":
             guard let transcript = lastTranscript, !transcript.words.isEmpty else {
                 throw BridgeError(message: "Call audio_transcribe first: lines are timed from its words.")
             }
             guard let cached = speechAnalysis,
                   transcriptSequence?.withoutSceneStyles == store.project.timeline.sourceSequence.withoutSceneStyles,
-                  try speechContext(store: store, language: cached.context.language) == cached.context,
+                  try speechContext(store: store, language: cached.context.language, mode: cached.context.mode) == cached.context,
                   p["analysisId"] == nil || p["analysisId"] as? String == cached.analysis.id else {
                 throw BridgeError(message: "The transcript does not match the current audio. Transcribe the current program before using word IDs.")
             }
@@ -2225,24 +2903,37 @@ final class AgentBridgeServer {
                 for key in ["start", "end"] where item[key] != nil && !(item[key] is NSNumber) {
                     throw BridgeError(message: "cue \(index): \(key) must be an output time in seconds.")
                 }
-                if let hold = item["holdToNext"], !(hold is Bool) {
-                    throw BridgeError(message: "cue \(index): holdToNext must be a boolean.")
+                for key in ["holdToNext", "keepInterjection"] {
+                    if let flag = item[key], !(flag is Bool) {
+                        throw BridgeError(message: "cue \(index): \(key) must be a boolean.")
+                    }
                 }
                 lines.append(WordLine(from: from, to: to, text: text,
                     secondary: (item["secondary"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                     start: (item["start"] as? NSNumber)?.doubleValue,
                     end: (item["end"] as? NSNumber)?.doubleValue,
-                    holdToNext: item["holdToNext"] as? Bool))
+                    holdToNext: item["holdToNext"] as? Bool,
+                    keepInterjection: item["keepInterjection"] as? Bool ?? false))
                 previousTo = to
             }
             let alignment = cached.analysis.subtitleAlignment
             lines = try Self.splitAtSpeechPauses(lines, alignment: alignment)
-            let timedCues = Self.timed(lines, words: words, alignment: alignment)
+            let timedCues = Self.timed(lines, words: words, alignment: alignment, programDuration: duration)
             let cues = timedCues.filter { !$0.text.isEmpty }
             try Self.validateSubtitleTimes(cues, duration: duration)
+            timelineActivity.resolve(cues.map { .init(start: $0.timing.startTime, end: $0.timing.endTime) })
             try store.replaceSubtitles(cues, actionName: "AI 生成字幕")
+            timelineActivity.committed(revision: store.timelineRevision)
             let covered = Set(lines.flatMap { Array($0.from...$0.to) })
             let uncovered = words.indices.filter { !covered.contains($0) && SpeechEditAnalysis.isSpoken(alignment.captionWording[$0]) }
+            let uncertain = Set(alignment.unresolvedWords + alignment.lowEnergyWords)
+            let onsetReview = zip(lines, timedCues).compactMap { line, cue -> [String: Any]? in
+                guard !cue.text.isEmpty,
+                      let first = (line.from...line.to).first(where: { SpeechEditAnalysis.isSpoken(alignment.captionWording[$0]) }),
+                      uncertain.contains(first) else { return nil }
+                return ["id": cue.id.uuidString, "firstWord": first, "text": cue.text,
+                        "start": cue.timing.startTime, "recognizerEnd": words[first].end]
+            }
             let frameRate = store.project.exportSettings.frameRate.rawValue
             let gaps = cues.indices.dropFirst().compactMap { i -> [String: Any]? in
                 let previous = cues[i - 1], next = cues[i]
@@ -2256,12 +2947,12 @@ final class AgentBridgeServer {
                 guard let reason = SubtitleText.segmentationReview(cue.text) else { return nil }
                 return ["id": cue.id.uuidString, "from": line.from, "to": line.to, "text": cue.text, "reason": reason]
             }
-            return ["count": cues.count, "analysisId": cached.analysis.id, "segmentationReview": review,
+            return ["count": cues.count, "analysisId": cached.analysis.id, "segmentationReview": review, "onsetReview": onsetReview,
                     "omittedEmptyCues": timedCues.count - cues.count,
                     "uncoveredWords": uncovered, "alignment": alignment.description(raw: words),
                     "videoFrameRate": frameRate, "gaps": gaps,
                     "cueTimes": cues.map { ["id": $0.id.uuidString, "start": $0.timing.startTime, "end": $0.timing.endTime, "text": $0.text] as [String: Any] },
-                    "note": "Cue edges retain waveform-supported alignment. holdToNext extends only the previous cue to the next spoken onset across any gap. Explicit end takes priority. Next starts and audio are unchanged."] as [String: Any]
+                    "note": "Short lines receive reading time before remaining gaps up to 0.20 s are bridged. Explicit end or holdToNext=false disables automatic extension. Starts and audio are unchanged."] as [String: Any]
 
         case "subtitles.alignToSpeech":
             guard let prepared = playback?.preparedMedia,
@@ -2270,23 +2961,25 @@ final class AgentBridgeServer {
             }
             let original = store.project
             let originalCues = original.timeline.subtitleCues
+            let mode = try SpeechInputMode.parse(p["speechInput"])
+            timelineActivity.resolve(originalCues.map { .init(start: $0.timing.startTime, end: $0.timing.endTime) })
             let speech: SpeechActivity
-            if let cached = speechAnalysis,
-               (try? speechContext(store: store, language: cached.context.language)) == cached.context {
+            if let cached = speechAnalysis, cached.context.mode == mode,
+               (try? speechContext(store: store, language: cached.context.language, mode: mode)) == cached.context {
                 speech = cached.analysis.acoustics.activity
             } else {
-                let media = prepared.composition
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent("dogsc-voice-\(UUID().uuidString).m4a")
-                defer { try? FileManager.default.removeItem(at: url) }
-                try await AudioOnlyExportPipeline(media: media, outputURL: url, project: store.project,
-                                                  voiceOnly: true, progressHandler: nil).run()
-                speech = try await Task.detached(priority: .userInitiated) { try SpeechActivity.measure(url: url) }.value
+                let input = SpeechAnalysisInput(media: prepared.composition, project: original, mode: mode)
+                let pcm = try await input.render()
+                defer { withExtendedLifetime(pcm) {} }
+                speech = try await Task.detached(priority: .userInitiated) { try SpeechActivity.measure(url: pcm.url) }.value
             }
             guard self.store === store, store.interaction == nil, store.project == original else {
                 throw BridgeError(message: "The project or captions changed during speech analysis; nothing was written.")
             }
             let cues = Self.settled(originalCues, speech: speech)
+            timelineActivity.resolve(cues.map { .init(start: $0.timing.startTime, end: $0.timing.endTime) })
             try store.replaceSubtitles(cues, actionName: "字幕对齐语音")
+            timelineActivity.committed(revision: store.timelineRevision)
             return ["count": cues.count] as [String: Any]
         default:
             throw BridgeError(message: "Unknown method \(method). Call 'methods' for the list.")

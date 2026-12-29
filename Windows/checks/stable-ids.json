@@ -1,0 +1,169 @@
+{
+  "keys": [
+    [
+      "空格",
+      "播放 / 暂停"
+    ],
+    [
+      "← / →",
+      "向前 / 向后移动 1 帧"
+    ],
+    [
+      "Shift + ← / →",
+      "向前 / 向后移动 5 帧"
+    ],
+    [
+      "悬停时间线",
+      "预览所指帧，不移动播放头"
+    ],
+    [
+      "拖动总览条",
+      "快速定位播放头与可视范围"
+    ],
+    [
+      "滚轮 / 捏合",
+      "以指针为锚缩放时间线"
+    ],
+    [
+      "S",
+      "在播放头分割选中动画；未选动画时分割主片段"
+    ],
+    [
+      "Q",
+      "修剪动画起点；未选动画时波纹删除前段"
+    ],
+    [
+      "W",
+      "修剪动画终点；未选动画时波纹删除后段"
+    ],
+    [
+      "D / Delete",
+      "删除当前选中项"
+    ],
+    [
+      "⇧ / ⌘ 点击主片段",
+      "连续选择 / 增减选择主片段"
+    ],
+    [
+      "⌥ 点击主片段",
+      "在点击处直接切分"
+    ],
+    [
+      "悬停剪切缝",
+      "合并或还原该处剪切"
+    ],
+    [
+      "⌘C / ⌘V",
+      "复制效果片段 / 在鼠标所指位置粘贴副本"
+    ],
+    [
+      "⌘⇧V",
+      "向选中的同类组件粘贴属性，保留位置与时长"
+    ],
+    [
+      "拖动缩放轨空白",
+      "创建缩放片段"
+    ],
+    [
+      "拖动运动轨空白",
+      "创建屏幕 3D / 摄像运动"
+    ],
+    [
+      "双击同步轨空白",
+      "添加摄像头同步点"
+    ],
+    [
+      "⌘Z",
+      "撤销"
+    ],
+    [
+      "⌘⇧Z",
+      "重做"
+    ],
+    [
+      "⌘O",
+      "打开项目"
+    ],
+    [
+      "⌘E",
+      "导出成片"
+    ],
+    [
+      "⌥X",
+      "导出选中的主片段范围"
+    ],
+    [
+      "⌥⌘L",
+      "显示 / 隐藏素材面板"
+    ],
+    [
+      "⌥⌘I",
+      "导入录屏项目"
+    ],
+    [
+      "⌘/",
+      "快捷键速查"
+    ],
+    [
+      "⌘K",
+      "让 AI 修改…"
+    ],
+    [
+      "⌘[",
+      "返回全片设置"
+    ],
+    [
+      "⌘V（画布）",
+      "粘贴剪贴板图片为贴图"
+    ],
+    [
+      "双击分栏柄",
+      "恢复面板默认尺寸"
+    ],
+    [
+      "Esc",
+      "取消裁切 / 中止时间线拖动"
+    ]
+  ],
+  "tools": [
+    "project_summary",
+    "media_list",
+    "media_import",
+    "image_download",
+    "sound_download",
+    "timeline_add_audio",
+    "timeline_add_video",
+    "subtitles_get",
+    "subtitles_update_text",
+    "subtitles_set",
+    "subtitles_style",
+    "template_read",
+    "html_create",
+    "html_update",
+    "html_preview",
+    "sound_create",
+    "timeline_insert_black",
+    "timeline_get",
+    "timeline_inspect",
+    "timeline_update",
+    "timeline_add_sticker",
+    "timeline_cut",
+    "timeline_remove",
+    "pointer_events",
+    "zoom_add",
+    "motion3d_add",
+    "highlight_add",
+    "settings_get",
+    "settings_set",
+    "app_help",
+    "canvas_snapshot",
+    "audio_transcribe",
+    "audio_analyze_edits",
+    "subtitles_set_from_words",
+    "subtitles_align_to_speech",
+    "audio_export",
+    "audio_preview_cuts",
+    "marker_add",
+    "canvas_review"
+  ]
+}

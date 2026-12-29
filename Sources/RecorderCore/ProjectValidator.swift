@@ -126,6 +126,9 @@ public enum ProjectValidator {
         if let screenMotion = style.defaultScreenMotion, !screenMotion.isValid {
             throw ProjectValidationError.invalidMotion(reason: "新屏幕 3D 动画的参数无法稳定求值。")
         }
+        guard style.lens.isValid else {
+            throw ProjectValidationError.invalidMotion(reason: "运镜的跟随阈值、效果强度或景深角度超出范围。")
+        }
         guard finite(style.screenSpringMass, in: 0.01...20),
               finite(style.screenSpringStiffness, in: 1...5_000),
               finite(style.screenSpringDamping, in: 0.1...1_000),
@@ -155,6 +158,11 @@ public enum ProjectValidator {
     }
 
     public static func validate(_ timeline: ProjectTimeline) throws {
+        if let lens = timeline.shotCreationLens {
+            guard lens.isValid, let fields = lens.overrides, fields.isSubset(of: [.focus, .vignette]) else {
+                throw ProjectValidationError.invalidMotion(reason: "新运镜的景深或暗角设置无效。")
+            }
+        }
         do {
             try ProjectTimelineEditing.validate(timeline)
         } catch let error as ProjectTimelineEditingError {

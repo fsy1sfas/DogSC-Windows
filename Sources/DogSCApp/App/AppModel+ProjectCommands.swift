@@ -5,7 +5,6 @@ import CoreGraphics
 import Foundation
 import OSLog
 import RecorderCore
-import ScreenCaptureKit
 import UniformTypeIdentifiers
 
 private let projectOpenLogger = Logger(
@@ -78,7 +77,7 @@ extension AppModel {
 
     /// Choosing Edit is the only completion-card action that creates the
     /// editor. Media and the project already crossed the stop/save boundary.
-    func editCompletedRecording() {
+    func editCompletedRecording(at position: TimeInterval = 0, duration: TimeInterval = 0) {
         guard phase == .recordingComplete,
               !isResolvingCompletedRecording,
               !AppDialogPresenter.isPresenting,
@@ -92,10 +91,18 @@ extension AppModel {
                 guard await WindowCoordinator.closeRecordingProjectEditorForReplacement(),
                       phase == .recordingComplete,
                       currentSession?.packageURL == sessionURL else { return }
-                recorderTransitionStage = .openingEditor
-                phase = .editor
+                openTake(at: position, duration: duration)
             }
             return
+        }
+        openTake(at: position, duration: duration)
+    }
+
+    private func openTake(at position: TimeInterval, duration: TimeInterval) {
+        // Review plays the original recording. Transfer its timestamp only
+        // when it is also an editor time, after any replacement has succeeded.
+        if let package = currentSession?.packageURL, case .fullRecording = project.timeline.sourceSequence {
+            playheadHistory.entry(for: package, createdAt: project.createdAt).remember(position, duration: duration)
         }
         recorderTransitionStage = .openingEditor
         phase = .editor
@@ -118,7 +125,7 @@ extension AppModel {
         return await persistCompletedRecording(resumingLiveInputs: false)
     }
 
-    func requestCloseProject() {
+    func requestCloseProject(returningTo override: EditorLanding? = nil) {
         if phase == .recordingComplete {
             Task { @MainActor [weak self] in
                 await self?.requestCloseCompletedRecording()
@@ -126,8 +133,9 @@ extension AppModel {
             return
         }
         guard phase == .editor else { return }
+        let landing = override ?? editorLanding
         guard currentSession != nil else {
-            closeProject()
+            closeProject(returningTo: landing)
             return
         }
         if offersDiscardForUntouchedRecording,
@@ -147,8 +155,8 @@ extension AppModel {
                 guard let self, self.phase == .editor,
                       self.currentSession?.packageURL == sessionURL else { return }
                 switch response.actionID {
-                case "keep": self.closePersistedProjectWithoutLocationPrompt()
-                case "delete": self.deleteCurrentProjectAndClose()
+                case "keep": self.closePersistedProjectWithoutLocationPrompt(returningTo: landing)
+                case "delete": self.deleteCurrentProjectAndClose(returningTo: landing)
                 default: break
                 }
             }
@@ -156,7 +164,7 @@ extension AppModel {
         }
 
         if isCurrentProjectSaved {
-            flushCurrentProjectAndClose()
+            flushCurrentProjectAndClose(returningTo: landing)
             return
         }
 
@@ -170,7 +178,7 @@ extension AppModel {
                 for: project,
                 session: session
            ) {
-            saveCurrentProject(to: destination, closeAfterSave: true)
+            saveCurrentProjectAndClose(to: destination, returningTo: landing)
             return
         }
 
@@ -193,9 +201,9 @@ extension AppModel {
                 Task { @MainActor [weak self] in
                     guard let self, let destination = await self.chooseProjectSaveDestination(),
                           self.phase == .editor, self.currentSession?.packageURL == sessionURL else { return }
-                    self.saveCurrentProject(to: destination, closeAfterSave: true)
+                    self.saveCurrentProjectAndClose(to: destination, returningTo: landing)
                 }
-            case "delete": self.deleteCurrentProjectAndClose()
+            case "delete": self.deleteCurrentProjectAndClose(returningTo: landing)
             default: break
             }
         }
@@ -203,24 +211,16 @@ extension AppModel {
 
     func requestDeleteCurrentProject() {
         guard phase == .editor, let sessionURL = currentSession?.packageURL else { return }
-        AppDialogPresenter.present(AppDialog(
-            title: "删除这个项目？",
-            message: "项目和其中的录制素材将移到废纸篓，需要时可从废纸篓恢复。",
-            symbol: "trash", itemTitle: project.title,
-            actions: [
-                .init(id: "cancel", title: "取消", role: .cancel),
-                .init(id: "delete", title: "移到废纸篓", role: .destructive)
-            ]
-        )) { [weak self] response in
+        AppDialogPresenter.present(.projectDeletion(project.title)) { [weak self] response in
             guard let self, response.actionID == "delete", self.phase == .editor,
                   self.currentSession?.packageURL == sessionURL else { return }
-            self.deleteCurrentProjectAndClose()
+            self.deleteCurrentProjectAndClose(returningTo: self.editorLanding)
         }
     }
 
-    private func closePersistedProjectWithoutLocationPrompt() {
+    private func closePersistedProjectWithoutLocationPrompt(returningTo landing: EditorLanding) {
         if isCurrentProjectSaved {
-            flushCurrentProjectAndClose()
+            flushCurrentProjectAndClose(returningTo: landing)
             return
         }
         guard let session = currentSession,
@@ -231,7 +231,7 @@ extension AppModel {
             errorMessage = "无法解析默认项目保存位置。"
             return
         }
-        saveCurrentProject(to: destination, closeAfterSave: true)
+        saveCurrentProjectAndClose(to: destination, returningTo: landing)
     }
 
     /// Title submission flushes the updated project and renames the package in
@@ -255,7 +255,6 @@ extension AppModel {
                 if movedURL.standardizedFileURL.path != currentURL.standardizedFileURL.path {
                     ProjectStore.recordMovedRecentProject(from: currentURL, to: movedURL)
                     relocateEditorMedia(for: project, to: moved.session)
-                    ProjectFiles.setPackage(movedURL)
                     refreshRecentProjects()
                 }
             } catch {
@@ -284,16 +283,13 @@ extension AppModel {
         }
     }
 
-    func closeProject(resumingLiveInputs: Bool = true) {
+    func closeProject(resumingLiveInputs: Bool = true, returningTo landing: EditorLanding = .recorder) {
         guard currentSession == nil else {
             errorMessage = "项目保存或关闭屏障尚未完成。"
             return
         }
         cancelPendingRecordingRestart()
         captureSetup.stopPresentation()
-        EditorStylePresetStore.rememberLastUsedStyle(from: project)
-        let previousAudio = project.audio
-        let previousExportSettings = project.exportSettings
         recoveryHeartbeatTask?.cancel()
         recoveryHeartbeatTask = nil
         recordingURL = nil
@@ -307,24 +303,21 @@ extension AppModel {
         recorderTransitionStage = .idle
         offersDiscardForUntouchedRecording = false
         currentRecordingHasEditorChanges = false
-        let nextRecordingBaseline = RecorderProject(
-            capture: configuration,
-            audio: previousAudio,
-            exportSettings: previousExportSettings
-        )
-        // An explicit scene default includes crop. Implicit last-used styling
-        // remains source-safe, matching the cold-launch choice.
-        project = EditorStylePresetStore.applyingLastUsedStyle(to: nextRecordingBaseline)
+        project = EditorStylePresetStore.newRecording(capture: configuration)
         captureSetup.reset()
-        if resumingLiveInputs { resumeLiveInputIndicatorsForSetup() }
+        editorLanding = .recorder
+        deferredInputResume = resumingLiveInputs && landing == .home
+        if resumingLiveInputs && !deferredInputResume { resumeLiveInputIndicatorsForSetup() }
         phase = .setup
-        refreshRecentProjects()
+        if landing == .home { WindowCoordinator.showRecorderHome(returningFrom: self) }
+        else { refreshRecentProjects() }
     }
 
     /// Recording suspends camera preview and microphone metering. Returning
     /// to setup must restart them, otherwise the level bar stays dead until
     /// the user manually re-selects the microphone.
     func resumeLiveInputIndicatorsForSetup() {
+        deferredInputResume = false
         guard purpose == .recording else { return }
         // start() is idempotent and refreshes the catalog immediately after an
         // editor-only suspension. This avoids retaining device observers while
@@ -333,7 +326,13 @@ extension AppModel {
         applyRecordingSurfaceDefaults()
         applySavedSystemAudioPreference()
         applySavedMicrophonePreferenceForSetup(clearingError: false)
-        if configuration.recordsCamera,
+        resumeConfiguredIndicators(restartCamera: true)
+    }
+
+    private func resumeConfiguredIndicators(restartCamera: Bool) {
+        // Finishing a take can stop the preview without clearing its completed
+        // startup task. A mere catalog refresh must not restart a live preview.
+        if configuration.recordsCamera, restartCamera || cameraPreviewTask == nil,
            let cameraID = configuration.cameraDeviceID,
            let device = availableCameras.first(where: { $0.id == cameraID }) {
             selectCamera(device, clearingError: false)
@@ -579,11 +578,12 @@ extension AppModel {
         openPrivacySettings(section: "Privacy_Microphone")
     }
 
-    private func openPrivacySettings(section: String) {
+    @discardableResult
+    private func openPrivacySettings(section: String) -> Bool {
         guard let url = URL(
             string: "x-apple.systempreferences:com.apple.preference.security?\(section)"
-        ) else { return }
-        NSWorkspace.shared.open(url)
+        ) else { return false }
+        return NSWorkspace.shared.open(url)
     }
 
     func requestOpenProject(at packageURL: URL) {
@@ -617,6 +617,7 @@ extension AppModel {
         for project: RecorderProject,
         to session: RecordingSession
     ) {
+        ProjectFiles.setPackage(session.packageURL)
         recordingURL = ProjectStore.resolve(
             relativePath: project.media?.screen.relativePath,
             session: session
@@ -637,6 +638,7 @@ extension AppModel {
         projectToFlush: RecorderProject?
     ) {
         guard projectOpenTask == nil else { return }
+        let fromHome = phase == .setup && WindowCoordinator.isOnWelcomePage(self)
         recorderTransitionStage = .openingEditor
         phase = .finishing
         projectOpenTask = Task { @MainActor [weak self] in
@@ -676,12 +678,9 @@ extension AppModel {
                 }
                 milestone("snapshot loaded")
                 try Task.checkCancellation()
-                let recorderSettleTime = WindowCoordinator.recorderTransitionSettleTime
-                if recorderSettleTime > 0 {
-                    try await Task.sleep(for: .seconds(recorderSettleTime))
-                    milestone("settle wait \(recorderSettleTime)s")
-                }
-                try applyProjectOpenSnapshot(loaded)
+                ProjectStore.registerRecentProject(loaded.normalizedURL)
+                applyProjectOpenSnapshot(loaded)
+                if fromHome { editorLanding = .home }
                 milestone("project applied")
                 recorderTransitionStage = .idle
             } catch is CancellationError {
@@ -690,30 +689,67 @@ extension AppModel {
                 projectOpenLogger.error(
                     "project open failed url=\(packageURL.path, privacy: .private) error=\(String(reflecting: error), privacy: .public)"
                 )
-                errorMessage = appErrorDescription(error)
-                resumeLiveInputIndicatorsForSetup()
+                // While Home is up, the recording panel is hidden. Anchor
+                // failures to the visible window, with a path to another file.
+                let message = ProjectOpenSnapshot.failureDescription(error)
+                let keepHome = fromHome && WindowCoordinator.isOnWelcomePage(self)
+                editorLanding = .recorder
+                if keepHome { deferredInputResume = true }
+                else { resumeLiveInputIndicatorsForSetup() }
                 recorderTransitionStage = .idle
                 phase = .setup
+                if error is RecordingRecoveryError, purpose == .recording {
+                    presentRecoveryFailure(at: packageURL)
+                } else if !WindowCoordinator.showWelcomeOpenError(message, url: packageURL, for: self) {
+                    errorMessage = message
+                }
             }
         }
     }
 
-    private func applyProjectOpenSnapshot(
-        _ loaded: ProjectOpenSnapshot
-    ) throws {
-        ProjectStore.registerRecentProject(loaded.normalizedURL)
+    private func presentRecoveryFailure(at url: URL) {
+        let package = url.lastPathComponent == "project.json" ? url.deletingLastPathComponent() : url
+        let candidates = recoverableProjects
+        let next: URL?
+        if candidates.count > 1, let index = candidates.firstIndex(where: {
+            $0.standardizedFileURL == package.standardizedFileURL
+        }) {
+            next = candidates[(index + 1) % candidates.count]
+        } else {
+            next = candidates.first { $0.standardizedFileURL != package.standardizedFileURL }
+        }
+        var actions: [AppDialog.Action] = [
+            .init(id: "cancel", title: "取消", role: .cancel),
+            .init(id: "reveal", title: "在访达中显示")
+        ]
+        if next != nil { actions.append(.init(id: "next", title: "恢复其他录制")) }
+        actions.append(.init(id: "retry", title: "重试", role: .primary))
+        AppDialogPresenter.present(AppDialog(
+            title: "暂时无法恢复录制",
+            message: RecordingRecoveryError.unreadableRecording.localizedDescription,
+            symbol: "exclamationmark.triangle", itemTitle: package.lastPathComponent, actions: actions
+        )) { [weak self] response in
+            guard let self, phase == .setup else { return }
+            switch response.actionID {
+            case "reveal": NSWorkspace.shared.activateFileViewerSelecting([package])
+            case "retry": requestOpenProject(at: package)
+            case "next":
+                if let next { requestOpenProject(at: next) }
+            default: break
+            }
+        }
+    }
+
+    func applyProjectOpenSnapshot(_ loaded: ProjectOpenSnapshot) {
         workspace.activate(
             session: loaded.session,
             isSaved: loaded.isSaved
         )
+        // project.capture describes the recorded media. The next take keeps
+        // the live setup, including devices the user explicitly switched off.
         project = loaded.project
         offersDiscardForUntouchedRecording = false
         currentRecordingHasEditorChanges = false
-        // REC-003: opening an old editing project must not silently switch the
-        // next live recording back to its historical/missing codec.
-        var nextCaptureConfiguration = loaded.project.capture
-        nextCaptureConfiguration.captureCodec = captureSetup.configuration.captureCodec
-        captureSetup.replaceConfiguration(nextCaptureConfiguration)
         recordingURL = loaded.recordingURL
         cameraRecordingURL = loaded.cameraRecordingURL
         microphoneRecordingURL = loaded.microphoneRecordingURL
@@ -724,14 +760,15 @@ extension AppModel {
         exporter.resetResultForNewEditorSession()
         editorSessionID = UUID()
         phase = .editor
-        if loaded.wasInterrupted, recordingURL != nil {
-            try ProjectStore.writeRecoveryManifest(
-                state: "recovered",
-                session: loaded.session,
-                frameRate: loaded.project.capture.captureFrameRate,
-                screenRelativePath: loaded.project.media?.screen.relativePath
-                    ?? "media/screen-0001.mp4"
-            )
+        if let verified = loaded.verifiedRecovery {
+            do {
+                try ProjectStore.markRecovered(session: loaded.session, verified: verified)
+            } catch {
+                // The project is already active. Keep it open and leave the
+                // recovery entry intact if the journal cannot be updated.
+                let notice = appLocalized("项目已打开，但恢复记录未能更新。请另存项目并检查录制画面。")
+                errorMessage = [errorMessage, notice].compactMap { $0 }.joined(separator: " ")
+            }
         }
         refreshRecentProjects()
     }
@@ -765,16 +802,53 @@ extension AppModel {
         }
     }
 
-    func selectCaptureSource(_ source: RecorderSourceMode) {
+    /// The wheel is passive. Camera access starts only after an explicit
+    /// request to see the live view. The studio owns its own record key.
+    func confirmRecorderChoice(_ choice: CaptureSource) {
+        guard phase == .setup, !cameraStudioIsPresented else { return }
+        if choice == .cameraOnly {
+            RecorderPopoverPresenter.shared.dismissAndPerform { [weak self] in self?.openCameraStudio() }
+        } else if let picker = choice.pickerMode {
+            selectCaptureSource(picker)
+        }
+    }
+
+    func selectCaptureSource(_ source: RecorderSourceMode, intent: CaptureSelectionIntent = .record) {
         cancelPendingRecordingRestart()
         guard phase == .setup else { return }
         RecorderPopoverPresenter.shared.dismiss()
+        if source.captureSource.capturesDesktop, !checkRecordingBuild() { return }
         guard hasRequiredRecordingPermissions else {
             captureSetup.stopPresentation()
             beginRequiredPermissionOnboardingIfNeeded()
             return
         }
-        captureSetup.selectSource(source)
+        captureSetup.selectSource(source, intent: intent)
+    }
+
+    func checkRecordingBuild() -> Bool {
+        guard RunningAppBuild.current.checkForReplacement() else { return true }
+        captureSetup.stopPresentation()
+        errorMessage = ScreenCaptureAccessIssue.replacedBuild.localizedDescription
+        return false
+    }
+
+    func openUpdatedRecorder() {
+        guard purpose == .recording, phase == .setup, RunningAppBuild.current.wasReplaced else { return }
+        Task { @MainActor [weak self] in
+            guard let self, phase == .setup else { return }
+            do {
+                try await RunningAppBuild.current.openReplacement()
+                // Close only an idle, obsolete recorder. Any open editor,
+                // unsaved session or background job stays with its owner.
+                guard phase == .setup, !cameraStudioIsPresented, currentSession == nil,
+                      !WindowCoordinator.hasRecordingProjectEditor, !AgentChatModel.shared.needsTerminationWait,
+                      !isMediaExchangeRunning else { return }
+                NSApp.terminate(nil)
+            } catch {
+                errorMessage = appLocalized("无法打开新版。请保存项目，退出旧版后重新打开 DogSC。")
+            }
+        }
     }
 
     func refreshCaptureReadiness() {
@@ -782,6 +856,8 @@ extension AppModel {
     }
 
     func refreshRequiredRecordingPermissions() {
+        // An obsolete process must not reset onboarding shared by the new app.
+        guard !RunningAppBuild.current.checkForReplacement() else { return }
         captureSetup.refreshReadiness()
         let accessibilityGranted = AXIsProcessTrusted()
         if hasAccessibilityPermission != accessibilityGranted {
@@ -825,7 +901,7 @@ extension AppModel {
     /// modal. The first-run page owns cadence; returning from System Settings
     /// and its one-second idle loop both converge on this same verification.
     func verifyRequiredRecordingPermissions() async {
-        guard phase == .setup, !isCheckingRequiredPermissions else { return }
+        guard phase == .setup, !isCheckingRequiredPermissions, !RunningAppBuild.current.wasReplaced else { return }
         captureSetup.refreshReadiness()
         let accessibilityGranted = AXIsProcessTrusted()
         if hasAccessibilityPermission != accessibilityGranted {
@@ -842,29 +918,34 @@ extension AppModel {
         isCheckingRequiredPermissions = true
         defer { isCheckingRequiredPermissions = false }
         do {
-            _ = try await SCShareableContent.excludingDesktopWindows(
-                false,
+            _ = try await ScreenCaptureAccess.content(
+                excludingDesktopWindows: false,
                 onScreenWindowsOnly: true
             )
             hasVerifiedScreenRecordingPermission = true
         } catch {
+            guard !RunningAppBuild.current.wasReplaced, !Task.isCancelled else { return }
             hasVerifiedScreenRecordingPermission = false
-            setRequiredPermissionOnboardingCompleted(false)
+            if (error as? ScreenCaptureAccessIssue) == .notAuthorized {
+                setRequiredPermissionOnboardingCompleted(false)
+            }
         }
     }
 
+    @discardableResult
     func openRequiredPermissionSettings(
         _ permission: RequiredRecordingPermissionKind
-    ) {
-        guard phase == .setup else { return }
+    ) -> Bool {
+        guard phase == .setup else { return false }
         errorMessage = nil
         captureSetup.stopPresentation()
         WindowCoordinator.endCaptureSourceSelection(restoringRecorder: false)
         // This button has one job: open the exact settings page. Calling the
         // TCC request API here as well presents a second native alert over
         // System Settings and leaves two competing authorization paths.
-        openPrivacySettings(section: permission.settingsSection)
+        guard openPrivacySettings(section: permission.settingsSection) else { return false }
         WindowCoordinator.showPermissionDragAssistant(for: permission)
+        return true
     }
 
     func finishRequiredPermissionOnboarding() {
@@ -884,8 +965,8 @@ extension AppModel {
 
     func refreshCaptureDevicesInBackground() {
         captureCatalogTask?.cancel()
-        captureCatalogTask = Task { @MainActor [weak self] in
-            let snapshot = await CaptureDeviceCatalog.snapshotForUI()
+        captureCatalogTask = Task { @MainActor [weak self, captureSetup] in
+            let snapshot = await captureSetup.inputDevices()
             guard !Task.isCancelled, let self else { return }
             self.applyCaptureDeviceCatalog(snapshot)
         }
@@ -968,6 +1049,7 @@ extension AppModel {
 
     func openCameraStudio() {
         guard purpose == .recording, phase == .setup, !cameraStudioIsPresented else { return }
+        if deferredInputResume { resumeLiveInputIndicatorsForSetup() }
         cameraBeforeStudio = availableCameras.first { $0.id == configuration.cameraDeviceID }
         resolutionBeforeStudio = configuration.cameraCaptureResolution
         cameraStudioIsPresented = true
@@ -1081,7 +1163,7 @@ extension AppModel {
             enabled,
             forKey: CaptureDevicePreferenceKey.microphoneEnabled
         )
-        guard phase == .setup else { return }
+        guard phase == .setup, !deferredInputResume else { return }
         applySavedMicrophonePreferenceForSetup()
     }
 
@@ -1096,7 +1178,7 @@ extension AppModel {
         )
         if let scope {
             defaults.set(
-                appLocalized(scope.rawValue),
+                scope.rawValue,
                 forKey: CaptureDevicePreferenceKey.systemAudioScope
             )
         }
@@ -1126,23 +1208,19 @@ extension AppModel {
             }
             return
         }
-        if configuration.recordsMicrophone,
-           let selectedID = configuration.microphoneDeviceID,
-           availableMicrophones.contains(where: { $0.id == selectedID }) {
-            return
-        }
+        // Settings may have selected another microphone while editing.
         let preferredID = UserDefaults.standard.string(
             forKey: CaptureDevicePreferenceKey.microphoneID
         )
-        let device = preferredID.flatMap { preferredID in
-            availableMicrophones.first(where: { $0.id == preferredID })
-        } ?? availableMicrophones.first
-        guard let device else { return }
+        let device = availableMicrophones.first { $0.id == preferredID }
+            ?? availableMicrophones.first { $0.id == configuration.microphoneDeviceID }
+            ?? availableMicrophones.first
+        guard let device, !configuration.recordsMicrophone || configuration.microphoneDeviceID != device.id else { return }
         selectMicrophone(device, clearingError: clearingError)
     }
 
     func restorePreferredCaptureDevicesIfAvailable() {
-        guard phase.allowsAutomaticLiveInputRestoration else { return }
+        guard purpose == .recording, phase.allowsAutomaticLiveInputRestoration, !deferredInputResume else { return }
         // Device restoration also runs after project-open failures. Keep that
         // pending notice until the user acknowledges it or chooses a device.
         let defaults = UserDefaults.standard
@@ -1154,16 +1232,10 @@ extension AppModel {
            let device = availableCameras.first(where: { $0.id == preferredID }) {
             selectCamera(device, clearingError: false)
         }
-        if !configuration.recordsMicrophone,
-           defaults.bool(forKey: CaptureDevicePreferenceKey.microphoneEnabled) {
-            let preferredID = defaults.string(
-                forKey: CaptureDevicePreferenceKey.microphoneID
-            )
-            let device = preferredID.flatMap { preferredID in
-                availableMicrophones.first(where: { $0.id == preferredID })
-            } ?? availableMicrophones.first
-            if let device { selectMicrophone(device, clearingError: false) }
-        }
+        applySavedMicrophonePreferenceForSetup(clearingError: false)
+        // A recorder split from the editor keeps the live camera choice, but
+        // has no camera session until its first device catalog has arrived.
+        resumeConfiguredIndicators(restartCamera: false)
     }
 
     func saveCameraPreference(_ device: CaptureDeviceInfo?) {

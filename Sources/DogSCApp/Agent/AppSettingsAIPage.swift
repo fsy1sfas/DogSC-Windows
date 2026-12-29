@@ -14,7 +14,6 @@ struct AppSettingsAIPage: View {
     private static let cliProviders: [AgentChatModel.Provider] = [.codex, .claude, .gemini]
 
     var body: some View {
-        SettingsPageHeader(title: "AI", lead: "AI 剪辑、字幕和动效用哪一家")
         SettingsGroup {
             SettingsRow("默认 AI", detail: "对话里也可以随时切换", last: chat.provider == nil) {
                 SettingsMenu(chat.provider?.title ?? appLocalized("未选择")) {
@@ -23,7 +22,7 @@ struct AppSettingsAIPage: View {
                             if chat.provider == nil { chat.connect(candidate) } else { chat.switchProvider(to: candidate) }
                         } label: {
                             if chat.provider == candidate {
-                                Label(candidate.title, systemImage: "checkmark")
+                                EditorSymbolLabel(candidate.title, systemImage: "checkmark")
                             } else {
                                 Text(candidate.title)
                             }
@@ -51,17 +50,17 @@ struct AppSettingsAIPage: View {
                 }
             }
         }
-        SettingsGroup("本地 CLI 与版本") {
+        SettingsGroup("本机助手", icon: .code) {
             ForEach(Self.cliProviders) { candidate in
                 connectionRow(candidate)
             }
-            SettingsRow("版本更新", detail: cliStatus.statusNotice ?? "自动检测新版本，支持在应用内直接安装与更新", last: true) {
+            SettingsRow("版本更新", detail: cliStatus.statusNotice ?? "检查已安装助手的版本", last: true) {
                 Button {
                     cliStatus.refresh(forceLocal: true, checkRemote: true, userInitiated: true)
                     integrations.refresh()
                 } label: {
                     if cliStatus.isCheckingUpdates {
-                        ProgressView().controlSize(.mini)
+                        ActivityRing(12)
                     } else {
                         Text(appLocalized("检查更新"))
                     }
@@ -70,11 +69,11 @@ struct AppSettingsAIPage: View {
                 .disabled(cliStatus.isCheckingUpdates)
             }
         }
-        SettingsGroup("在其他 AI 里编辑 DogSC") {
+        SettingsGroup("从其他应用编辑 DogSC", icon: .link) {
             ForEach(AgentIntegrations.Target.allCases) { target in
                 integrationRow(target)
             }
-            SettingsRow("其他 MCP 客户端", detail: "适用于 Cursor、Windsurf 等；编辑时需保持 DogSC 打开", last: true) {
+            SettingsRow("其他 MCP 客户端", detail: "连接 Cursor 等工具时，请保持 DogSC 打开。", last: true) {
                 Button(appLocalized(copiedConfig ? "已复制配置" : "复制 MCP 配置")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(AgentIntegrations.mcpConfigJSON, forType: .string)
@@ -82,13 +81,15 @@ struct AppSettingsAIPage: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copiedConfig = false }
                 }
                 .buttonStyle(.appSheetGhost)
-                Button(appLocalized(copiedInstructions ? "已复制说明" : "复制安装提示词")) {
+                .fixedSize()
+                Button(appLocalized(copiedInstructions ? "已复制说明" : "复制接入说明")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(AgentChatModel.installInstructions, forType: .string)
                     copiedInstructions = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copiedInstructions = false }
                 }
                 .buttonStyle(.appSheet)
+                .fixedSize()
             }
         }
         .onAppear {
@@ -128,7 +129,7 @@ struct AppSettingsAIPage: View {
                     chat.selectCLIModel(model)
                 } label: {
                     if chat.selectedCLIModel?.slug == model.slug {
-                        Label(model.name, systemImage: "checkmark")
+                        EditorSymbolLabel(model.name, systemImage: "checkmark")
                     } else {
                         Text(model.name)
                     }
@@ -160,24 +161,26 @@ struct AppSettingsAIPage: View {
         let account = chat.account(for: candidate)
         let isCurrent = chat.provider == candidate
         let detail = connectionDetail(candidate, installed: installed, info: info, account: account, actionState: actionState)
-        return HStack(spacing: 12) {
-            AgentProviderLogo(provider: candidate, size: 28)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(candidate.title)
-                    .font(.appUI(size: 14, weight: .medium))
-                    .foregroundStyle(EditorTheme.primaryText)
-                if let detail, !detail.isEmpty {
-                    Text(detail)
-                        .font(.appUI(size: 12.5))
-                        .foregroundStyle(detailColor(for: actionState))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+        return SettingsLineLayout {
+            HStack(spacing: 12) {
+                AgentProviderLogo(provider: candidate, size: 28)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(candidate.title)
+                        .font(.appUI(size: 14, weight: .medium))
+                        .foregroundStyle(EditorTheme.primaryText)
+                    if let detail, !detail.isEmpty {
+                        Text(detail)
+                            .font(.appUI(size: 12.5))
+                            .foregroundStyle(detailColor(for: actionState))
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .help(detail)
+                    }
                 }
             }
-            Spacer(minLength: 12)
             HStack(spacing: 8) {
                 if case .running(let label, _) = actionState {
-                    ProgressView().controlSize(.mini)
+                    ActivityRing(12)
                     Text(label)
                         .font(.appUI(size: 12))
                         .foregroundStyle(EditorTheme.secondaryText)
@@ -196,7 +199,7 @@ struct AppSettingsAIPage: View {
                         if case .openURL = AgentCLI.installPlan(for: executable) { return true }
                         return false
                     }()
-                    Button(appLocalized(isDownload ? "前往下载" : "一键安装")) {
+                    Button(appLocalized(isDownload ? "下载" : "安装")) {
                         cliStatus.install(executable)
                     }
                     .buttonStyle(.appSheet)
@@ -217,29 +220,24 @@ struct AppSettingsAIPage: View {
                     case .signedIn:
                         SettingsStatusPill(text: isCurrent ? "当前使用" : "已就绪", kind: .ok)
                     case .signedOut:
-                        SettingsStatusPill(text: "未登录", kind: .missing)
                         Button(appLocalized("登录")) { chat.signIn(candidate) }.buttonStyle(.appSheet)
                     case .signingIn:
-                        Button(appLocalized("已登录")) { chat.refreshAccount(candidate) }.buttonStyle(.appSheet)
+                        Button(appLocalized("检查登录")) { chat.refreshAccount(candidate) }.buttonStyle(.appSheet)
                     case .checking, .unknown:
-                        ProgressView().controlSize(.small)
+                        ActivityRing()
                     }
                 }
             }
+            .fixedSize()
         }
-        .padding(.vertical, 8)
-        .frame(minHeight: 52)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(EditorTheme.chrome(0.075)).frame(height: 1)
-        }
-        .accessibilityElement(children: .contain)
+        .settingsLineStyle(last: false)
     }
 
     private func detailColor(for state: AgentCLIStatusStore.ActionState) -> Color {
         switch state {
-        case .failed: return EditorTheme.amberAccent
+        case .failed: return EditorTheme.destructiveText
         case .completed: return EditorTheme.success
-        case .idle, .running: return EditorTheme.tertiaryText
+        case .idle, .running: return EditorTheme.secondaryText
         }
     }
 
@@ -247,7 +245,7 @@ struct AppSettingsAIPage: View {
                                   info: AgentCLIStatusStore.Info, account: AgentChatModel.CodexAccount,
                                   actionState: AgentCLIStatusStore.ActionState) -> String? {
         if case .running(_, let progress) = actionState {
-            return progress ?? appLocalized("正在应用内后台执行，完成后自动刷新版本号…")
+            return progress ?? appLocalized("完成后自动刷新版本号")
         }
         if case .completed(let message) = actionState {
             return message
@@ -257,25 +255,23 @@ struct AppSettingsAIPage: View {
         }
         guard installed else {
             return switch candidate {
-            case .codex: appLocalized("支持 ChatGPT 订阅账号或 OpenAI API")
-            case .claude: appLocalized("支持 Claude 订阅账号，也可通过环境变量接入自定义 API Key")
-            case .gemini: appLocalized("使用本机 Antigravity CLI 与 Google 账号")
+            case .codex: appLocalized("使用 ChatGPT 订阅或 OpenAI API")
+            case .claude: appLocalized("使用 Claude 订阅，或通过环境变量设置 API 密钥")
+            case .gemini: appLocalized("使用 Google 账号登录")
             }
         }
         var parts: [String] = []
         if let v = info.installedVersion {
-            if info.hasUpdate, let latest = info.latestVersion {
-                parts.append("v\(v) → v\(latest)")
-            } else if info.verifiedUpToDate {
+            if info.verifiedUpToDate {
                 parts.append(String(format: appLocalized("v%@ · 已是最新"), v))
             } else {
                 parts.append("v\(v)")
             }
         }
         switch account {
-        case .signedIn: parts.append(appLocalized("已登录"))
-        case .signedOut: parts.append(appLocalized("登录后即可使用"))
-        case .signingIn: parts.append(appLocalized("完成登录后点“已登录”"))
+        case .signedIn, .signedOut: break
+        case .signingIn:
+            parts.append(candidate == .codex ? appLocalized("在浏览器中完成登录") : appLocalized("在终端中完成登录"))
         case .checking, .unknown: parts.append(appLocalized("检查中…"))
         }
         return parts.joined(separator: " · ")
@@ -305,7 +301,7 @@ struct AppSettingsAIPage: View {
                 SettingsStatusPill(text: "已连接", kind: .ok)
                 Button(appLocalized("移除")) { integrations.disconnect(target) }.buttonStyle(.appSheet)
             case .working:
-                ProgressView().controlSize(.small)
+                ActivityRing()
             }
         }
         .help(appLocalized("在它自己的用户配置里添加名为 dogsc 的 MCP 服务器，并安装 dogsc-editor 技能；使用时 DogSC 需要保持打开。"))

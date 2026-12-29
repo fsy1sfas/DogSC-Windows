@@ -24,14 +24,6 @@ struct StickerResizeGestureOrigin {
     let handleRadius: CGFloat
 }
 
-struct StickerRotationGestureOrigin {
-    let id: UUID
-    let rotationDegrees: Double
-    let center: CGPoint
-    let handle: CGPoint
-    let handleAngle: Double
-}
-
 struct StickerRotationHandleGeometry {
     let anchor: CGPoint
     let handle: CGPoint
@@ -52,9 +44,28 @@ private struct CanvasWallpaperTaskID: Equatable {
     let isEditorActive: Bool
 }
 
-private struct CanvasStickerImagesTaskID: Equatable {
-    let paths: [String]
-    let isEditorActive: Bool
+/// The editor needs poster sizes for hit testing. The native renderer samples
+/// each playing image independently from ImageMediaFrameCache, including GIFs.
+struct CanvasStickerImageRequest: Equatable {
+    let visible: [String]
+    let upcoming: [String]
+
+    init(scene: FrameScene?, prewarm: [FrameRenderPlan]) {
+        var seen = Set<String>()
+        visible = (scene?.stickers ?? []).compactMap {
+            seen.insert($0.relativePath).inserted ? $0.relativePath : nil
+        }
+        var next: [String] = []
+        // Bound speculative pixels independently of the number of layers
+        // in a future scene. Never limit the layers being edited right now.
+        outer: for plan in prewarm {
+            for sticker in plan.scene.stickers where seen.insert(sticker.relativePath).inserted {
+                next.append(sticker.relativePath)
+                if next.count == 2 { break outer }
+            }
+        }
+        upcoming = next
+    }
 }
 
 /// Owns the per-canvas runtime caches behind a single `@StateObject` so parent
@@ -63,6 +74,7 @@ private struct CanvasStickerImagesTaskID: Equatable {
 @MainActor
 final class CanvasPreviewRuntimeCaches: ObservableObject {
     let playbackTrackCache: EditorCanvasPlaybackTrackCache
+    let aspectCache = EditorCanvasAspectCache()
     let playbackPlanCache = EditorCanvasPlaybackPlanCache()
     let effectPrewarmPlanCache = EditorCanvasEffectPrewarmPlanCache()
     let cropSourceFrameCache = EditorCanvasCropSourceFrameCache()
@@ -82,7 +94,7 @@ struct CanvasPreview: View {
     @Environment(\.accessibilityReduceMotion) var reducesMotion
     @State private var sleepPresentation = EditorCanvasSleepPresentation()
     @State private var loadedWallpaperSource: BackgroundSource?
-    @ObservedObject var editorStore: EditorStore
+    let editorStore: EditorStore
     let mediaSession: EditorMediaSession
     let playbackController: EditorPlaybackController
     @ObservedObject var motionElementEditor = MotionElementEditor.shared
@@ -110,12 +122,13 @@ struct CanvasPreview: View {
     /// 冻结，视图本身实时跟随新区域拉伸既有 drawable，松手后一次性按最终
     /// 尺寸重评估——避免每个拖动 tick 都全尺寸重渲染并抖动 drawable 池。
     let isSplitterResizing: Bool
-    let cropSourceID: UUID?
     @Binding var cropDraft: NormalizedCrop
     let wallpaperURLResolver: EditorSessionContext.WallpaperURLResolver
     let assetRootURL: URL?
     let projectAssetURLResolver: EditorSessionContext.ProjectAssetURLResolver
     let onCanvasFocused: () -> Void
+    let onBackgroundSelected: () -> Void
+    let onKeyboardSelected: () -> Void
     let onError: (String) -> Void
     @State var resolvedSceneWallpapers: [String: EditorSceneWallpaper] = [:]
     @State var resolvedWallpaperImage: NSImage?
@@ -123,6 +136,7 @@ struct CanvasPreview: View {
     @State var resolvedStickerImages: [String: NSImage] = [:]
     @State var quickEditorMeasuredWidths: [String: CGFloat] = [:]
     @StateObject private var runtimeCaches: CanvasPreviewRuntimeCaches
+    var aspectCache: EditorCanvasAspectCache { runtimeCaches.aspectCache }
     var playbackTrackCache: EditorCanvasPlaybackTrackCache { runtimeCaches.playbackTrackCache }
     var playbackPlanCache: EditorCanvasPlaybackPlanCache { runtimeCaches.playbackPlanCache }
     var effectPrewarmPlanCache: EditorCanvasEffectPrewarmPlanCache { runtimeCaches.effectPrewarmPlanCache }
@@ -137,6 +151,8 @@ struct CanvasPreview: View {
     @State var canvasPinchOriginScale: Double?
     /// The 3D gizmo's drag: the screen-motion clip and its pose at press.
     @State var screenTiltOrigin: (id: UUID, x: Double, y: Double)?
+    @State var screenRotationOrigin: CanvasRotationOrigin?
+    @State var screenResizeAxis: CGSize?
     @State var isScreenTiltGizmoHovered = false
     /// On-canvas zoom focus puck drag state.
     @State var zoomFocusDragOrigin: (id: UUID, focus: NormalizedPoint)?
@@ -168,7 +184,6 @@ struct CanvasPreview: View {
     @State var gapGuides: (CanvasOverlayAlignment.Axis, CanvasOverlayAlignment.Axis)?
     @State var canvasSnapGuideX: Double?
     @State var canvasSnapGuideY: Double?
-    @State var cropDragOrigin: NormalizedCrop?
     @State var overlayDragOrigin: NormalizedPoint?
     @State var overlayDragSelection: EditorSelection?
     @State var overlayPressPreviousSelection: EditorSelection?
@@ -176,7 +191,7 @@ struct CanvasPreview: View {
     @State var mosaicResizeOrigin: NormalizedOverlayRect?
     @State var mosaicResizeCorner: OverlayResizeCorner?
     @State var stickerResizeOrigin: StickerResizeGestureOrigin?
-    @State var stickerRotationOrigin: StickerRotationGestureOrigin?
+    @State var stickerRotationOrigin: CanvasRotationOrigin?
     @State var overlayResizeSelection: EditorSelection?
     /// The canvas owns one hover identity across screen, camera and authored
     /// overlays. Keeping it here prevents every object type from inventing a
@@ -197,11 +212,13 @@ struct CanvasPreview: View {
         isCropping: Bool,
         isSplitterResizing: Bool = false,
         showsEditingControls: Bool = true,
-        cropDraft: Binding<NormalizedCrop>, cropSourceID: UUID? = nil,
+        cropDraft: Binding<NormalizedCrop>,
         wallpaperURLResolver: @escaping EditorSessionContext.WallpaperURLResolver,
         projectAssetURLResolver: @escaping EditorSessionContext.ProjectAssetURLResolver,
         assetRootURL: URL? = nil,
         onCanvasFocused: @escaping () -> Void = {},
+        onBackgroundSelected: @escaping () -> Void = {},
+        onKeyboardSelected: @escaping () -> Void = {},
         onError: @escaping (String) -> Void
     ) {
         self.editorStore = editorStore
@@ -215,12 +232,13 @@ struct CanvasPreview: View {
         self.isCropping = isCropping
         self.isSplitterResizing = isSplitterResizing
         self.showsEditingControls = showsEditingControls
-        self.cropSourceID = cropSourceID
         _cropDraft = cropDraft
         self.wallpaperURLResolver = wallpaperURLResolver
         self.projectAssetURLResolver = projectAssetURLResolver
         self.assetRootURL = assetRootURL
         self.onCanvasFocused = onCanvasFocused
+        self.onBackgroundSelected = onBackgroundSelected
+        self.onKeyboardSelected = onKeyboardSelected
         self.onError = onError
         _runtimeCaches = StateObject(
             wrappedValue: CanvasPreviewRuntimeCaches(project: editorStore.previewProject)
@@ -236,7 +254,7 @@ struct CanvasPreview: View {
         mediaSession.sourceID(at: playbackController.hoverPreviewTime ?? playbackController.outputTime)
     }
     var sourcePixelSize: CGSize {
-        if isCropping { return mediaSession.cropDisplaySize(sourceID: cropSourceID, segmentID: EditorCropScope.shared.segmentID) }
+        if isCropping { return editorStore.cropSession.sourceSize }
         return currentRecordingSourceID.flatMap { mediaSession.sourceDisplaySize(for: $0) } ?? mediaSession.primarySourceDisplaySize
     }
 
@@ -270,11 +288,23 @@ struct CanvasPreview: View {
         return false
     }
 
+    private var liveSource: PreviewPlaybackSource? {
+        guard var source = playbackController.previewPlaybackSource else { return nil }
+        if isCropping || transientAspectRatio != nil { source.timelinePreview = nil }
+        if let pass = playbackController.playbackPreparation,
+           pass.revision == editorStore.exportRevision, pass.timing == mediaSession.cameraTimingRevision,
+           pass.generation == source.generation, pass.discontinuity == source.discontinuityID,
+           !isCropping, !editorStore.comparesScreenEffects, transientAspectRatio == nil, editorStore.interaction == nil {
+            source.preparation = pass
+        }
+        return source
+    }
+
     var body: some View {
         // Subscribe this view (and ONLY this view) to paused/hover/scrub/seek
         // frame arrivals and live transport handoff via Swift `@Observable`.
         let _ = frameClock.revision
-        let playbackSource = playbackController.previewPlaybackSource
+        let playbackSource = liveSource
         GeometryReader { geometry in
                 let liveCanvasSize = fittedCanvasSize(in: geometry.size)
                 // PRE-033: 分栏拖动期间，场景求值与 Metal 栅格冻结在拖动起始
@@ -311,6 +341,10 @@ struct CanvasPreview: View {
                         )
                     }
 
+                let imageRequest = CanvasStickerImageRequest(
+                    scene: isEditorActive && !isCropping ? renderedFrame?.layout.frameScene : nil,
+                    prewarm: effectPrewarmPlans
+                )
                 canvasContent(
                     liveCanvasSize: liveCanvasSize,
                     rasterCanvasSize: rasterCanvasSize,
@@ -321,6 +355,7 @@ struct CanvasPreview: View {
                     playbackSource: playbackSource
                 )
                 .frame(width: liveCanvasSize.width, height: liveCanvasSize.height)
+                .task(id: imageRequest) { await loadStickerImages(imageRequest) }
                 .background {
                     if showsEditingControls, !isCropping {
                         EditorCanvasPinchBridge(
@@ -366,7 +401,7 @@ struct CanvasPreview: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(EditorTheme.chrome(0.08), lineWidth: 0.5))
+                    .strokeBorder(isCropping ? Color.clear : EditorTheme.chrome(0.08), lineWidth: 0.5))
                 .overlay {
                     // Editing chrome belongs to the workspace, not the
                     // rendered monitor's pixel crop (especially in portrait).
@@ -386,9 +421,9 @@ struct CanvasPreview: View {
                     }
                 }
                 .overlay(alignment: .topLeading) {
-                    if showsEditingControls {
+                    if showsEditingControls && !isCropping {
                         RecordingSourceCanvasBadge(project: project, mediaSession: mediaSession,
-                            playback: playbackController, isCropping: isCropping,
+                            playback: playbackController,
                             rename: editorStore.renameRecordingSource).padding(10)
                     }
                 }
@@ -456,24 +491,6 @@ struct CanvasPreview: View {
             resolvedWallpaperImage = image
             loadedWallpaperSource = source
         }
-        .task(id: CanvasStickerImagesTaskID(paths: project.timeline.stickerClips.map(\.relativePath).sorted(), isEditorActive: isEditorActive)) {
-            guard isEditorActive else { return }
-            let relativePaths = Set(project.timeline.stickerClips.map(\.relativePath))
-            var images: [String: NSImage] = [:]
-            images.reserveCapacity(relativePaths.count)
-            for relativePath in relativePaths {
-                guard let url = projectAssetURLResolver(relativePath) else { continue }
-                if let cached = resolvedStickerImages[relativePath] {
-                    images[relativePath] = cached
-                } else {
-                    let image = await WallpaperFullImageLoader.image(at: url)
-                    guard !Task.isCancelled else { return }
-                    if let image { images[relativePath] = image }
-                }
-            }
-            guard !Task.isCancelled else { return }
-            resolvedStickerImages = images
-        }
         .onChange(of: playbackController.isPlaying) { _, isPlaying in
             if isPlaying {
                 hoveredCanvasSelection = nil
@@ -496,6 +513,33 @@ struct CanvasPreview: View {
         }
     }
 
+    private func loadStickerImages(_ request: CanvasStickerImageRequest) async {
+        let wanted = Set(request.visible + request.upcoming)
+        var images = resolvedStickerImages.filter { wanted.contains($0.key) }
+        // Publish the visible batch without waiting for speculative work.
+        for (paths, priority) in [(request.visible, TaskPriority.userInitiated), (request.upcoming, .utility)] {
+            for path in paths where images[path] == nil {
+                guard !Task.isCancelled else { return }
+                guard let url = projectAssetURLResolver(path) else { continue }
+                let decode = Task.detached(priority: priority) { () -> CGImage? in
+                    guard !Task.isCancelled else { return nil }
+                    let cache = ImageMediaFrameCache.shared
+                    guard let image = cache.frame(at: url, time: 0) else { return nil }
+                    // EXIF rotations can produce a transformed CIImage with no backing CGImage.
+                    return image.cgImage ?? cache.cgImage(at: url, time: 0)
+                }
+                let poster = await withTaskCancellationHandler {
+                    await decode.value
+                } onCancel: {
+                    decode.cancel()
+                }
+                if let poster { images[path] = NSImage(cgImage: poster, size: .zero) }
+            }
+            guard !Task.isCancelled else { return }
+            if resolvedStickerImages != images { resolvedStickerImages = images }
+        }
+    }
+
     @ViewBuilder
     private func canvasContent(
         liveCanvasSize: CGSize,
@@ -511,7 +555,14 @@ struct CanvasPreview: View {
             // Sleep never exposes the workspace grid through the monitor.
             EditorCanvasRestingCover(showsNote: false)
                 .contentShape(Rectangle())
-                .onTapGesture(perform: focusCanvas)
+                .onTapGesture { point in
+                    if let renderedFrame, selectPlayingKeyboardHint(at: point,
+                        layout: renderedFrame.layout, canvasSize: liveCanvasSize) { return }
+                    focusCanvas()
+                }
+                .accessibilityLabel(appLocalized("背景"))
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { focusCanvas() }
 
             monitorSurface(canvasSize: liveCanvasSize, activeTick: activeTick,
                 renderedFrame: renderedFrame, effectPrewarmPlans: effectPrewarmPlans,
@@ -520,8 +571,10 @@ struct CanvasPreview: View {
                 .allowsHitTesting(false)
 
             if showsEditingControls && isCropping {
-                cropEditor(canvasSize: liveCanvasSize, sourceAspect: sourceAspectRatio)
-                    .transition(.identity)
+                if !editorStore.cropSession.isPreviewing {
+                    cropEditor(canvasSize: liveCanvasSize)
+                        .transition(.opacity)
+                }
             } else if showsEditingControls, let renderedFrame {
                 if !isSplitterResizing && isEditorActive {
                     canvasEditingOverlays(renderedFrame: renderedFrame,
@@ -539,8 +592,10 @@ struct CanvasPreview: View {
         renderedFrame: CanvasRenderedFrame?, effectPrewarmPlans: [FrameRenderPlan],
         playbackPlanCacheHandle: EditorCanvasPlaybackPlanCache.Handle?,
         playbackSource: PreviewPlaybackSource?) -> some View {
-        let sourceSize = aspectFittedSize(aspectRatio: sourceAspectRatio,
-            inside: CGSize(width: max(canvasSize.width - 36, 2), height: max(canvasSize.height - 36, 2)))
+        let sourceSize = isCropping ? cropSourceSize(for: canvasSize) : canvasSize
+        let viewport = EditorCropViewport(
+            box: isCropping && editorStore.cropSession.isPreviewing ? cropDraft : nil,
+            source: sourceSize)
         let cropFrame: SharedPreviewPlaybackFrame? = isCropping ? cropSourceFrameCache.frame(
             normalizedProject: cropSourceProject(), size: sourceSize, sourceAspect: sourceAspectRatio,
             time: playbackController.latestOutputTime
@@ -557,11 +612,19 @@ struct CanvasPreview: View {
             }
             SharedRenderedPreviewView(
                 presentationMode: isCropping ? 1 : 0,
+                holdsDisplayedFrame: playbackController.awaitsPictureEdit(
+                    editorStore.project.timeline.sourceSequence, canvasGeneration: mediaSession.prepared?.generation),
+                awaitingCameraFrame: playbackController.frameClock.isDecodingCamera,
                 assetRootURL: assetRootURL,
-                motionStarts: project.timeline.animationClips.map { PreviewMotionStart(time: $0.timing.startTime) }
+                motionStarts: project.timeline.animationClips.map {
+                    PreviewMotionStart(time: $0.timing.startTime, overlayID: $0.id,
+                        localEnd: max(0, $0.timeOffset) + $0.timing.duration * $0.playbackRate)
+                }
                     + (renderedFrame?.layout.playbackEvaluation.primaryPlan?.slices.compactMap { slice in
-                        slice.media?.motionPath == nil ? nil : PreviewMotionStart(time: slice.outputStart, segmentID: slice.segmentID)
+                        slice.media?.motionPath == nil ? nil : PreviewMotionStart(time: slice.outputStart,
+                            segmentID: slice.segmentID, localEnd: slice.sourceStart + slice.duration * slice.sourceTimeScale)
                     } ?? []),
+                overlayIndex: isCropping ? nil : renderedFrame?.layout.playbackEvaluation.overlayIndex,
                 screenOutput: playbackController.endpoints?.screenOutput,
                 cameraOutput: playbackController.endpoints?.cameraOutput,
                 renderTick: activeTick,
@@ -588,16 +651,25 @@ struct CanvasPreview: View {
                         completion: completion)
                 }
             )
-            .frame(width: isCropping ? sourceSize.width : canvasSize.width,
-                   height: isCropping ? sourceSize.height : canvasSize.height)
+            .frame(width: sourceSize.width, height: sourceSize.height)
+            .overlay {
+                if isCropping, let image = playbackController.cropStill(for: editorStore.cropSession.segmentID) {
+                    Image(nsImage: image).resizable().accessibilityHidden(true)
+                }
+            }
+            .scaleEffect(viewport.scale)
+            .offset(viewport.translation)
+            .frame(width: viewport.size.width, height: viewport.size.height)
+            .clipped()
             .frame(width: canvasSize.width, height: canvasSize.height)
         }
     }
 
     private func focusCanvas() {
-        guard showsEditingControls, !isCropping else { return }
+        guard showsEditingControls, !isCropping, !isSplitterResizing, isEditorActive else { return }
         onCanvasFocused()
         editorStore.selection = .canvas
+        onBackgroundSelected()
     }
 
     @ViewBuilder
@@ -613,7 +685,7 @@ struct CanvasPreview: View {
 
         let layers = layout.frameScene.layerOrder
         if layers.contains(.screen) {
-            screenSelectionTarget(scene: layout.frameScene.screen, canvasSize: canvasSize)
+            screenSelectionTarget(layout: layout, canvasSize: canvasSize)
                 .accessibilityHidden(isScreenSelectionActive)
         }
 
@@ -664,6 +736,16 @@ struct CanvasPreview: View {
                 // Match the hit order to a camera rendered directly on the background.
                 return layers.prefix(2).elementsEqual([.background, .camera]) ? 1.0 : 0.0
             }())
+        }
+
+        if showsEditingOverlays, let target = CanvasKeyboardHintTarget(
+            scene: layout.rasterFrameScene, canvasSize: canvasSize, evaluation: layout.playbackEvaluation
+        ) {
+            let selection = EditorSelection.keyboard(target.id)
+            CanvasKeyboardHintOverlay(target: target, chrome: canvasObjectChrome(for: selection),
+                select: { selectKeyboardHint(target) },
+                hover: { updateCanvasHover(selection, hovering: $0) })
+                .zIndex(200)
         }
 
         if showsEditingOverlays, case let .animation(id) = editorStore.selection,
@@ -720,11 +802,11 @@ struct CanvasPreview: View {
     }
 
     func screenSelectionTarget(
-        scene: FrameScreenScene,
+        layout: CanvasPreviewLayout,
         canvasSize: CGSize
     ) -> some View {
         let selection = EditorSelection.screen
-        let shape = ProjectedScreenShape(quad: scene.projectedQuad)
+        let shape = ProjectedScreenShape(quad: layout.frameScene.screen.projectedQuad)
         let chrome = isScreenSelectionActive
             ? CanvasObjectInteractionChrome(phase: .idle)
             : canvasObjectChrome(for: selection, isSelected: false)
@@ -732,9 +814,10 @@ struct CanvasPreview: View {
         .fill(chrome.fillColor)
         .contentShape(shape)
         .shadow(color: chrome.glowColor, radius: chrome.glowRadius)
-                .animation(.easeOut(duration: 0.18), value: chrome.phase)
+                .animation(SpringMotion.fade, value: chrome.phase)
         .frame(width: canvasSize.width, height: canvasSize.height)
-        .onTapGesture {
+        .onTapGesture { point in
+            if selectPlayingKeyboardHint(at: point, layout: layout, canvasSize: canvasSize) { return }
             onCanvasFocused()
             // EDT-073: inside a main-track HTML motion the picture is that
             // clip, not the recording.
@@ -826,6 +909,10 @@ struct CanvasPreview: View {
             guard showsEditingControls, !playbackController.isPlaying,
                   let clip = project.timeline.zoomClips.first(where: { $0.id == id }),
                   clip.origin == .manual, clip.target == .recording else { return nil }
+            if clip.paceMode == .pullBack {
+                let peak = clip.startTime + clip.pullBackLead
+                return current >= peak && current < peak + (clip.endTime - peak) * 0.8 ? nil : peak
+            }
             let settledStart: TimeInterval = clip.paceMode == .slowPush
                 ? (current >= clip.startTime + clip.duration * 0.2 && current < clip.endTime
                     ? current : clip.endTime)
@@ -948,13 +1035,17 @@ struct EditorCanvasRestingCover: View {
 /// they read on light and dark footage alike.
 struct CropHandleGlyph: View {
     let handle: CropHandle
+    let selection: CGSize
     @State private var hovered = false
 
     var body: some View {
         Canvas { context, size in
             let c = CGPoint(x: size.width / 2, y: size.height / 2)
-            let arm: CGFloat = hovered ? 12 : 10
-            let bar: CGFloat = hovered ? 9 : 7
+            let arm = min(hovered ? 12 : 10, min(selection.width, selection.height) * 0.27)
+            let horizontal = handle == .top || handle == .bottom
+            let edge = horizontal ? selection.width : selection.height
+            let bar = min(hovered ? 9 : 7, (edge - 2 * arm) * 0.24)
+            if bar < 4, horizontal || handle == .left || handle == .right { return }
             var path = Path()
             switch handle {
             case .topLeft:
@@ -970,8 +1061,6 @@ struct CropHandleGlyph: View {
             case .left, .right:
                 path.move(to: CGPoint(x: c.x, y: c.y - bar)); path.addLine(to: CGPoint(x: c.x, y: c.y + bar))
             }
-            context.stroke(path, with: .color(EditorTheme.accent),
-                           style: StrokeStyle(lineWidth: 4.5, lineCap: .square, lineJoin: .miter))
             context.stroke(path, with: .color(.white),
                            style: StrokeStyle(lineWidth: 2.5, lineCap: .square, lineJoin: .miter))
         }

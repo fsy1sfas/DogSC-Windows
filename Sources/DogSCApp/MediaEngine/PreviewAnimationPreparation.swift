@@ -39,6 +39,10 @@ enum PreviewAnimationPreparation {
             Interval(start: $0.timing.startTime, end: $0.timing.effectEndTime,
                      entryDuration: $0.timing.leadInDuration)
         }
+        result += evaluation.project.timeline.screenEffectClips.map {
+            Interval(start: $0.timing.startTime, end: $0.timing.endTime,
+                     entryDuration: min(0.18, $0.timing.duration * 0.3))
+        }
         result += evaluation.project.timeline.mosaicClips.map {
             Interval(start: $0.timing.startTime, end: $0.timing.endTime,
                      entryDuration: $0.transitionInDuration)
@@ -46,6 +50,12 @@ enum PreviewAnimationPreparation {
         result += evaluation.project.timeline.stickerClips.map {
             Interval(start: $0.timing.startTime, end: $0.timing.endTime,
                      entryDuration: $0.enterDuration)
+        }
+        // The first translucent frame needs the full stacked graph even
+        // when a page becomes opaque a few frames later.
+        for clip in evaluation.project.timeline.animationClips where clip.opacity > 0 {
+            result.append(Interval(start: clip.timing.startTime, end: clip.timing.endTime,
+                                   entryDuration: 2.0 / Double(PreviewAnimationCadence.framesPerSecond)))
         }
         return result
     }

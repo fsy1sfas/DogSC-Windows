@@ -33,7 +33,7 @@ jobs:
           [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)" = "$short_version" ]]
           build_number="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Resources/Info.plist)"
           [[ "$build_number" =~ ^[1-9][0-9]*$ ]]
-          for resource in en.lproj zh-Hans.lproj Fonts Onboarding Support Agent; do
+          for resource in en.lproj zh-Hans.lproj Fonts Support Agent; do
             [[ -d "Resources/$resource" ]]
           done
           [[ -s Resources/Agent/DogSC-Skill.md ]]
@@ -113,7 +113,7 @@ jobs:
           cp "$binary_dir/dogsc-mcp" "$app/Contents/MacOS/dogsc-mcp"
           cp "Resources/Info.plist" "$app/Contents/Info.plist"
           cp "Resources/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
-          for resource in en.lproj zh-Hans.lproj Fonts Onboarding Support Agent; do
+          for resource in en.lproj zh-Hans.lproj Fonts Support Agent; do
             ditto "Resources/$resource" "$app/Contents/Resources/$resource"
             diff -qr "Resources/$resource" "$app/Contents/Resources/$resource"
           done
@@ -215,8 +215,8 @@ jobs:
           dmg_background="$RUNNER_TEMP/DMGBackground.png"
 
           # Finder requires a 640 × 420 point representation. dmgbuild joins
-          # the matching 1x/2x files into a native HiDPI TIFF; the original AI
-          # background remains unchanged and supplies the full Retina pixels.
+          # the matching 1x/2x files into a native HiDPI TIFF. The icon centers
+          # below match the drag instruction rendered by Tools/InstallerLayout.swift.
           sips --resampleHeightWidth 420 640 \
             --setProperty dpiWidth 72 --setProperty dpiHeight 72 \
             "$GITHUB_WORKSPACE/Resources/DMGBackground.png" \

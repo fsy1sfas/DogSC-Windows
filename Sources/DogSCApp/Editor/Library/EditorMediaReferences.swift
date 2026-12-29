@@ -1,6 +1,104 @@
 import AVFoundation
 import RecorderCore
 
+extension AudioClipKind {
+    static func forAsset(at path: String) -> Self {
+        let prefix = "assets/voiceover-"
+        if path.hasPrefix(prefix), path.hasSuffix(".m4a"),
+           UUID(uuidString: String(path.dropFirst(prefix.count).dropLast(4))) != nil { return .voiceover }
+        return EditorSoundCue.bundledCopy(at: path)?.kind ?? .music
+    }
+
+    var title: String {
+        switch self {
+        case .music: appLocalized("音乐")
+        case .effect: appLocalized("音效")
+        case .voiceover: appLocalized("旁白")
+        }
+    }
+}
+
+/// The bin, clip list and timeline should refer to the same take by the same
+/// name. Build the index once for a batch, never while drawing individual cells.
+@MainActor
+struct EditorClipNames {
+    private let names: [String: String]
+
+    init(_ assets: [MediaAsset]) {
+        names = Dictionary(assets.lazy.map { ($0.path, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func video(_ clip: VideoClip, in project: RecorderProject) -> String {
+        if clip.isFreezeFrame { return appLocalized("定格") }
+        if let recording = clip.recordingSourceID { return RecordingSourcePresentation.name(recording, in: project) }
+        return names[clip.sourcePath] ?? filename(clip.sourcePath)
+    }
+
+    func audio(_ clip: AudioClip) -> String {
+        if let origin = clip.videoOrigin { return appLocalized(origin.microphone ? "麦克风" : "视频原声") }
+        if let name = names[clip.sourcePath] { return name }
+        let name = filename(clip.sourcePath)
+        if !name.isEmpty && UUID(uuidString: name) == nil { return name }
+        return clip.kind.title
+    }
+
+    func image(_ path: String, fallback: @autoclosure () -> String? = nil) -> String {
+        names[path] ?? fallback() ?? filename(path)
+    }
+
+    private func filename(_ path: String) -> String {
+        path.isEmpty ? "" : URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+    }
+}
+
+extension RecorderProject {
+    /// Earlier recording imports cloned the source bin alongside the recording.
+    /// Only set aside old, unfiled copies whose import no longer has a recording.
+    /// This is a presentation decision; the project and files stay intact.
+    var legacyRecordingAssetIDs: Set<UUID> {
+        func importRoot(_ path: String) -> UUID? {
+            guard path.hasPrefix("Sources/") else { return nil }
+            let parts = path.split(separator: "/", maxSplits: 3, omittingEmptySubsequences: false)
+            guard parts.count == 4, parts[2] == "Project" || parts[2] == "External" else { return nil }
+            return UUID(uuidString: String(parts[1]))
+        }
+
+        guard timeline.mediaAssets.contains(where: { $0.path.hasPrefix("Sources/") }) else { return [] }
+        let active = Set(sources.compactMap { importRoot($0.media.screen.relativePath) })
+        var candidates = Set<UUID>()
+        for asset in timeline.mediaAssets {
+            guard asset.importedAt < createdAt, let root = importRoot(asset.path), !active.contains(root),
+                  timeline.mediaFolders.location(of: asset.id) == nil else { continue }
+            candidates.insert(asset.id)
+        }
+        guard !candidates.isEmpty else { return [] }
+        return candidates.subtracting(usedBinAssetIDs)
+    }
+
+    var usedBinAssetIDs: Set<UUID> {
+        let backgrounds = Set(sceneBackgroundSources.compactMap { source -> String? in
+            switch source {
+            case let .projectImage(path), let .projectVideo(path),
+                 let .systemImage(path), let .systemVideo(path): return ProjectFiles.portable(path)
+            default: return nil
+            }
+        })
+        return timeline.usedBinAssetIDs(including: backgrounds)
+    }
+}
+
+extension EditorStore {
+    var hiddenRecordingAssetIDs: Set<UUID> {
+        mediaSelection.showsLegacyRecordingAssets ? [] : project.legacyRecordingAssetIDs
+    }
+
+    var projectBinAssets: [MediaAsset] {
+        let hidden = hiddenRecordingAssetIDs
+        let assets = project.timeline.mediaAssets
+        return hidden.isEmpty ? assets : assets.filter { !hidden.contains($0.id) }
+    }
+}
+
 /// A bin entry can be the picture, the clock movie, or the audio of a clip.
 /// Never replace a still's clock movie with the original image.
 extension ProjectTimeline {
@@ -30,6 +128,16 @@ extension ProjectTimeline {
             }
         }
         return paths
+    }
+
+    /// Resolve old absolute paths and current package-relative paths alike.
+    func usedBinAssetIDs(including otherPaths: Set<String> = []) -> Set<UUID> {
+        let used = usedMediaPaths.union(otherPaths)
+        guard !used.isEmpty else { return [] }
+        let resolved = Set(used.map { ProjectFiles.url($0).standardizedFileURL.path })
+        return Set(mediaAssets.lazy.filter {
+            used.contains($0.path) || resolved.contains(ProjectFiles.url($0.path).standardizedFileURL.path)
+        }.map(\.id))
     }
 
     /// Prepare the entire replacement before creating one undo command. A

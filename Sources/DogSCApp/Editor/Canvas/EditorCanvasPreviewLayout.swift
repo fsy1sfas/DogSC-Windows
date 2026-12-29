@@ -9,8 +9,11 @@ extension CanvasPreview {
         playbackTime: TimeInterval,
         tracks: EditorCanvasPlaybackTracks
     ) -> CanvasPreviewLayout {
+        let started = EditorUpdateDiagnostics.shared?.start()
+        defer { EditorUpdateDiagnostics.shared?.record(.canvasLayout, since: started) }
         let sourceID = mediaSession.sourceID(at: playbackTime)
-        let geometry = sourceID.flatMap { mediaSession.prepared?.recordingGeometry[$0] }
+        let recordingGeometry = mediaSession.prepared?.recordingGeometry ?? [:]
+        let geometry = sourceID.flatMap { recordingGeometry[$0] }
         let currentSize = geometry?.screenSize ?? mediaSession.primarySourceDisplaySize
         let sourceAspect = project.timeline.insertedMedia(atOutputTime: playbackTime)?.sourceAspectRatio
             ?? Double(currentSize.width / max(currentSize.height, 1))
@@ -47,19 +50,7 @@ extension CanvasPreview {
         let stickerTrack = evaluatedProject.timeline.stickerClips == project.timeline.stickerClips
             ? tracks.stickers : StickerTransitionTrack(evaluatedProject.timeline.stickerClips)
         let mediaPlan = mediaSession.mediaPlan
-        let recordingGeometry = mediaSession.prepared?.recordingGeometry ?? [:]
-        let needsAspectTransitions = project.sources.count > 1
-            || !project.segmentSceneStyles.isEmpty
-            || !project.segmentCrops.isEmpty
-        let transitions: RecordingAspectTransitions? = needsAspectTransitions
-            ? mediaPlan.map { RecordingAspectTransitions(primary: $0.primary,
-                sourceAspectRatios: recordingGeometry.mapValues { Double($0.screenSize.width / max($0.screenSize.height, 1)) },
-                crops: Dictionary(uniqueKeysWithValues: project.sources.map { ($0.id, $0.crop) }),
-                frameStyles: Dictionary(uniqueKeysWithValues: project.sources.map {
-                    ($0.id, $0.screenAppearance?.screenFrame ?? project.canvas.screenFrame)
-                }), segmentStyles: project.segmentSceneStyles, segmentCrops: project.segmentCrops) }
-            : nil
-        let geometryAspect = transitions?.sourceAspectRatio(atOutputTime: playbackTime, sourceID: sourceID)
+        let transitions = aspectCache.transitions(for: project, primary: mediaPlan?.primary, geometry: recordingGeometry)
         let pointerEvaluation = mediaPlan?.pointer.evaluation(
             at: playbackTime,
             motion: evaluatedProject.motion,
@@ -68,6 +59,7 @@ extension CanvasPreview {
         let cursorMetrics = CursorAssetLibrary.resolvedAsset(
             for: evaluatedProject.cursorStyle.assetID
         )?.metrics
+        let comparing = showsEditingControls && editorStore.comparesScreenEffects
         let frameScene = FrameSceneEvaluator.scene(
             project: baseProject,
             time: playbackTime,
@@ -89,10 +81,13 @@ extension CanvasPreview {
             screenMotionTrack: tracks.screenMotion,
             cameraMotionTrack: tracks.cameraMotion,
             stickerTrack: stickerTrack,
+            overlayIndex: tracks.overlays,
             cameraTimeline: mediaPlan?.camera,
             recordingSourceID: sourceID,
-            geometrySourceAspectRatio: geometryAspect,
-            layoutAspectRatio: previewAspectRatio
+            recordingMatches: mediaPlan?.recordingMatches ?? [:],
+            recordingAspects: transitions,
+            layoutAspectRatio: previewAspectRatio,
+            bypassScreenEffects: comparing
         )
         let makeEvaluation: (CGSize) -> CanvasPlaybackEvaluationContext = { rasterSize in
             CanvasPlaybackEvaluationContext(
@@ -113,10 +108,13 @@ extension CanvasPreview {
                 screenMotionTrack: tracks.screenMotion,
                 cameraMotionTrack: tracks.cameraMotion,
                 stickerTrack: stickerTrack,
+                overlayIndex: tracks.overlays,
                 primaryPlan: mediaPlan?.primary,
                 recordingGeometry: recordingGeometry,
                 aspectTransitions: transitions,
-                layoutAspectRatio: previewAspectRatio
+                recordingMatches: mediaPlan?.recordingMatches ?? [:],
+                layoutAspectRatio: previewAspectRatio,
+                bypassScreenEffects: comparing
             )
         }
         let previewEvaluation = makeEvaluation(previewRasterCanvasSize)
@@ -147,15 +145,7 @@ extension CanvasPreview {
         // must be composable, not only the most recently selected one.
         // Otherwise two images pasted together leave the earlier layer at
         // opacity zero until playback starts.
-        for index in authored.timeline.stickerClips.indices {
-            let candidate = authored.timeline.stickerClips[index]
-            // Joined entries already expose both participating images;
-            // suppressing one entrance would replace the shared handoff
-            // with a hard cut in paused preview only.
-            guard !stickerTrack.hasJoinedEntry(candidate.id),
-                  candidate.timing.contains(playbackTime),
-                  playbackTime - candidate.timing.startTime
-                    <= frameDuration + 0.000_1 else { continue }
+        for index in stickerTrack.initialFrameIndices(at: playbackTime, frameDuration: frameDuration) {
             authored.timeline.stickerClips[index].enterDuration = 0
         }
         if case let .mosaic(id) = editorStore.selection,

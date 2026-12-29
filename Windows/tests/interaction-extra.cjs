@@ -120,12 +120,12 @@ async function run() {
   await $('[data-page="字幕"]').click()
   const captions = $('.lane').filter({ hasText: '字幕' }).first().locator('.rail')
   await captions.click({ position: { x: 120, y: 16 } })
-  const cap = $('#inspector textarea')
+  const cap = $('#inspector textarea').first()
   await cap.fill('字幕测试')
   await cap.blur()
   await delay(150)
   await openSection('subs')
-  await $('#subs select').selectOption('SimSun')
+  await $('#subs select').first().selectOption('SimSun')
   await $('#subs input[type=color]').evaluate((el) => {
     el.value = '#fbde42'
     el.dispatchEvent(new Event('input'))

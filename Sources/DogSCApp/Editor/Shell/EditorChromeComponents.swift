@@ -25,17 +25,15 @@ struct EditorLiveAudioMixState: Equatable {
         audio = project.audio
         primarySegmentAudioOverrides = project.timeline.primarySegmentAudioOverrides
         externalClips = project.timeline.programAudioClips(audio: project.audio)
-        speech = project.timeline.audioClips.contains(where: \.ducksUnderSpeech)
-            ? project.timeline.subtitleCues.map(\.timing)
-            : []
+        speech = project.timeline.speechForDucking
     }
 }
 
 enum EditorInspectorRouting {
     static func tab(for selection: EditorSelection?) -> InspectorTab {
         switch selection {
-        case .canvas, .screen, .crop,
-             .mosaic, .sticker, .animation, .subtitle, .videoClip, nil: return .frame
+        case .canvas, .screen, .keyboard, .crop,
+             .screenEffect, .mosaic, .sticker, .animation, .subtitle, .videoClip, nil: return .frame
         case .audioClip: return .audio
         case .primarySegment: return .frame
         case .zoomTrack, .zoom, .screenMotionTrack, .screenMotion: return .zoom
@@ -45,10 +43,21 @@ enum EditorInspectorRouting {
         }
     }
 
-    /// A primary clip is often selected only to move the editing cursor to the
-    /// next piece of content. Keep the inspector task the user explicitly chose
-    /// (audio, cursor, camera, motion or opening) instead of treating
-    /// every primary-clip click as a request to open the frame inspector.
+    /// Resolve the page before revealing a hidden column. A clip has its own
+    /// inspector. Selecting a track opens the controls for creating clips.
+    static func page(for selection: EditorSelection?) -> EditorSettingsPage? {
+        switch selection {
+        case .screen: .layout
+        case .camera: .camera
+        case .cursor: .cursor
+        case .audio: .sound
+        case .zoomTrack, .screenMotionTrack: .motion
+        default: nil
+        }
+    }
+
+    /// A primary clip starts in its own overview. Pushed pages on that clip
+    /// use the page's tab without changing the clip selection.
     static func explicitTabAfterSelectionChange(
         _ selection: EditorSelection?,
         current: InspectorTab?
@@ -67,6 +76,7 @@ enum EditorInspectorRouting {
 
 struct EditorPlaybackInstallIdentity: Equatable {
     let lifecycle: EditorMediaSessionLifecycle
+    let packageURL: URL?
     let cameraTimingRevision: UInt64
     let normalizesAudioLoudness: Bool
 }
@@ -75,7 +85,7 @@ struct EditorPlaybackInstallIdentity: Equatable {
 /// timeline lane sizing (PRE-033): the drag writes only memory, mouse-up
 /// persists, double-click restores the default.
 enum EditorInspectorSizing {
-    static let defaultContentWidth: CGFloat = 360
+    static let defaultContentWidth: CGFloat = 322
     static let minimumContentWidth: CGFloat = 320
     static let maximumContentWidth: CGFloat = 480
 
@@ -99,8 +109,8 @@ struct EditorToolbarIconSurface: View {
                 EditorSymbol(systemName, size: 18).font(.appUI(size: 13, weight: .regular))
             }
         }
-        .foregroundStyle(isActive ? EditorTheme.primaryText : EditorTheme.secondaryText)
-        .frame(width: 28, height: 28)
+        .foregroundStyle(isActive ? EditorTheme.focus : EditorTheme.bodyText)
+        .frame(width: 30, height: 30)
         .background(isActive ? EditorTheme.selectionWash : .clear,
                     in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
@@ -111,8 +121,7 @@ struct EditorToolbarIconSurface: View {
     }
 }
 
-/// The one solid action on the editor's top edge: an ink capsule with an
-/// inverted label. Hover only lifts its tone; press settles it slightly.
+/// The one filled action on the top edge.
 struct EditorPrimaryPillButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { Pill(configuration: configuration) }
 
@@ -125,18 +134,19 @@ struct EditorPrimaryPillButtonStyle: ButtonStyle {
             configuration.label
                 .font(.appUI(size: 13, weight: .semibold))
                 .foregroundStyle(EditorTheme.onAccentFill)
-                .padding(.horizontal, 16)
-                .frame(height: 32)
+                .padding(.horizontal, 13)
+                .frame(height: 34)
                 // The window's one accent-filled action.
                 .background(EditorTheme.accent,
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(Color.black.opacity(pressed ? 0.14 : hovered && isEnabled ? 0.07 : 0)))
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .appKeyboardFocus(in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
                 .opacity(isEnabled ? 1 : 0.4)
                 .onHover { hovered = $0 }
-                .animation(SpringMotion.micro, value: pressed)
+                .scaleEffect(pressed ? 0.957 : 1)
+                .animation(pressed ? SpringMotion.contact : SpringMotion.snappy, value: pressed)
                 .animation(SpringMotion.micro, value: hovered)
         }
     }
@@ -149,7 +159,7 @@ struct EditorToolbarControlSurface<Content: View>: View {
     var body: some View {
         content()
             .font(.appUI(size: 12, weight: .medium))
-            .foregroundStyle(isActive ? EditorTheme.primaryText : EditorTheme.secondaryText)
+            .foregroundStyle(isActive ? EditorTheme.focus : EditorTheme.bodyText)
             .padding(.horizontal, 8).frame(height: 28)
             .background(isActive ? EditorTheme.selectionWash : .clear,
                         in: RoundedRectangle(cornerRadius: EditorInterfaceRadius.control, style: .continuous))
@@ -160,15 +170,28 @@ struct EditorToolbarControlSurface<Content: View>: View {
 }
 
 enum EditorChromeMetrics {
-    static let titleBarHeight: CGFloat = 44
+    static let titleBarHeight: CGFloat = 52
 }
 
 enum EditorCanvasBarMetrics {
-    /// 编辑器第二版 · 监视器: a 44-high transport row under a 3-pt progress
-    /// line, 12 apart from the picture and from each other.
-    static let height: CGFloat = 44
-    static let progressHitHeight: CGFloat = 15
-    static let gap: CGFloat = 6
+    static let tools: CGFloat = 40
+    static let height: CGFloat = 42
+    static let progressHitHeight: CGFloat = 14
+    static let gap: CGFloat = 3
+
+    // Reserve space from the monitor width alone. Crop, playback, and source
+    // preview must not move the picture when switching at the same width.
+    static func stacked(width: CGFloat, focused: Bool) -> Bool {
+        !focused && width < 940
+    }
+
+    static func controlsHeight(stacked: Bool) -> CGFloat {
+        height + (stacked ? tools + gap : 0)
+    }
+
+    static func footerHeight(stacked: Bool) -> CGFloat {
+        progressHitHeight + gap * 2 + controlsHeight(stacked: stacked)
+    }
 }
 
 /// The transport row's quiet button (`.tbtn`): transparent, 30 high, 13-pt
@@ -199,10 +222,33 @@ struct EditorMonitorBarButtonSurface<Content: View>: View {
 
 /// Preview quality as a two-way switch, visible without opening a menu.
 struct EditorPreviewQualityToggle: View {
+    var compact = false
     @Binding var mode: EditorPreviewResolutionMode
     @Namespace private var thumb
 
     var body: some View {
+        if compact {
+            EditorActionMenu(title: "预览质量", items: [EditorPreviewResolutionMode.low, .full].map { option in
+                .action(option.label, detail: option.detail, isOn: mode == option) { mode = option }
+            }) {
+                HStack(spacing: 3) {
+                    Text(mode.label).font(.appUI(size: 11, weight: .semibold))
+                    AppLineIcon(kind: .chevronDown, size: 10)
+                }
+                .fixedSize()
+                .padding(.horizontal, 7)
+                .frame(height: 27)
+                .foregroundStyle(EditorTheme.bodyText)
+                .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+            }
+            .accessibilityValue(mode.label)
+        } else {
+            options.fixedSize()
+        }
+    }
+
+    private var options: some View {
         HStack(spacing: 0) {
             ForEach([EditorPreviewResolutionMode.low, .full]) { option in
                 let selected = mode == option
@@ -210,17 +256,13 @@ struct EditorPreviewQualityToggle: View {
                     withAnimation(SpringMotion.snappy) { mode = option }
                 } label: {
                     Text(option.label)
-                        .font(.appUI(size: 13, weight: .medium))
+                        .font(.appUI(size: 11, weight: .semibold))
                         .foregroundStyle(selected ? EditorTheme.primaryText : EditorTheme.secondaryText)
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
+                        .padding(.horizontal, 9)
+                        .frame(height: 24)
                         .background {
                             if selected {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(EditorTheme.segmentThumb)
-                                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .strokeBorder(EditorTheme.hairline, lineWidth: 0.5))
-                                    .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
+                                EditorRaisedThumb(shape: RoundedRectangle(cornerRadius: 7, style: .continuous))
                                     .matchedGeometryEffect(id: "quality", in: thumb)
                             }
                         }
@@ -232,7 +274,7 @@ struct EditorPreviewQualityToggle: View {
             }
         }
         .padding(2)
-        .background(EditorTheme.controlWell, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(EditorTheme.inset, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(appLocalized("预览质量"))
     }

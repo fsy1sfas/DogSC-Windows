@@ -3,6 +3,24 @@ import Foundation
 import RecorderCore
 import SwiftUI
 
+struct TimelineWaveformSlot: Identifiable, Equatable {
+    let id: UUID
+    let x: CGFloat
+    let width: CGFloat
+    let sourceOffset: CGFloat
+    var selected = false
+
+    /// Leave the grip and the clip's coloured edge clear of the waveform.
+    func mask(height: CGFloat, origin: CGFloat, expanded: Bool = false) -> Path {
+        let clearGrip = expanded && selected && width >= TimelineTrimGrip.minimumInsideWidth
+        let desired: CGFloat = clearGrip ? 9 : selected ? 3.1 : EditorTimelineClipGeometry.halfGap
+        let inset = min(desired, max(0, (width - 0.5) / 2))
+        let rect = CGRect(x: origin + inset, y: 2, width: max(width - 2 * inset, 0.5),
+                          height: max(height - (selected ? 4.5 : 3), 1))
+        return Path(roundedRect: rect, cornerRadius: 4)
+    }
+}
+
 /// Both committed and draft waveforms use the same immutable audio placement.
 /// Pixel sampling reads cached PCM peaks; it never reloads the recording.
 struct EditorTimelineMergedWaveform: View {
@@ -14,14 +32,17 @@ struct EditorTimelineMergedWaveform: View {
     let microphoneGains: [EditorTimelineWaveformGainRange]
     /// Clips inserted on the main track that carry their own sound (an HTML
     /// motion's effects, an inserted video), mapped through the primary plan.
-    var inserted: [EditorTimelineInsertedWaveform] = []
+    var inserted: [WaveformEnvelopeChannel] = []
     let width: CGFloat
     let height: CGFloat
     let outputStart: TimeInterval
     let outputDuration: TimeInterval
     let expanded: Bool
+    var slots: [TimelineWaveformSlot]? = nil
+    var reordering = false
+    var timelineEnvelope: WaveformEnvelopeModel?
 
-    private var request: WaveformEnvelopeRequest {
+    var request: WaveformEnvelopeRequest {
         var channels: [WaveformEnvelopeChannel] = []
         if let systemPlan {
             for id in system.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
@@ -33,15 +54,14 @@ struct EditorTimelineMergedWaveform: View {
                 if let data = microphone[id] { channels.append(.init(data: data, plan: microphonePlan, gains: microphoneGains, sourceID: id)) }
             }
         }
-        for clip in inserted {
-            channels.append(.init(data: clip.data, plan: clip.plan, gains: clip.gains, mediaAudioPath: clip.audioPath))
-        }
-        return .init(channels: channels, count: min(max(Int(ceil(width / 2)), 2), 4096),
+        channels.append(contentsOf: inserted)
+        return .init(channels: channels, count: WaveformEnvelopeRequest.sampleCount(for: width),
                      start: outputStart, duration: outputDuration)
     }
 
     var body: some View {
-        WaveformEnvelopeCanvas(request: request, expansion: expanded ? 1 : 0)
+        WaveformEnvelopeCanvas(request: request, slots: slots, reordering: reordering,
+                               expansion: expanded ? 1 : 0, timelineEnvelope: timelineEnvelope)
             .equatable()
             .frame(width: width, height: height)
             .animation(SpringMotion.fade, value: expanded)
@@ -52,39 +72,89 @@ struct EditorTimelineMergedWaveform: View {
 /// Drawing consumes a prepared envelope only. A compatible cached window is
 /// projected by media time during zoom/scroll while the worker refines it.
 private struct WaveformEnvelopeCanvas: View, @MainActor Animatable, @MainActor Equatable {
-    @StateObject private var envelope = WaveformEnvelopeModel()
+    @StateObject private var envelope: WaveformEnvelopeModel
+
+    init(request: WaveformEnvelopeRequest, slots: [TimelineWaveformSlot]?, reordering: Bool,
+         expansion: CGFloat, timelineEnvelope: WaveformEnvelopeModel?) {
+        self.request = request
+        self.slots = slots
+        self.reordering = reordering
+        self.expansion = expansion
+        // The main lane shares its last rendered peaks with live zoom. A
+        // lifted/reordered selection has a different time map and its own model.
+        _envelope = StateObject(wrappedValue: timelineEnvelope ?? WaveformEnvelopeModel())
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.request == rhs.request && lhs.expansion == rhs.expansion
+            && lhs.slots == rhs.slots && lhs.reordering == rhs.reordering
     }
 
     let request: WaveformEnvelopeRequest
+    let slots: [TimelineWaveformSlot]?
+    let reordering: Bool
     var expansion: CGFloat
     var animatableData: CGFloat {
         get { expansion }
         set { expansion = newValue }
     }
     var body: some View {
-        // Sound lives inside the primary recording clip: a soft sage-lime of
-        // the primary hue, quiet enough not to outweigh the effect lanes.
-        let ink = EditorConsole.waveformInk
+        let ink = EditorTheme.secondaryText
+        let inverted = EditorTheme.onAccentFill
+        let expanded = expansion > 0.01
         let prepared = envelope.displayed
-        // Sampling already runs off-main inside WaveformEnvelopeWork, so the
-        // Canvas only fills one lightweight pre-computed path (< 0.2 ms).
-        // Rendering synchronously avoids the 1-frame async blank flash on
-        // click/selection/hover, and keeping `prepared` drawn across plan
-        // edits eliminates the blank-out flash while resampling completes.
-        Canvas(opaque: false, rendersAsynchronously: false) { context, size in
-            guard let prepared, !prepared.samples.isEmpty,
-                  prepared.request.duration > 0, request.duration > 0 else { return }
-            let origin = (prepared.request.start - request.start) / request.duration
-            let span = prepared.request.duration / request.duration
-            let shape = WaveformEnvelopeShape(samples: prepared.samples, expansion: expansion)
-            let rect = CGRect(x: origin * size.width, y: 0, width: span * size.width, height: size.height)
-            context.clip(to: Path(CGRect(origin: .zero, size: size)))
-            context.fill(shape.path(in: CGRect(origin: .zero, size: rect.size)).offsetBy(dx: rect.minX, dy: 0), with: .color(ink))
+        // Keep the worker and its previous samples alive across a drag. Even
+        // with many visible clips the envelope is built once, not per clip.
+        GeometryReader { geometry in
+            let size = geometry.size
+            let path = outline(prepared, size: size)
+            if let slots, reordering, !path.isEmpty {
+                ForEach(slots) { slot in
+                    Canvas { context, _ in
+                        context.clip(to: slot.mask(height: size.height, origin: 0, expanded: expanded))
+                        context.translateBy(x: -(slot.x + slot.sourceOffset), y: 0)
+                        context.fill(path, with: .color(slot.selected ? inverted : ink))
+                    }
+                    .frame(width: slot.width, height: size.height)
+                    .timelineSlotOffset(x: slot.x, reordering: true)
+                    .transition(.identity)
+                }
+            } else {
+                Canvas { context, _ in
+                    guard !path.isEmpty else { return }
+                    guard let slots else {
+                        // Only the lifted group paints without slots.
+                        context.fill(path, with: .color(inverted))
+                        return
+                    }
+                    var normal = Path(), selected = Path()
+                    for slot in slots {
+                        let mask = slot.mask(height: size.height, origin: slot.x, expanded: expanded)
+                        if slot.selected { selected.addPath(mask) } else { normal.addPath(mask) }
+                    }
+                    if !normal.isEmpty {
+                        var unselected = context
+                        unselected.clip(to: normal)
+                        unselected.fill(path, with: .color(ink))
+                    }
+                    if !selected.isEmpty {
+                        context.clip(to: selected)
+                        context.fill(path, with: .color(inverted))
+                    }
+                }
+            }
         }
         .onChange(of: request, initial: true) { _, request in envelope.update(request) }
+    }
+
+    private func outline(_ prepared: WaveformEnvelopeResult?, size: CGSize) -> Path {
+        guard let prepared, !prepared.samples.isEmpty,
+              prepared.request.duration > 0, request.duration > 0 else { return Path() }
+        let origin = (prepared.request.start - request.start) / request.duration
+        let span = prepared.request.duration / request.duration
+        let shape = WaveformEnvelopeShape(samples: prepared.samples, expansion: expansion)
+        return shape.path(in: CGRect(x: 0, y: 0, width: span * size.width, height: size.height))
+            .offsetBy(dx: origin * size.width, dy: 0)
     }
 }
 
@@ -96,15 +166,29 @@ struct WaveformEnvelopeChannel: Equatable, Sendable {
     /// read these samples (the plan is the whole primary plan).
     var mediaAudioPath: String?
     var sourceID: UUID?
+    /// A reattached soundtrack may contain several independently trimmed
+    /// parts. Each belongs to one occurrence, even when the file is reused.
+    var linked: [UUID: [AudioClip]] = [:]
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.data.version == rhs.data.version && lhs.data.sourceRange == rhs.data.sourceRange
             && lhs.plan == rhs.plan && lhs.gains == rhs.gains && lhs.mediaAudioPath == rhs.mediaAudioPath
-            && lhs.sourceID == rhs.sourceID
+            && lhs.sourceID == rhs.sourceID && lhs.linked == rhs.linked
     }
 
     func amplitude(at time: TimeInterval, slice: TimelineMediaSlice) -> Double {
         guard sourceID == nil || slice.sourceID == sourceID else { return 0 }
+        if !linked.isEmpty, let parts = linked[slice.segmentID] {
+            var loudest = 0.0
+            for part in parts where !part.isMuted && part.volume > 0
+                && time >= part.timing.startTime && time < part.timing.endTime {
+                let position = part.sourceStart + (time - part.timing.startTime) * part.playbackRate
+                let peak = EditorTimelineWaveformPresentation.peak(samples: data.samples,
+                    duration: data.sourceRange.duration, atTrackTime: position)
+                loudest = max(loudest, min(peak * data.displayGain, 1) * min(part.volume, 1))
+            }
+            return loudest
+        }
         let gain = EditorTimelineWaveformPresentation.volumeGain(at: time, ranges: gains)
         guard gain > 0 else { return 0 }
         if let mediaAudioPath {
@@ -118,6 +202,8 @@ struct WaveformEnvelopeChannel: Equatable, Sendable {
 }
 
 struct WaveformEnvelopeRequest: Equatable, Sendable {
+    static func sampleCount(for width: CGFloat) -> Int { min(max(Int(ceil(width / 2)), 2), 4096) }
+
     let channels: [WaveformEnvelopeChannel]
     let count: Int
     let start: TimeInterval
@@ -157,7 +243,7 @@ struct WaveformEnvelopeRequest: Equatable, Sendable {
     }
 }
 
-private struct WaveformEnvelopeShape: Shape {
+struct WaveformEnvelopeShape: Shape {
     let samples: [Double]
     var expansion: CGFloat
     var animatableData: CGFloat {
@@ -205,44 +291,70 @@ private struct WaveformEnvelopeShape: Shape {
             path.addLine(to: CGPoint(x: x, y: center - peakHeight(at: index)))
         }
         if runStart != nil { closeRun(at: samples.count - 1) }
+        // The compact strip has a continuous zero line through rests, even
+        // between decaying peaks. No channels means no path (guard above).
+        // Keep silence empty in the expanded waveform editor.
+        if progress < 1 {
+            let half = band.height * 0.009 * (1 - progress)
+            path.addRect(CGRect(x: 0, y: center - half, width: rect.width, height: 2 * half))
+        }
         return path
     }
 }
 
-/// One inserted main-track file's decoded sound and where it plays.
-struct EditorTimelineInsertedWaveform: Equatable, Sendable {
-    let audioPath: String
-    let data: EditorTimelineWaveformData
-    let plan: TimelineMediaPlan
-    let gains: [EditorTimelineWaveformGainRange]
-}
-
-extension InsertedMedia {
-    /// The file whose sound plays for this clip — the same choice as
-    /// `TimelineCompositionBuilder.insertedAudioClips`. A live HTML motion
-    /// without sound effects has none (its stand-in is silent black).
-    var ownAudioPath: String? {
-        if let soundPath { return soundPath }
-        return motionPath == nil && imagePath == nil ? path : nil
+extension WaveformEnvelopeChannel {
+    /// Reuse the playback placement rules with the *displayed* slices, so a
+    /// live trim, reorder or rate change doesn't wait for a new composition.
+    static func mainTrack(plan: TimelineMediaPlan, project: RecorderProject,
+                          inputs: [String: EditorMediaInput],
+                          waveforms: [String: EditorTimelineWaveformData]) -> [Self] {
+        guard !inputs.isEmpty, !waveforms.isEmpty else { return [] }
+        let timeline = project.timeline
+        var gains: [EditorTimelineWaveformGainRange] = []
+        var linked: [String: [UUID: [AudioClip]]] = [:]
+        for slice in plan.slices {
+            let settings = timeline.primarySegmentAudioOverrides[slice.segmentID]
+            if let attachment = settings?.videoAudio {
+                guard case .linked = attachment else { continue }
+                let parts = timeline.linkedPrimaryAudio(for: slice.segmentID,
+                    timing: .init(startTime: slice.outputStart, duration: slice.duration),
+                    sourceStart: slice.sourceStart, rate: slice.sourceTimeScale, audio: project.audio)
+                for part in parts {
+                    linked[part.sourcePath, default: [:]][slice.segmentID, default: []].append(part)
+                }
+            } else if let media = slice.media {
+                let gain = settings?.isSystemMuted == true ? 0 : settings?.systemVolume ?? media.transferSound?.volume ?? 1
+                gains.append(.init(startTime: slice.outputStart, endTime: slice.outputEnd, gain: gain))
+            }
+        }
+        return waveforms.keys.sorted().compactMap { path in
+            guard let data = waveforms[path], inputs[path]?.version == data.version else { return nil }
+            return Self(data: data, plan: plan, gains: gains, mediaAudioPath: path, linked: linked[path] ?? [:])
+        }
     }
 }
 
 enum EditorTimelineInsertedWaveformLoader {
     /// Decodes (or reads from the shared cache) each inserted file's sound.
     /// Files without an audio track are simply absent.
-    static func load(paths: [String], cached: [String: EditorTimelineWaveformData]) async
-        -> [String: EditorTimelineWaveformData] {
+    static func load(
+        inputs: [String: EditorMediaInput],
+        cached: [String: EditorTimelineWaveformData],
+        cache: EditorTimelineWaveformCache = .shared
+    ) async -> [String: EditorTimelineWaveformData] {
         var result: [String: EditorTimelineWaveformData] = [:]
-        for path in paths {
+        for (path, input) in inputs {
             guard !Task.isCancelled else { break }
-            let url = ProjectFiles.url(path)
-            guard FileManager.default.fileExists(atPath: url.path), let input = EditorMediaInput(url),
-                  let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .audio).first,
+            if let previous = cached[path], previous.version == input.version {
+                result[path] = previous
+                continue
+            }
+            guard let track = try? await AVURLAsset(url: input.url).loadTracks(withMediaType: .audio).first,
                   let range = try? await track.load(.timeRange), range.start.isNumeric, range.duration.isNumeric,
                   let sourceRange = MediaTimeRange(start: range.start.seconds, duration: range.duration.seconds)
             else { continue }
             if let data = await EditorTimelineWaveformLoader.load(input: input, sourceRange: sourceRange,
-                                                                  cached: cached[path]) {
+                                                                  cached: nil, cache: cache) {
                 result[path] = data
             }
         }

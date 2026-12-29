@@ -4,6 +4,7 @@ import { layout, position, uid, redaction, speed } from './model.mjs'
 // contract. Never drop tracks that have no lossless counterpart in this adapter.
 export function asRequest(p, op) {
   if (
+    p.notes?.length ||
     p.exclusions?.length ||
     p.clips.some((c) => c.freeze) ||
     p.overlays.some((o) => !['柔化', '聚光', '缩放'].includes(o.type))

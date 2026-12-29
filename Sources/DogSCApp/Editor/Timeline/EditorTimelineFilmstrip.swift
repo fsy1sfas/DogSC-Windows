@@ -10,9 +10,11 @@ struct EditorTimelineFilmstrip: View {
     let sourceID: UUID
     let sourceStart: TimeInterval
     let sourceDuration: TimeInterval
-    let visibleRange: ClosedRange<CGFloat>
-    let priorityRange: ClosedRange<CGFloat>
+    // nil covers the entire clip at its current layout width.
+    let visibleRange: ClosedRange<CGFloat>?
+    let priorityRange: ClosedRange<CGFloat>?
     let isEnabled: Bool
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.editorIsActive) private var isEditorActive
     @State private var frameSource: SourceIdentity?
     @State private var frames: [Int64: CGImage] = [:]
@@ -27,7 +29,7 @@ struct EditorTimelineFilmstrip: View {
         let coverageTicks: Int64
     }
 
-    private struct Tile {
+    struct Tile {
         let index: Int
         let origin: CGFloat
         let width: CGFloat
@@ -50,14 +52,14 @@ struct EditorTimelineFilmstrip: View {
     }
 
     private var sourceIdentity: SourceIdentity? {
-        guard let prepared = mediaSession.prepared, let input = prepared.request.screenInput(for: sourceID) else { return nil }
-        return SourceIdentity(input: input, timeOffset: prepared.plan.sourceTimeOffsets[sourceID] ?? 0)
+        guard let input = mediaSession.recordings.screens[sourceID] else { return nil }
+        return SourceIdentity(input: input, timeOffset: mediaSession.recordings.ranges[sourceID]?.videoRange.start ?? 0)
     }
 
     var body: some View {
         GeometryReader { geometry in
             let tiles = visibleTiles(size: geometry.size)
-            let drawingOrigin = tiles.first?.origin ?? 0
+            let drawingOrigin = ((tiles.first?.origin ?? 0) * displayScale).rounded() / displayScale
             let drawingEnd = tiles.last.map { $0.origin + $0.width } ?? drawingOrigin
             let source = sourceIdentity
             let cached = availableFrames(for: source)
@@ -108,11 +110,18 @@ struct EditorTimelineFilmstrip: View {
     }
 
     private func visibleTiles(size: CGSize) -> [Tile] {
+        Self.tiles(size: size, sourceSize: mediaSession.sourceDisplaySize(for: sourceID),
+                   sourceStart: sourceStart, sourceDuration: sourceDuration, visibleRange: visibleRange)
+    }
+
+    static func tiles(size: CGSize, sourceSize: CGSize?, sourceStart: Double, sourceDuration: Double,
+                      visibleRange: ClosedRange<CGFloat>?) -> [Tile] {
         guard size.width.isFinite, size.width > 0, size.height.isFinite, size.height > 0,
-              sourceStart.isFinite, sourceDuration.isFinite, sourceDuration > 0,
-              visibleRange.upperBound > 0, visibleRange.lowerBound < size.width
+              sourceStart.isFinite, sourceDuration.isFinite, sourceDuration > 0
         else { return [] }
-        let sourceSize = mediaSession.sourceDisplaySize(for: sourceID) ?? CGSize(width: 1920, height: 1080)
+        let visibleRange = visibleRange ?? 0...size.width
+        guard visibleRange.upperBound > 0, visibleRange.lowerBound < size.width else { return [] }
+        let sourceSize = sourceSize ?? CGSize(width: 1920, height: 1080)
         let aspect = sourceSize.width.isFinite && sourceSize.height.isFinite
             && sourceSize.width > 0 && sourceSize.height > 0
             ? sourceSize.width / sourceSize.height : 16.0 / 9.0
@@ -133,7 +142,10 @@ struct EditorTimelineFilmstrip: View {
             let rawTime = sourceStart + sourceDuration * Double((origin + width / 2) / size.width)
             let rawTicks = Int64((rawTime * 600).rounded())
             let snappedTicks = Int64((Double(rawTicks) / Double(gridTicks)).rounded()) * gridTicks
-            let timeValue = min(max(snappedTicks, firstTimeValue), lastTimeValue)
+            // A single representative frame must not jump to the head or
+            // tail of its source as the zoom crosses a sampling threshold.
+            let requestedTicks = size.width <= tileWidth ? rawTicks : snappedTicks
+            let timeValue = min(max(requestedTicks, firstTimeValue), lastTimeValue)
             let time = Double(timeValue) / 600
             let tolerance = max(min(0.25, sourceDuration * Double(width / size.width) / 3,
                 time - sourceStart, sourceStart + sourceDuration - time), 0)
@@ -144,9 +156,9 @@ struct EditorTimelineFilmstrip: View {
     }
 
     private func makeRequest(tiles: [Tile], source: SourceIdentity?) -> Request {
-        let priority = tiles.filter {
-            $0.origin + $0.width > priorityRange.lowerBound && $0.origin < priorityRange.upperBound
-        }
+        let priority = priorityRange.map { range in
+            tiles.filter { $0.origin + $0.width > range.lowerBound && $0.origin < range.upperBound }
+        } ?? tiles
         let priorityIndices = Set(priority.map(\.index))
         let ordered = priority + tiles.filter { !priorityIndices.contains($0.index) }
         var seen: Set<Int64> = []
@@ -246,12 +258,14 @@ struct EditorTimelineFilmstrip: View {
 
     private func draw(_ frame: CGImage, tile: Tile, origin: CGFloat,
                       height: CGFloat, context: GraphicsContext) {
-        let scale = height / CGFloat(frame.height)
-        let pictureSize = CGSize(width: CGFloat(frame.width) * scale, height: CGFloat(frame.height) * scale)
-        let rect = CGRect(x: tile.origin - origin + (tile.width - pictureSize.width) / 2,
-            y: (height - pictureSize.height) / 2, width: pictureSize.width, height: pictureSize.height)
+        let box = EditorTimelineClipGeometry.filmTile(x: tile.origin - origin, width: tile.width,
+                                                      height: height, scale: displayScale)
+        let scale = max(box.height / CGFloat(frame.height), box.width / CGFloat(frame.width))
+        let size = CGSize(width: CGFloat(frame.width) * scale, height: CGFloat(frame.height) * scale)
+        let rect = CGRect(x: box.midX - size.width / 2, y: box.midY - size.height / 2,
+                          width: size.width, height: size.height)
         var layer = context
-        layer.clip(to: Path(CGRect(x: tile.origin - origin, y: 0, width: tile.width, height: height)))
+        layer.clip(to: Path(box), style: FillStyle(antialiased: false))
         layer.draw(Image(decorative: frame, scale: 1), in: rect)
     }
 
