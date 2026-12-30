@@ -213,7 +213,12 @@ function setMode(kind) {
   if (['miniRecord', 'record'].includes(kind) && ['miniRecord', 'record'].includes(from))
     main.setPosition(prev.x + (kind === 'miniRecord' ? 14 : -14), prev.y + Math.round((prev.height - h) / 2))
   main.setResizable(kind === 'editor')
-  if (kind === 'island') main.setShape?.([...rounded(0, 0, w, 56, 14), ...rounded(111, 64, 136, 34, 12)])
+  if (kind === 'island')
+    main.setShape?.([
+      ...rounded(0, 0, w, 56, 14),
+      ...rounded(39, 64, 136, 34, 12),
+      ...rounded(183, 64, 136, 34, 12),
+    ])
   if (['record', 'miniRecord'].includes(kind)) main.setShape?.(rounded(0, 0, w, h, 12))
   if (!testing && !hiddenUI && kind === 'island') main.setAlwaysOnTop(true, 'floating')
   if (kind === 'editor') main.setMinimumSize(Math.min(b.width, 960), Math.min(b.height, 620))
@@ -1051,6 +1056,7 @@ const calls = {
     await shell.trashItem(folder)
     latestCapture = null
   },
+  autoZoom: preferences.autoZoom,
   paths: preferences.show,
   changePath: (key, reset) => preferences.select(main, key, reset),
   prefix: preferences.prefix,

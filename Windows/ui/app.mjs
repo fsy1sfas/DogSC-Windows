@@ -326,6 +326,76 @@ function applyTheme() {
 }
 applyTheme()
 language()
+// The toolbar and the motion inspector are views of the same user preference.
+// Applying it to a project is non-destructive: never remove manual zooms or click events.
+let zoomChoice = await call('autoZoom').catch((error) => {
+  failure(error)
+  return false
+})
+let zoomRequest = 0
+function syncAutoZoom() {
+  if (zoomChoice !== null) p.settings.auto = zoomChoice
+  const on = p.settings.auto
+  for (const button of [$('islandZoom'), $('autoZoom')]) {
+    if (button.getAttribute('aria-checked') === String(on)) continue
+    button.setAttribute('aria-checked', String(on))
+    button.querySelector('b').textContent = on ? '开' : '关'
+  }
+}
+function applyAutoZoom(value) {
+  const was = p.settings.auto
+  const editing = !$('editor').hidden && p.clips.length
+  const clean = editing && saved === JSON.stringify(p)
+  zoomChoice = value
+  syncAutoZoom()
+  if (!editing || was === p.settings.auto) return
+  // This is an application preference. Keep existing edits and undo history intact.
+  if (clean) saved = JSON.stringify(p)
+  state.preview.reset()
+  revision = uid()
+  plan = null
+  if (playing) stopCues()
+  refresh()
+  guard(async () => {
+    const active = revision
+    await updatePlan()
+    if (active === revision && playing && plan) await playCues(state)
+  })()
+}
+async function setAutoZoom(value) {
+  const request = ++zoomRequest
+  const previous = p.settings.auto
+  applyAutoZoom(value)
+  try {
+    await call('autoZoom', value)
+  } catch (error) {
+    if (request !== zoomRequest) return
+    const persisted = await call('autoZoom').catch(() => null)
+    if (request === zoomRequest) applyAutoZoom(persisted ?? previous)
+    throw error
+  }
+}
+state.setAutoZoom = setAutoZoom
+syncAutoZoom()
+for (const id of ['islandZoom', 'autoZoom']) {
+  bind(id, () => setAutoZoom(!p.settings.auto))
+  // Keep the editor's spacebar play shortcut after a mouse click.
+  $(id).onmousedown = (e) => e.preventDefault()
+  $(id).onkeydown = (e) => {
+    if (e.key === ' ') e.stopPropagation()
+  }
+}
+// A second recording window can change the same setting while this one is inactive.
+window.addEventListener(
+  'focus',
+  guard(async () => {
+    const request = zoomRequest
+    if (busy || recording) return
+    const value = await call('autoZoom')
+    if (request === zoomRequest && !busy && !recording && value !== null && value !== zoomChoice)
+      applyAutoZoom(value)
+  }),
+)
 bind('theme', () => {
   localStorage.theme = localStorage.theme === 'dark' ? 'light' : 'dark'
   applyTheme()
@@ -514,6 +584,7 @@ bind('macOpen', async () => {
       }
   }
   p = await call('convertMac', data.mac, data.assets, p)
+  syncAutoZoom()
   await save(false)
   await enter()
 })
@@ -897,6 +968,7 @@ function clearProject() {
   holdTimer = null
   $('stage').classList.remove('waiting')
   p = newDefaults(project())
+  syncAutoZoom()
   selected = null
   t = 0
   page = '素材'
@@ -938,6 +1010,7 @@ async function loadProject(data) {
   clearProject()
   p = data.state
   p.settings = { ...project().settings, ...p.settings }
+  syncAutoZoom()
   for (const file of data.media) {
     const rec = await loadMedia(file)
     media.set(file.name, rec)
@@ -1038,6 +1111,7 @@ function removeSelection() {
 }
 function refresh() {
   if (!p.clips.length) return
+  syncAutoZoom()
   for (const id of multi)
     if (![...p.clips, ...p.overlays, ...p.captions].some((o) => o.id === id)) multi.delete(id)
   $('scrub').max = duration(p)

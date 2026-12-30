@@ -20,6 +20,10 @@ module.exports = ({ inspect, run, collect, electron, root }) => {
       .digest('hex')
   }
   const traces = []
+  const zoom = runHidden('auto-zoom', [electron, '.', '--qa', '--mute-audio', '--auto-zoom'])
+  const summary = zoom.split(/\r?\n/).find((line) => line.startsWith('Auto zoom OK '))
+  assert(summary, '自动聚焦开关回归未完成')
+  const autoZoom = JSON.parse(summary.slice('Auto zoom OK '.length))
   const issuePreview=runHidden('seek-replay',[electron,'.','--qa','--mute-audio','--issue1-preview'])
   assert(issuePreview.includes('ISSUE-1:'),'单关键帧预览测试未完成')
   function consoleRun(name, binary, cwd) {
@@ -111,5 +115,5 @@ module.exports = ({ inspect, run, collect, electron, root }) => {
   ]) {
     assert(cases.has(id), '缺少辅助证据 ' + id)
   }
-  return { artifacts, lines }
+  return { artifacts, lines, autoZoom }
 }

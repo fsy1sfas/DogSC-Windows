@@ -182,7 +182,7 @@ export function setup(ctx) {
     })
     $('checkVersion').onclick = () => {
       $('toolInfo').textContent =
-        'DogSC Windows · 非官方移植 0.4.3-beta.3。神烦老狗原作 v0.4.3 (28)。下载更新包后需要解压。'
+        'DogSC Windows · 非官方移植 0.4.3-beta.4。神烦老狗原作 v0.4.3 (28)。下载更新包后需要解压。'
     }
     for (const k of ['projects', 'library', 'exports'])
       for (const op of ['dir', 'reset'])

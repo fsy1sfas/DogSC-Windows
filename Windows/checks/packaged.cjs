@@ -41,7 +41,7 @@ assert(fs.readFileSync(path.join(dir, 'Windows-README.md'), 'utf8').includes('Èù
 for (const f of fs.readdirSync(dir, { recursive: true })) {
   const name = f.replaceAll('\\', '/')
   assert(
-    !/(^|\/)(qa|\.git|\.env|cookies\.json|recording\.json|events\.csv|Windows\.json)(\/|$)|\.dogscwin|\.dogscproject|\.(log|tmp|pfx|pem|p12|wav|mp4|mov|webm|mp3|m4a|sqlite|key|bak)$/i.test(
+    !/(^|\/)(qa|\.git|\.env|cookies\.json|auto-zoom\.json|recording\.json|events\.csv|Windows\.json)(\/|$)|\.dogscwin|\.dogscproject|\.(log|tmp|pfx|pem|p12|wav|mp4|mov|webm|mp3|m4a|sqlite|key|bak)$/i.test(
       name,
     ),
     'unexpected content: ' + name,

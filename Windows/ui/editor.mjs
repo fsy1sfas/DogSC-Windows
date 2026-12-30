@@ -268,7 +268,7 @@ export function inspector(ctx) {
     field(container, obj, 'outerRadius', '外圆角', 'range', 0, 160, 1)
     field(container, obj, 'contentRadius', '内圆角', 'range', 0, 160, 1)
   }
-  const plans = ['target', 'scale', 'transition', 'auto', 'cursor', 'hideIdle', 'x', 'y', 'start', 'end']
+  const plans = ['target', 'scale', 'transition', 'cursor', 'hideIdle', 'x', 'y', 'start', 'end']
   function field(parent, obj, k, name, options, a, b, step = 0.01) {
     const row = el('label', parent, 'row')
     el('span', row, '', name)
@@ -772,7 +772,12 @@ export function inspector(ctx) {
   soundControls(ctx, audio, el, field)
   const motion = section('motion', '开场与运镜', 'move-3d')
   choice(motion, 'opening', '开场', ['无', '上浮', '渐入'])
-  check(motion, 'auto', '自动聚焦点击')
+  const autoRow = el('label', motion, 'row')
+  el('span', autoRow, '', '自动聚焦点击')
+  const autoToggle = el('input', autoRow)
+  autoToggle.type = 'checkbox'
+  autoToggle.checked = s.auto
+  autoToggle.onchange = guard(() => ctx.setAutoZoom(autoToggle.checked))
   if (s.opening !== '无') {
     choice(motion, 'introOrder', '开场顺序', ['屏幕优先', '相机优先', '同时'])
     range(motion, 'introTime', '持续秒数', 0.4, 8, 0.1)

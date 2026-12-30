@@ -1,7 +1,7 @@
 {
   "name": "dogsc-windows",
   "productName": "DogSC Windows",
-  "version": "0.4.3-beta.3",
+  "version": "0.4.3-beta.4",
   "private": true,
   "description": "Unofficial Windows port of DogSC",
   "license": "MIT",

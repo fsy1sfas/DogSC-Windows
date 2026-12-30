@@ -2,8 +2,8 @@
   "baseline": "f57b46968b81fbf4bed287fe6e5ee68eb65639bc",
   "supporting": {
     "artifacts": {
-      "visual-fixture.exe": "089320dd75bfe1746ee17525366b2b6e1269ee918a28c3f6cdc20b5a202ea825",
-      "audio-test.exe": "0f223e3782085bae9c24eccbbd106e07d71e0e5a907b96e6dbfe819bda993745",
+      "visual-fixture.exe": "6442cdae5ed950d730eac466e18217f5ea7cac401fb53844b22c6753e9f01aef",
+      "audio-test.exe": "f937272b6a6107e530bd1d7aa3f2ceb755dda1c9be73be37590531a034300759",
       "clock-test.exe": "7b36dc73d2d0e99145709f29cf761cddf17a27be7b54e6bfc06077ab12f4a1bf"
     },
     "lines": [
@@ -20,7 +20,7 @@
       "sync 900 s: system -0.791667 ms, mic 0.791667 ms",
       "sync 1799.5 s: system -0.791667 ms, mic 0.791667 ms",
       "SIM AV-03 30 min x 48 kHz stereo with +/-150 ppm; worst intertrack 1.58333 ms",
-      "SIM REC-02 WGC parent view blue at source, occluded child only shows green with 30 moving target positions. No real HWND.",
+      "SIM REC-02 WGC parent view blue at source, occluded child only shows green with 31 moving target positions. No real HWND.",
       "SIM REC-19 two injected clicks, held buttons and toolbar stop excluded",
       "SIM REC-08 two WGC size changes with pause of visual updates, no blank frames, last frame yellow",
       "SIM REC-04 hidden toolbar and memo protected; compact transitions retain capture exclusion",
@@ -30,12 +30,30 @@
       "SIM SUB-05 codex protocol, model, reject, apply, precise timing, undo and malformed result tested offline",
       "SIM SUB-06 claude protocol, model, reject, apply, precise timing, undo and malformed result tested offline",
       "SIM SUB-07 agy protocol, model, reject, apply, precise timing, undo and malformed result tested offline"
-    ]
+    ],
+    "autoZoom": {
+      "peak": {
+        "scale": 2,
+        "time": 1.3833333333333333
+      },
+      "zoomed": [
+        0,
+        15,
+        255
+      ],
+      "original": [
+        254,
+        24,
+        0
+      ],
+      "manual": 1,
+      "remembered": true
+    }
   },
   "verification": "后台静默回归，WGC 私有合成画面、隐藏交互、音频包模拟、原版 Swift 与解压包；SIM 记录不折算为真机通过",
   "platform": "Windows_NT 10.0.19045 x64",
   "node": "v24.17.0",
-  "at": "2026-12-29T15:32:03.293Z",
+  "at": "2026-12-30T07:55:12.501Z",
   "unitCount": 82,
   "unitPassed": 82,
   "bad": 0,
@@ -290,7 +308,7 @@
     },
     "REC-14": {
       "pass": true,
-      "detail": "30 / 60 fps 两次完整解码，帧数与时间轴一致，检测到 29 / 48 个移动位置"
+      "detail": "30 / 60 fps 两次完整解码，帧数与时间轴一致，检测到 36 / 46 个移动位置"
     },
     "REC-05": {
       "pass": true,
@@ -302,11 +320,11 @@
     },
     "REC-13": {
       "pass": true,
-      "detail": "相同 960×540 30 fps 动态合成源，HEVC 正常 / 紧凑 3000283 / 2411972 bps"
+      "detail": "相同 960×540 30 fps 动态合成源，HEVC 正常 / 紧凑 3134115 / 2402009 bps"
     },
     "REC-12": {
       "pass": true,
-      "detail": "NV12 采集分送 ProRes 422 MOV 和 H.264 编辑副本，58 帧，逐帧解码，源保留 8 位 4:2:0 限制"
+      "detail": "NV12 采集分送 ProRes 422 MOV 和 H.264 编辑副本，59 帧，逐帧解码，源保留 8 位 4:2:0 限制"
     },
     "KEY-40": {
       "pass": true,
@@ -322,7 +340,7 @@
     },
     "REC-21": {
       "pass": true,
-      "detail": "重开工程，M 标记位于 0.804 s，当时播放头 0.771 s，暂停 720 ms 被排除"
+      "detail": "重开工程，M 标记位于 0.779 s，当时播放头 0.780 s，暂停 720 ms 被排除"
     },
     "KEY-56": {
       "pass": true,
@@ -818,7 +836,7 @@
     },
     "VFX-02": {
       "pass": true,
-      "detail": "合成麦克风输入跟随播放头录入 0.84 秒，导出声音已解码"
+      "detail": "合成麦克风输入跟随播放头录入 0.78 秒，导出声音已解码"
     },
     "MCP-02": {
       "pass": true,
@@ -878,7 +896,7 @@
     },
     "OUT-08": {
       "pass": true,
-      "detail": "30 分钟 320×180 测试片，54000 帧，完整解码，尾段可读。音视频轨长度差 0 ms，进程组工作集采样峰值 1027 MiB，导出耗时 732 s"
+      "detail": "30 分钟 320×180 测试片，54000 帧，完整解码，尾段可读。音视频轨长度差 0 ms，进程组工作集采样峰值 979 MiB，导出耗时 516 s"
     }
   }
 }

@@ -15,6 +15,31 @@ function read() {
   }
   return config
 }
+// This preference is shared by the recorder and editor, independently of a project.
+// An untouched profile keeps the existing per-project choice until the first toggle.
+function autoZoom(value) {
+  const file = path.join(app.getPath('userData'), 'auto-zoom.json')
+  if (value === undefined) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'))
+      return typeof saved === 'boolean' ? saved : null
+    } catch (err) {
+      if (err.code === 'ENOENT') return null
+      if (err instanceof SyntaxError) return false
+      throw err
+    }
+  }
+  if (typeof value !== 'boolean') throw Error('自动聚焦开关无效')
+  // Serialize these tiny writes so rapid toggles always commit in click order.
+  const tmp = file + '.' + randomUUID() + '.tmp'
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value) + '\n', { flag: 'wx' })
+    fs.renameSync(tmp, file)
+  } finally {
+    fs.rmSync(tmp, { force: true })
+  }
+  return value
+}
 function directory(key) {
   const cached = read()[key]
   if (typeof cached === 'string' && path.isAbsolute(cached)) return cached
@@ -77,4 +102,4 @@ async function fromLibrary(dir, name) {
   await io.copyFile(path.join(directory('library'), name), path.join(dir, dest), fs.constants.COPYFILE_EXCL)
   return dest
 }
-module.exports = { directory, show, select, prefix, favorite, favorites, fromLibrary }
+module.exports = { autoZoom, directory, show, select, prefix, favorite, favorites, fromLibrary }

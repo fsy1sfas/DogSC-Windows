@@ -1,4 +1,4 @@
-# DogSC Windows · 从 0.4.3 Beta 1 到 Beta 3
+# DogSC Windows · 从 0.4.3 Beta 1 到 Beta 4
 
 0.4.3 Beta 1 通过 186 项。本表核对剩余 40 项，新增通过 24 项，16 项保留验收条件。全表通过 210 / 226。
 
@@ -36,10 +36,10 @@
 | [REC-09](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | 关闭目标进程或拒绝采集权限 | 通过 | 关闭或无效窗口句柄由原生程序拒绝，界面提示来源失效，随后从同一界面重开 WGC 录制成功 |
 | [REC-10](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | 启用 H.264 录制并解码 | 通过 | WGC 采集独立动态合成面，原生 H.264 录制 74 帧，完整解码且四角无黑边 |
 | [REC-11](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | 选择 HEVC 录制并解码 | 通过 | 原生 HEVC 动态测试图全部解码通过 |
-| [REC-12](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | 选择 ProRes 录制 | 通过 | NV12 采集分送 ProRes 422 MOV 和 H.264 编辑副本，58 帧，逐帧解码，源保留 8 位 4:2:0 限制 |
-| [REC-13](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | HEVC 单窗口开启节省空间，对照关闭时结果 | 通过 | 相同 960×540 30 fps 动态合成源，HEVC 正常 / 紧凑 3000283 / 2411972 bps |
-| [REC-14](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | 同一运动图分别以 30 和 60 FPS 录制 | 通过 | 30 / 60 fps 两次完整解码，帧数与时间轴一致，检测到 29 / 48 个移动位置 |
-| [REC-21](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | 录制中 Ctrl Alt M 打标记并重开工程 | 通过 | 重开工程，M 标记位于 0.804 s，当时播放头 0.771 s，暂停 720 ms 被排除 |
+| [REC-12](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | 选择 ProRes 录制 | 通过 | NV12 采集分送 ProRes 422 MOV 和 H.264 编辑副本，59 帧，逐帧解码，源保留 8 位 4:2:0 限制 |
+| [REC-13](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | HEVC 单窗口开启节省空间，对照关闭时结果 | 通过 | 相同 960×540 30 fps 动态合成源，HEVC 正常 / 紧凑 3134115 / 2402009 bps |
+| [REC-14](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | 同一运动图分别以 30 和 60 FPS 录制 | 通过 | 30 / 60 fps 两次完整解码，帧数与时间轴一致，检测到 36 / 46 个移动位置 |
+| [REC-21](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | 录制中 Ctrl Alt M 打标记并重开工程 | 通过 | 重开工程，M 标记位于 0.779 s，当时播放头 0.780 s，暂停 720 ms 被排除 |
 | [REC-22](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | 关闭系统音、麦克风、相机录制 | 通过 | 录制中设备均关闭，目录仅含屏幕与事件记录，FFprobe 仅识别视频流 |
 | [REC-24](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L11) | 同时编辑旧工程和录新窗口 | 通过 | 现有工程分割、保存的同时，独立 WGC 进程持续录制 49 帧，两个工程目录隔离，录制完整解码 |
 | [VIS-13](https://github.com/laogou717/dogsc/blob/f57b46968b81fbf4bed287fe6e5ee68eb65639bc/Resources/Agent/DogSC-Guide.md#L42) | 选图片、网格、壁纸、视频和动态流光背景 | 通过 | 从 Windows 壁纸选择器导入合成 PNG，切换网格、动态流光、视频，抽查导出两次循环的四帧红蓝角标，换回静态图无旧帧 |

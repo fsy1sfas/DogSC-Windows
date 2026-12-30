@@ -2,13 +2,23 @@
 
 录一遍操作，让镜头跟着鼠标点击放大细节。录完可以调节缩放、剪掉停顿、加字幕，最后导出 MP4。
 
-**[下载 0.4.3 Beta 3 · Windows x64 ZIP](https://github.com/fsy1sfas/DogSC-Windows/releases/download/windows-0.4.3-beta.3/DogSC-Windows-0.4.3-beta.3-x64.zip)**　·　[看早期版本实测](https://www.bilibili.com/video/BV13JUWztEiQ/)　·　[版本记录与校验文件](https://github.com/fsy1sfas/DogSC-Windows/releases)
+**[下载 0.4.3 Beta 4 · Windows x64 ZIP](https://github.com/fsy1sfas/DogSC-Windows/releases/download/windows-0.4.3-beta.4/DogSC-Windows-0.4.3-beta.4-x64.zip)**　·　[看早期版本实测](https://www.bilibili.com/video/BV13JUWztEiQ/)　·　[版本记录与校验文件](https://github.com/fsy1sfas/DogSC-Windows/releases)
 
 神烦老狗 [DogSC](https://github.com/laogou717/dogsc) 的非官方 Windows 移植版，由 [fsy1sfas](https://github.com/fsy1sfas) 使用 AI 辅助开发和维护。仍在测试中，与 macOS 原版有[功能差异](Windows/PORTING.md)。
 
 [![相同点击轨迹，先关闭再开启自动运镜。点击查看完整演示](docs/images/auto-zoom.gif)](https://www.bilibili.com/video/BV13JUWztEiQ/)
 
 *先看右上角的「星夜」，再看左下角的声音开关。演示来自 Windows 0.1.0 Beta 1，自制[海风日历](Windows/tests/showcase.html)用脚本模拟点击，录制和运镜由软件完成。*
+
+## 0.4.3 Beta 4 · 一键开关自动聚焦
+
+**想让画面保持原比例？** 点录制条左下角的「自动聚焦」，切到灰色「关」。已经录完也可以在编辑器顶部切换，不用重录。想恢复跟随点击放大，再点一次切到蓝色「开」。
+
+![录制条左下角的自动聚焦开关，当前为关](docs/images/windows-auto-zoom-switch.png)
+
+- 录制条、编辑器顶部和右侧「开场与运镜」同步。第一次切换后，选择对当前 Windows 用户生效，重启、打开旧工程或新建工程时继续沿用。
+- 手动添加的缩放和鼠标点击轨迹会保留。已导出的 MP4 需要从工程重新导出才会变化。
+- [更新说明](Windows/RELEASE-0.4.3.md) · [开关与导出验证方法](Windows/checks/README.md) · [上一版 0.4.3 Beta 3](https://github.com/fsy1sfas/DogSC-Windows/releases/tag/windows-0.4.3-beta.3)
 
 ## 0.4.3 Beta 3 · H.264 录制与预览
 
@@ -43,7 +53,7 @@
 3. **剪辑**　按 `Ctrl + Alt + S` 停止，回车进入编辑器。按空格预览，在时间线上调整缩放时间和倍率。
 4. **导出**　按 `Ctrl + E` 导出 MP4。分享前检查通知、声音和遮挡区域，工程文件还包含原始素材和鼠标轨迹。
 
-![Windows 0.4.3 编辑器，双语字幕、预览、右侧样式与时间线](docs/images/windows-editor-043.png)
+![Windows 0.4.3 Beta 4 编辑器，顶部自动聚焦开关、字幕、预览和运镜时间线](docs/images/windows-editor-043.png)
 
 ## 0.4.3 功能与操作
 
@@ -51,6 +61,7 @@
 
 | 想做什么 | Windows 上怎么用 |
 | --- | --- |
+| 关闭或恢复自动放大 | 点录制条左下角或编辑器顶部的「自动聚焦」，选择会保存在本机 |
 | 选择录制模式 | 点录制条的上下箭头或滚动切换。点省略号调整帧率和倒计时。回看时可直接进剪辑台 |
 | 标注需要修改的地方 | 双击时间尺添加标记。按住 Alt 拖出范围，双击命名。右键可以清除，Ctrl+Z 恢复 |
 | 批量调整片段 | 从时间尺向下框选。Ctrl+C 复制，再按 Ctrl+Shift+V 或 Ctrl+Alt+V 勾选要粘贴的属性 |
@@ -71,4 +82,4 @@
 
 [上游 MIT 许可](LICENSE)　·　[字体许可](Resources/Fonts/README.md)　·　[macOS 原版文档](README.macOS.md)　·　[下载 Mac 版](https://github.com/laogou717/dogsc/releases)　·　[测试记录](Windows/checks/README.md)
 
-**English** · An unofficial Windows port of DogSC. Record a window, follow clicks with automatic zoom, edit the timeline and export MP4. [Download the unsigned x64 beta](https://github.com/fsy1sfas/DogSC-Windows/releases/download/windows-0.4.3-beta.3/DogSC-Windows-0.4.3-beta.3-x64.zip), extract the entire archive and run `DogSC-Windows.exe`.
+**English** · An unofficial Windows port of DogSC. Record a window, edit the timeline and export MP4. Use the Auto zoom switch in the recorder or editor to follow clicks or keep the full frame. Your choice is remembered on this PC. [Download the unsigned x64 beta](https://github.com/fsy1sfas/DogSC-Windows/releases/download/windows-0.4.3-beta.4/DogSC-Windows-0.4.3-beta.4-x64.zip), extract the entire archive and run `DogSC-Windows.exe`.

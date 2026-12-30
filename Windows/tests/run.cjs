@@ -29,6 +29,12 @@ module.exports = async ({
   try {
     await new Promise((r) => main.webContents.once('did-finish-load', r))
     console.log('UI ready', await js('!!window.qa'))
+    if (process.argv.includes('--auto-zoom')) {
+      await require('./auto-zoom.cjs')({ app, main, js, startFolder, fileInfo, setMode, videos, screenshot })
+      clearTimeout(watchdog)
+      app.exit(0)
+      return
+    }
     if (process.argv.includes('--issue1-preview')) {
       calls.targets = () => []
       calls.devices = () => []

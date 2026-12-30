@@ -146,15 +146,69 @@ button.active {
 .grip svg {
   display: none;
 }
+/* Keep the two controls inside the recorder's native rounded window regions. */
+#island #islandZoom,
 #island #continueEdit {
   position: absolute;
-  left: 111px;
   top: 64px;
   width: 136px;
   height: 34px;
   background: var(--raised);
   color: var(--ink);
   border-radius: 12px;
+}
+#island #islandZoom {
+  left: 39px;
+}
+#island #continueEdit {
+  left: 183px;
+}
+#top #autoZoom,
+#island #islandZoom {
+  flex: none;
+  gap: 6px;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+#top #autoZoom {
+  padding: 5px 9px;
+  color: var(--ink);
+  background: var(--raised);
+  margin-inline: 3px;
+}
+.zoom-switch i {
+  width: 24px;
+  height: 14px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--faint);
+}
+.zoom-switch i::after {
+  content: '';
+  display: block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: white;
+}
+.zoom-switch b {
+  font-weight: 600;
+  color: var(--second);
+}
+.zoom-switch[aria-checked='true'] i {
+  background: #245ec7;
+}
+.zoom-switch[aria-checked='true'] i::after {
+  transform: translateX(10px);
+}
+.zoom-switch[aria-checked='true'] b,
+#island #islandZoom:hover,
+#top #autoZoom:hover {
+  color: var(--accent);
+}
+#island #islandZoom:focus-visible,
+#island #continueEdit:focus-visible {
+  outline-offset: -3px;
 }
 #continueEdit:hover {
   color: var(--accent) !important;
